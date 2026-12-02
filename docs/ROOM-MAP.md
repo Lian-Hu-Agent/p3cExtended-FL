@@ -18,57 +18,108 @@ which implements it for the Pimax Dream Air. This repository adapts it to the Cr
 | ORB features (FAST-9 + steered BRIEF) | `roommap/src/orb.rs` | ported, 35 tests pass |
 | Kannala-Brandt fisheye model | `roommap/src/kb4.rs` | ported |
 | 3D / quaternion helpers | `roommap/src/geom.rs`, `quat.rs` | ported |
-| Camera rig, pinhole views, stereo triangulation | `roommap/src/stereo.rs` | ported (rig is built from caller-supplied intrinsics/extrinsics) |
+| Camera rig, pinhole views, stereo triangulation | `roommap/src/stereo.rs` | ported |
 | Gravity-aware 4-DoF PnP + RANSAC | `roommap/src/pnp.rs` | ported |
 | Room map, file format, relocalization | `roommap/src/map.rs` | ported |
-| CLI (`info`, `export`) | `roommap/src/main.rs` | works |
-| Camera frame source for Crystal | — | TODO |
-| Calibration bridge (p3c `calibration.xml` → `Rig`) | — | TODO |
-| `build` / `relocalize` / `apply` CLI | — | TODO |
-| Monado `PIMAX_ANCHOR` + `PIMAX_STAGE_BOUNDS` hooks | `patches/` | TODO |
+| Calibration bridge (JSON -> `Rig`) | `roommap/src/calib.rs` | done (native + Basalt layouts) |
+| Frame sequence reader (PGM/PNG) | `roommap/src/frames.rs` | done |
+| Tracker CSV reader | `roommap/src/tracking.rs` | done |
+| `build` / `relocalize` / `apply` CLI | `roommap/src/main.rs` | done |
+| End-to-end synthetic test | `roommap/tests/pipeline.rs` | passes (24/24 frames, yaw < 0.01 deg) |
+| Live camera tap for Crystal | — | TODO (the CLI takes a frame directory) |
+| Monado `PIMAX_ANCHOR` + `PIMAX_STAGE_BOUNDS` hooks | `patches/` | TODO (reference: laughtt/monado `e1bd376d`, `cbdf93d6`) |
 | Envision / SteamVR integration | — | TODO |
+
+## Usage
+
+### Data layout
+
+Frames: one directory per frame, four cameras each (PGM or PNG, 8-bit grey):
+
+```
+frames/000000/cam0.pgm frames/000000/cam1.pgm frames/000000/cam2.pgm frames/000000/cam3.pgm
+frames/000001/cam0.pgm ...
+```
+
+Tracking CSV: one row per frame, the tracker's pose in its own slam frame:
+
+```csv
+time_ns,px,py,pz,qx,qy,qz,qw
+0,0,0,0,0,0,0,1
+33000000,0.01,0.002,0.03,0.001,0.02,0.0,0.999
+```
+
+Calibration JSON (metres, quaternion `x y z w`):
+
+```json
+{"cams": [
+  {"id": 0, "width": 640, "height": 480,
+   "fx": 250.0, "fy": 250.0, "cx": 320.0, "cy": 240.0,
+   "k": [0.1, -0.05, 0.01, -0.002],
+   "body_from_cam": {"t": [-0.055, 0.0, 0.0], "q": [1.0, 0.0, 0.0, 0.0]}}
+]}
+```
+
+Basalt's `calibration.json` (`intrinsics` + `T_imu_cam`) is also accepted.
+
+### Build
+
+```sh
+p3c-roommap build --frames frames --tracking tracking.csv --calib calib.json --out room/
+```
+
+Writes `room/map.bin` and `room/room.json`. The first frame becomes the room origin.
+
+### Relocalize
+
+```sh
+p3c-roommap relocalize --frames frames2 --tracking tracking2.csv --calib calib.json \
+    --map room/ --out offset.toml
+```
+
+Writes the yaw + translation that maps the new session's slam frame to the room frame.
+
+### Apply
+
+```sh
+p3c-roommap apply --result offset.toml
+```
+
+Writes `$XDG_RUNTIME_DIR/pimax-anchor.offset` for Monado's `PIMAX_ANCHOR=1` hook. The Monado pid is
+read from `$XDG_RUNTIME_DIR/pimax-anchor.head` unless `--pid` is given.
+
+### Inspect
+
+```sh
+p3c-roommap info room/
+p3c-roommap export room/ room.json
+```
 
 ## Layers to port
 
-The port is split by layer. The algorithm layer is already done; the layers below it are specific to
-the headset and the driver.
+### L1 — live camera capture (TODO)
 
-### L1 — camera capture (TODO)
+The CLI reads a frame directory today. For live use, add a frame tap:
 
-omarchyvr uses `pimax-cam`, a broker that reads the Dream Air cameras over UVC and publishes frames
-plus timestamps. The Crystal has four tracking cameras driven by `pimax_p3c`/Basalt.
+1. In `pimax_p3c` (Rust), publish the four camera frames + timestamps to a small broker (shared
+   memory or a Unix socket), or
+2. Read the cameras directly with V4L2/UVC.
 
-Options:
+The room map needs grey 640x480 frames per camera with a timestamp.
 
-1. Add a frame tap to `pimax_p3c` (Rust) and expose the same broker interface.
-2. Read the cameras directly with V4L2/UVC and feed ORB from there.
+### L2 — calibration (DONE)
 
-The room map needs: grey 640x480 frames, one per camera, with a capture timestamp and the camera id.
+`calib.rs` accepts a native JSON and Basalt's `calibration.json`, builds `RigCam`s and the shared
+virtual pinhole views.
 
-### L2 — calibration (TODO)
+### L3 — tracking input (DONE for offline)
 
-`omarchyvr-room` builds its `Rig` from the Dream Air factory XML (KB4 intrinsics + camera-IMU
-extrinsics). For the Crystal, the calibration comes from the `pimax_p3c` calibration file (the same
-one Basalt uses).
+`tracking.rs` reads `time, px, py, pz, qx, qy, qz, qw` from a CSV. For live use, read the raw SLAM
+pose ring (same layout as omarchyvr's `pimax-anchor.head`).
 
-Needed: a small bridge that reads the p3c calibration and produces `RigCam { id, intr, body_from_cam,
-pinhole }` per camera. `Rig::new` already accepts that.
+### L4 — room map algorithms (DONE)
 
-### L3 — tracking input (TODO)
-
-The map builder needs the tracker's pose for each frame:
-
-- Offline: Basalt replay writes `tracking.csv` (time, position, orientation). The existing
-  `p3cExtended` replay tooling already produces it.
-- Live: a raw SLAM pose ring, like omarchyvr's `pimax-cam` head ring.
-
-Start with the offline path: record a session, replay it, build a map from the replay. Once that
-works, add the live ring.
-
-### L4 — room map algorithms (DONE, ported)
-
-`roommap/` contains the ported code. It has no OpenCV dependency: ORB is pure Rust, PnP uses the
-ported `geom` helpers.
+Ported and tested.
 
 ### L5 — Monado hooks (TODO)
 
@@ -77,17 +128,16 @@ Two commits from `laughtt/monado` (branch `omarchyvr`) are the runtime side:
 - `e1bd376d` — `PIMAX_ANCHOR=1`: read `$XDG_RUNTIME_DIR/pimax-anchor.offset`, apply the offset to
   the head pose.
 - `cbdf93d6` — `PIMAX_STAGE_BOUNDS`: answer `xrGetReferenceSpaceBoundsRect(STAGE)` with the play
-  area size written by the room setup.
+  area size.
 
-These need to be cherry-picked onto the Monado fork used by `p3cExtended` (ultradev/monado + the
-p3c patches) and adapted to `pimax_p3c`'s pose path. The offset file format is already the interface
-between the two sides.
+They need to be cherry-picked onto the Monado fork used by `p3cExtended` (ultradev/monado + the
+p3c patches) and adapted to `pimax_p3c`'s pose path. The offset file format is the interface between
+the two sides.
 
 ### L6 — integration (TODO)
 
-- `p3c-roommap build` / `relocalize` / `apply` commands.
 - Envision: a "Room setup" page or a start hook that runs `relocalize --apply`.
-- Optional: `auto` mode at session start, systemd user service.
+- `auto` mode at session start, systemd user service.
 
 ## Map format
 
@@ -97,21 +147,11 @@ between the two sides.
 - keyframes: id, timestamp, session, `room_from_body` pose, points (room frame + ORB descriptor);
 - anchors: named poses in the room frame.
 
-`RoomMap::save(dir)` writes it; `RoomMap::load(path)` reads it. The CLI can inspect and export it:
-
-```sh
-cd roommap
-cargo run --release -- info /path/to/map.bin
-cargo run --release -- export /path/to/map.bin map.json
-```
-
 ## Relocalization
 
-`RoomMap::relocalize` (in `map.rs`) ranks keyframes by descriptor hits, matches descriptors, and
-runs the gravity-aware 4-DoF PnP with RANSAC over the rig cameras. The result is
-`room_from_body`; `room_from_slam` turns it into the yaw + translation offset that Monado applies.
-
-Parameters and thresholds are in `RelocParams` / `PnpParams`.
+`RoomMap::relocalize` ranks keyframes by descriptor hits, matches descriptors, and runs the
+gravity-aware 4-DoF PnP with RANSAC over the rig cameras. The result is `room_from_body`;
+`room_from_slam` turns it into the yaw + translation offset that Monado applies.
 
 ## License
 

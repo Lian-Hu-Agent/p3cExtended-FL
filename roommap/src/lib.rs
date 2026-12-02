@@ -12,10 +12,18 @@
 //! * [`map`] — the room map (stereo keyframes in room coordinates), file format, relocalization.
 //! * [`geom`], [`quat`] — 3D and quaternion helpers.
 
+pub mod applycmd;
+pub mod buildcmd;
+pub mod calib;
+pub mod frames;
 pub mod geom;
 pub mod kb4;
 pub mod map;
 pub mod orb;
+pub mod pngread;
 pub mod pnp;
 pub mod quat;
+pub mod reloccmd;
 pub mod stereo;
+pub mod synth;
+pub mod tracking;

@@ -135,6 +135,38 @@ impl Rig {
         }
     }
 
+    /// Build a rig from `(id, intrinsics, body_from_cam)` tuples, deriving the shared virtual pinhole
+    /// views from the pair's mean pitch. The first two cameras must be the stereo pair.
+    pub fn from_parts(parts: Vec<(usize, Kb4, Pose)>) -> Result<Rig, String> {
+        if parts.is_empty() {
+            return Err("empty rig".into());
+        }
+        let pitch = {
+            let n = parts.len().clamp(1, 2);
+            parts
+                .iter()
+                .take(n)
+                .map(|(_, _, p)| {
+                    let a = geom::col(&p.r, 2);
+                    a[1].atan2((a[0] * a[0] + a[2] * a[2]).sqrt())
+                })
+                .sum::<f64>()
+                / n as f64
+        };
+        let bv = Pinhole::body_from_virt(pitch);
+        let mut cams = Vec::new();
+        for (id, intr, body_from_cam) in parts {
+            let cam_from_virt = geom::mat_mul(&geom::transpose(&body_from_cam.r), &bv);
+            cams.push(RigCam {
+                id,
+                pinhole: Pinhole::new(&intr, cam_from_virt),
+                intr,
+                body_from_cam,
+            });
+        }
+        Ok(Rig { cams })
+    }
+
     /// `body_from_cam` of every camera (PnP input).
     pub fn body_from_cams(&self) -> Vec<Pose> {
         self.cams.iter().map(|c| c.body_from_cam).collect()

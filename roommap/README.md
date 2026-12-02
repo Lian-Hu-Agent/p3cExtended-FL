@@ -12,25 +12,49 @@ Ported from [omarchyvr](https://github.com/laughtt/omarchyvr) (`rust/omarchyvr-r
 - `stereo.rs` — camera rig, undistorted pinhole views, stereo triangulation.
 - `pnp.rs` — gravity-aware 4-DoF (yaw + translation) absolute pose, RANSAC.
 - `map.rs` — room map (stereo keyframes in room coordinates), file format, relocalization.
-- `main.rs` — `p3c-roommap info <map.bin>` / `export <map.bin> [out.json]`.
+- `calib.rs` — calibration JSON -> `Rig` (native layout and Basalt's `calibration.json`).
+- `frames.rs`, `pngread.rs` — PGM/PNG frame sequence reader.
+- `tracking.rs` — tracker pose CSV.
+- `buildcmd.rs`, `reloccmd.rs`, `applycmd.rs` — CLI commands.
+- `main.rs` — `p3c-roommap`.
 
 ## Build and test
 
 ```sh
 cargo test --release
-cargo run --release -- info <map.bin>
 ```
 
-No OpenCV, no external crates.
+The end-to-end test (`tests/pipeline.rs`) synthesizes a room through the KB4 model, builds a map,
+relocalizes the same trajectory and checks the offset is identity.
+
+## Usage
+
+```sh
+# Build a map from a frame sequence + tracker CSV
+cargo run --release -- build --frames frames --tracking tracking.csv \
+    --calib calib.json --out room/
+
+# Recognize the room in a later sequence
+cargo run --release -- relocalize --frames frames2 --tracking tracking2.csv \
+    --calib calib.json --map room/ --out offset.toml
+
+# Write the Monado offset file
+cargo run --release -- apply --result offset.toml
+
+# Inspect
+cargo run --release -- info room/
+```
+
+Frame layout: `frames/000000/cam0.pgm ... cam3.pgm` (or `.png`). Tracking CSV:
+`time_ns,px,py,pz,qx,qy,qz,qw`. Calibration JSON: see `docs/ROOM-MAP.md`.
 
 ## Status
 
-The algorithm layer is ported and tested (35 tests). The Crystal-specific pieces are still missing:
+The algorithm layer and the offline CLI are done and tested. Still missing for live use:
 
-- camera frame source (p3c driver or V4L2),
-- calibration bridge (p3c `calibration.xml` → `Rig`),
-- `build` / `relocalize` / `apply` CLI,
-- Monado `PIMAX_ANCHOR` / `PIMAX_STAGE_BOUNDS` hooks.
+- camera frame tap from `pimax_p3c` (or V4L2),
+- Monado `PIMAX_ANCHOR` / `PIMAX_STAGE_BOUNDS` hooks,
+- Envision integration.
 
 See [`../docs/ROOM-MAP.md`](../docs/ROOM-MAP.md) for the full plan.
 

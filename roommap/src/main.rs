@@ -1,15 +1,60 @@
-//! `p3c-roommap` command line: inspect and export a saved room map.
+//! `p3c-roommap`: build, relocalize against, and apply a persistent room map.
 //!
-//! Map building and live relocalization come next; this binary is the first runnable piece.
+//! ```text
+//! p3c-roommap build     --frames DIR --tracking CSV --calib JSON --out DIR
+//!                       [--min-dist 0.20] [--min-angle 15]
+//! p3c-roommap relocalize --frames DIR --tracking CSV --calib JSON --map DIR --out FILE
+//! p3c-roommap apply     --result FILE [--pid N] [--dry-run]
+//! p3c-roommap info      <map.bin|dir>
+//! p3c-roommap export    <map.bin|dir> [out.json]
+//! ```
 
 use p3c_roommap::map::RoomMap;
-use std::path::Path;
+use p3c_roommap::{applycmd, buildcmd, reloccmd};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 fn usage() -> ! {
     eprintln!(
-        "usage:\n  p3c-roommap info   <map.bin>\n  p3c-roommap export <map.bin> [out.json]"
+        "usage:\n  p3c-roommap build --frames DIR --tracking CSV --calib JSON --out DIR [--min-dist M] [--min-angle DEG]\n  p3c-roommap relocalize --frames DIR --tracking CSV --calib JSON --map DIR --out FILE\n  p3c-roommap apply --result FILE [--pid N] [--dry-run]\n  p3c-roommap info <map.bin|dir>\n  p3c-roommap export <map.bin|dir> [out.json]"
     );
     std::process::exit(2);
+}
+
+fn flags(args: &[String]) -> (Vec<String>, HashMap<String, String>) {
+    let mut pos = Vec::new();
+    let mut map = HashMap::new();
+    let mut i = 0;
+    while i < args.len() {
+        let a = &args[i];
+        if let Some(k) = a.strip_prefix("--") {
+            if let Some((k, v)) = k.split_once('=') {
+                map.insert(k.to_string(), v.to_string());
+            } else if i + 1 < args.len() && !args[i + 1].starts_with("--") {
+                map.insert(k.to_string(), args[i + 1].clone());
+                i += 1;
+            } else {
+                map.insert(k.to_string(), "1".to_string());
+            }
+        } else {
+            pos.push(a.clone());
+        }
+        i += 1;
+    }
+    (pos, map)
+}
+
+fn req(m: &HashMap<String, String>, k: &str) -> String {
+    m.get(k).cloned().unwrap_or_else(|| {
+        eprintln!("missing --{k}");
+        usage();
+    })
+}
+
+fn num(m: &HashMap<String, String>, k: &str, default: f64) -> f64 {
+    m.get(k)
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(default)
 }
 
 fn load(path: &str) -> RoomMap {
@@ -23,11 +68,54 @@ fn load(path: &str) -> RoomMap {
 }
 
 fn main() {
-    let mut args = std::env::args().skip(1);
-    let cmd = args.next().unwrap_or_else(|| usage());
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let cmd = args.first().cloned().unwrap_or_else(|| usage());
+    let rest = &args[1..];
     match cmd.as_str() {
+        "build" => {
+            let (_, f) = flags(rest);
+            let a = buildcmd::Args {
+                frames: PathBuf::from(req(&f, "frames")),
+                tracking: PathBuf::from(req(&f, "tracking")),
+                calib: PathBuf::from(req(&f, "calib")),
+                out: PathBuf::from(req(&f, "out")),
+                min_dist: num(&f, "min-dist", 0.20),
+                min_angle: num(&f, "min-angle", 15.0),
+            };
+            if let Err(e) = buildcmd::run(&a) {
+                eprintln!("error: {e}");
+                std::process::exit(1);
+            }
+        }
+        "relocalize" => {
+            let (_, f) = flags(rest);
+            let a = reloccmd::Args {
+                frames: PathBuf::from(req(&f, "frames")),
+                tracking: PathBuf::from(req(&f, "tracking")),
+                calib: PathBuf::from(req(&f, "calib")),
+                map: PathBuf::from(req(&f, "map")),
+                out: PathBuf::from(req(&f, "out")),
+            };
+            if let Err(e) = reloccmd::run(&a) {
+                eprintln!("error: {e}");
+                std::process::exit(1);
+            }
+        }
+        "apply" => {
+            let (_, f) = flags(rest);
+            let a = applycmd::Args {
+                result: PathBuf::from(req(&f, "result")),
+                pid: f.get("pid").and_then(|v| v.parse().ok()),
+                dry_run: f.contains_key("dry-run"),
+            };
+            if let Err(e) = applycmd::run(&a) {
+                eprintln!("error: {e}");
+                std::process::exit(1);
+            }
+        }
         "info" => {
-            let path = args.next().unwrap_or_else(|| usage());
+            let (pos, _) = flags(rest);
+            let path = pos.first().cloned().unwrap_or_else(|| usage());
             let m = load(&path);
             println!("device:    {}", m.device_uid);
             println!("cameras:   {:?}", m.cams);
@@ -37,13 +125,13 @@ fn main() {
             println!("anchors:   {}", m.anchors.len());
         }
         "export" => {
-            let path = args.next().unwrap_or_else(|| usage());
-            let out = args.next();
+            let (pos, _) = flags(rest);
+            let path = pos.first().cloned().unwrap_or_else(|| usage());
             let m = load(&path);
             let json = m.export_json();
-            match out {
+            match pos.get(1) {
                 Some(p) => {
-                    if let Err(e) = std::fs::write(&p, json) {
+                    if let Err(e) = std::fs::write(p, json) {
                         eprintln!("error: {e}");
                         std::process::exit(1);
                     }

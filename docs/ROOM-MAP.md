@@ -28,7 +28,7 @@ which implements it for the Pimax Dream Air. This repository adapts it to the Cr
 | End-to-end synthetic test | `roommap/tests/pipeline.rs` | passes (24/24 frames, yaw < 0.01 deg) |
 | Live camera tap for Crystal | — | TODO (the CLI takes a frame directory) |
 | Monado `PIMAX_STAGE_BOUNDS` | `patches/monado/0103-...` | patch included, applies cleanly on ultradev/monado |
-| Monado `PIMAX_ANCHOR` | `docs/patches/room-anchor-reference.patch` | reference only: needs adapting to `pimax_p3c` |
+| Monado `PIMAX_ANCHOR` | `patches/monado/0104-...` | implemented in Rust, compiles against the p3c driver |
 | Envision / SteamVR integration | — | TODO |
 
 ## Usage
@@ -132,19 +132,17 @@ cleanly on ultradev/monado (`git apply --check`). Write the file with:
 p3c-roommap stage-bounds --width 2.0 --depth 2.5
 ```
 
-**Anchor offset (reference).** `docs/patches/room-anchor-reference.patch` is omarchyvr's
-`PIMAX_ANCHOR=1` implementation: it reads `$XDG_RUNTIME_DIR/pimax-anchor.offset`, applies
-`app_from_slam = offset * slam` to the head pose, and publishes the raw head-pose ring for pairing a
-frame with its pose. It is written for their `pimax` driver, not `pimax_p3c`; the header
-(`pimax_anchor.h`) is driver-agnostic, so the adaptation is:
+**Anchor offset (implemented).** `patches/monado/0104-...` adds
+`src/xrt/drivers/pimax_p3c/src/device/anchor.rs` and calls it from `pimax_get_tracked_pose`:
 
-1. Copy `pimax_anchor.h` next to the `pimax_p3c` sources.
-2. Include it in the head-pose output path (where `pimax_p3c` produces the HMD pose).
-3. Call the offset apply for the head pose (and the devices expressed in the head frame: controllers,
-   gaze).
-4. Feed the ring with the raw pose before the offset.
+- `PIMAX_ANCHOR=1` deletes the old offset at start (a fresh SLAM world makes it wrong), then re-reads
+  `$XDG_RUNTIME_DIR/pimax-anchor.offset` every 250 ms when it changes and applies
+  `app_from_slam = offset * slam` to the head pose (pid must match the driver process).
+- It publishes the raw head poses before the offset to `$XDG_RUNTIME_DIR/pimax-anchor.head`
+  (16-byte header + 128 x 40-byte slots, layout kept in sync with `omarchyvr-anchor`).
 
-The offset file format is the interface between the two sides; no other Monado change is needed.
+It compiles with the p3c driver (`cargo rustc --features=pimax_p3c`). Controllers and gaze are
+expressed in the head frame, so they follow the offset automatically.
 
 ### L6 — integration (TODO)
 

@@ -1,0 +1,170 @@
+From f48ed19e2d77d34bad65f6af83ca192bc3b7d837 Mon Sep 17 00:00:00 2001
+From: Lian-Hu-Agent <318825373+Lian-Hu-Agent@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 07:57:59 +0800
+Subject: [PATCH] d/pimax_p3c: optional room-map frame tap
+ (PIMAX_ROOMMAP_FRAMES=1): publish the four visual cameras with host
+ timestamps to a shared-memory ring for p3c-roommap
+
+---
+ .../pimax_p3c/src/device/camera/mod.rs        |   7 ++
+ .../pimax_p3c/src/device/camera/tap.rs        | 104 ++++++++++++++++++
+ 2 files changed, 111 insertions(+)
+ create mode 100644 src/xrt/drivers/pimax_p3c/src/device/camera/tap.rs
+
+diff --git a/src/xrt/drivers/pimax_p3c/src/device/camera/mod.rs b/src/xrt/drivers/pimax_p3c/src/device/camera/mod.rs
+index ce46d7a..b4e27b1 100644
+--- a/src/xrt/drivers/pimax_p3c/src/device/camera/mod.rs
++++ b/src/xrt/drivers/pimax_p3c/src/device/camera/mod.rs
+@@ -2,11 +2,13 @@ mod exposure;
+ pub mod camera_settings;
+ mod auto_exposure;
+ pub mod frame;
++mod tap;
+ 
+ use crate::device::tracking::Tracking;
+ use crate::util::now_ns;
+ use exposure::{IrAutoExposure, VisualAutoExposure};
+ use frame::FrameRef;
++use tap::FrameTap;
+ use pimax_protocol::camera::{FrameHeader, HEADER_LEN, Kind, USB_PRODUCT};
+ 
+ use std::ffi::{CStr, c_char, c_void};
+@@ -53,6 +55,7 @@ impl Cameras {
+             stale_visual: 0,
+             visual_exposure: VisualAutoExposure::new(),
+             ir_exposure: IrAutoExposure,
++            tap: FrameTap::new(),
+         }));
+         // The hub has a single layout and its frame rate is set over HID, so any mode will do.
+         let started = unsafe {
+@@ -109,6 +112,7 @@ struct CameraSource {
+     stale_visual: u64,
+     visual_exposure: VisualAutoExposure,
+     ir_exposure: IrAutoExposure,
++    tap: Option<FrameTap>,
+ }
+ 
+ unsafe extern "C" fn receive_frame(sink: *mut xrt_frame_sink, captured: *mut xrt_frame) {
+@@ -166,6 +170,9 @@ impl CameraSource {
+         self.visual_exposure.update(&self.tracking, header, &band.cams(0, self.visual_sinks.len()));
+         trace!("pushing frame to SLAM tracker");
+         push_cams(band, &self.visual_sinks);
++        if let Some(tap) = &mut self.tap {
++            tap.push(timestamp_ns, band);
++        }
+         if !self.visual_sinks.is_empty() && !self.tracking.slam_frames_started.load(Ordering::Relaxed) {
+             info!("first slam frame received");
+             self.tracking.slam_frames_started.store(true, Ordering::Release);
+diff --git a/src/xrt/drivers/pimax_p3c/src/device/camera/tap.rs b/src/xrt/drivers/pimax_p3c/src/device/camera/tap.rs
+new file mode 100644
+index 0000000..efbec42
+--- /dev/null
++++ b/src/xrt/drivers/pimax_p3c/src/device/camera/tap.rs
+@@ -0,0 +1,104 @@
++//! Optional frame tap for the room map (`PIMAX_ROOMMAP_FRAMES=1`).
++//!
++//! Publishes the four visual camera images (8-bit grey, `CAM_W` x `CAM_H`) with their host timestamp
++//! to `$PIMAX_ROOMMAP_FRAMES_FILE` (default `$XDG_RUNTIME_DIR/p3c-cam.frames`), so `p3c-roommap` can
++//! read live frames without touching the SLAM path.
++//!
++//! Layout (little-endian):
++//!
++//! ```text
++//! header (32 B): magic "PCF3" (u32 0x33464350), version 1, seq (odd while writing), pid,
++//!                n_cams, width, height, slots, reserved
++//! slot (16 B + n_cams*width*height): ts_ns i64, seq u32, pad u32, images (camera 0 first)
++//! ```
++//!
++//! Eight slots, round robin. Nothing is written unless the variable is set.
++
++use super::frame::FrameRef;
++use crate::util::option_bool;
++use pimax_protocol::camera::{CAM_H, CAM_W, N_CAMS};
++use std::fs::{File, OpenOptions};
++use std::io::{Seek, SeekFrom, Write};
++use std::path::PathBuf;
++
++const MAGIC: u32 = 0x3346_4350;
++const VERSION: u32 = 1;
++const HDR: usize = 32;
++const SLOTS: usize = 8;
++
++fn runtime_dir() -> PathBuf {
++    std::env::var_os("XDG_RUNTIME_DIR")
++        .map(PathBuf::from)
++        .unwrap_or_else(|| PathBuf::from("/tmp"))
++}
++
++fn path() -> PathBuf {
++    std::env::var_os("PIMAX_ROOMMAP_FRAMES_FILE")
++        .filter(|v| !v.is_empty())
++        .map(PathBuf::from)
++        .unwrap_or_else(|| runtime_dir().join("p3c-cam.frames"))
++}
++
++pub struct FrameTap {
++    file: File,
++    seq: u32,
++}
++
++impl FrameTap {
++    pub fn new() -> Option<FrameTap> {
++        if !option_bool("PIMAX_ROOMMAP_FRAMES", false) {
++            return None;
++        }
++        let p = path();
++        let mut file = OpenOptions::new()
++            .read(true)
++            .write(true)
++            .create(true)
++            .truncate(false)
++            .open(&p)
++            .ok()?;
++        let slot = 16 + CAM_W * CAM_H * N_CAMS;
++        file.set_len((HDR + SLOTS * slot) as u64).ok()?;
++        let mut hdr = [0u8; HDR];
++        hdr[0..4].copy_from_slice(&MAGIC.to_le_bytes());
++        hdr[4..8].copy_from_slice(&VERSION.to_le_bytes());
++        hdr[8..12].copy_from_slice(&1u32.to_le_bytes());
++        hdr[12..16].copy_from_slice(&std::process::id().to_le_bytes());
++        hdr[16..20].copy_from_slice(&(N_CAMS as u32).to_le_bytes());
++        hdr[20..24].copy_from_slice(&(CAM_W as u32).to_le_bytes());
++        hdr[24..28].copy_from_slice(&(CAM_H as u32).to_le_bytes());
++        hdr[28..32].copy_from_slice(&(SLOTS as u32).to_le_bytes());
++        file.seek(SeekFrom::Start(0)).ok()?;
++        file.write_all(&hdr).ok()?;
++        info!("room-map frame tap: {}", p.display());
++        Some(FrameTap { file, seq: 1 })
++    }
++
++    pub fn push(&mut self, ts_ns: i64, band: &FrameRef) {
++        let mut buf = Vec::with_capacity(CAM_W * CAM_H * N_CAMS);
++        for i in 0..N_CAMS {
++            let cam = band.cams(i, 1);
++            for row in cam.rows() {
++                buf.extend_from_slice(row);
++            }
++        }
++        if buf.len() != CAM_W * CAM_H * N_CAMS {
++            return;
++        }
++        self.seq = self.seq.wrapping_add(2);
++        let slot = (self.seq as usize) % SLOTS;
++        let slot_len = 16 + buf.len();
++        let base = HDR + slot * slot_len;
++        let mut head = [0u8; 16];
++        head[0..8].copy_from_slice(&(ts_ns.max(0) as u64).to_le_bytes());
++        head[8..12].copy_from_slice(&self.seq.to_le_bytes());
++        let _ = self.file.seek(SeekFrom::Start(8));
++        let _ = self.file.write_all(&(self.seq | 1).to_le_bytes());
++        let _ = self.file.seek(SeekFrom::Start(base as u64));
++        let _ = self.file.write_all(&head);
++        let _ = self.file.write_all(&buf);
++        self.seq = self.seq.wrapping_add(1);
++        let _ = self.file.seek(SeekFrom::Start(8));
++        let _ = self.file.write_all(&self.seq.to_le_bytes());
++    }
++}
+-- 
+2.56.1
+

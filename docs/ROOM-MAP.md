@@ -26,7 +26,7 @@ which implements it for the Pimax Dream Air. This repository adapts it to the Cr
 | Tracker CSV reader | `roommap/src/tracking.rs` | done |
 | `build` / `relocalize` / `apply` CLI | `roommap/src/main.rs` | done |
 | End-to-end synthetic test | `roommap/tests/pipeline.rs` | passes (24/24 frames, yaw < 0.01 deg) |
-| Live camera tap for Crystal | — | TODO (the CLI takes a frame directory) |
+| Live camera tap for Crystal | `patches/monado/0105-...` | implemented: `PIMAX_ROOMMAP_FRAMES=1` ring + `shm:` reader |
 | Monado `PIMAX_STAGE_BOUNDS` | `patches/monado/0103-...` | patch included, applies cleanly on ultradev/monado |
 | Monado `PIMAX_ANCHOR` | `patches/monado/0104-...` | implemented in Rust, compiles against the p3c driver |
 | Envision / SteamVR integration | — | TODO |
@@ -98,15 +98,20 @@ p3c-roommap export room/ room.json
 
 ## Layers to port
 
-### L1 — live camera capture (TODO)
+### L1 — live camera capture (DONE)
 
-The CLI reads a frame directory today. For live use, add a frame tap:
+`patches/monado/0105-...` adds `PIMAX_ROOMMAP_FRAMES=1` to `pimax_p3c`: every visual frame is
+copied to a shared-memory ring at `$XDG_RUNTIME_DIR/p3c-cam.frames` (8 slots, 4 cameras,
+640x480 grey, host timestamp). It does not touch the SLAM path.
 
-1. In `pimax_p3c` (Rust), publish the four camera frames + timestamps to a small broker (shared
-   memory or a Unix socket), or
-2. Read the cameras directly with V4L2/UVC.
+The CLI reads a ring snapshot with `shm:<path>`:
 
-The room map needs grey 640x480 frames per camera with a timestamp.
+```sh
+p3c-roommap build --frames shm:$XDG_RUNTIME_DIR/p3c-cam.frames ...
+```
+
+For longer recordings, run the command repeatedly and merge maps, or extend the reader to poll the
+ring for N seconds.
 
 ### L2 — calibration (DONE)
 

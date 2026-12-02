@@ -10,8 +10,8 @@ use std::path::PathBuf;
 
 /// Build arguments.
 pub struct Args {
-    /// Frames directory.
-    pub frames: PathBuf,
+    /// Frames directory or `shm:<path>`.
+    pub frames: String,
     /// Tracker CSV.
     pub tracking: PathBuf,
     /// Calibration JSON.
@@ -28,7 +28,7 @@ pub struct Args {
 pub fn run(a: &Args) -> Result<(), String> {
     let rig = calib::load(&a.calib)?;
     let samples = tracking::load(&a.tracking)?;
-    let frames = frames::load(&a.frames, rig.cams.len())?;
+    let frames = frames::load_source(&a.frames, rig.cams.len())?;
     let n = frames.len().min(samples.len());
     if n == 0 {
         return Err("no frames or no tracking samples".into());

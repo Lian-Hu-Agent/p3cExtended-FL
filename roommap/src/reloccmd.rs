@@ -13,8 +13,8 @@ use std::path::PathBuf;
 
 /// Relocalization arguments.
 pub struct Args {
-    /// Frames directory.
-    pub frames: PathBuf,
+    /// Frames directory or `shm:<path>`.
+    pub frames: String,
     /// Tracker CSV.
     pub tracking: PathBuf,
     /// Calibration JSON.
@@ -40,7 +40,7 @@ fn median(v: &mut [f64]) -> f64 {
 pub fn run(a: &Args) -> Result<(), String> {
     let rig = calib::load(&a.calib)?;
     let samples = tracking::load(&a.tracking)?;
-    let frames = frames::load(&a.frames, rig.cams.len())?;
+    let frames = frames::load_source(&a.frames, rig.cams.len())?;
     let map = RoomMap::load(&a.map)?;
     let n = frames.len().min(samples.len());
     if n == 0 {

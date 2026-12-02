@@ -120,7 +120,7 @@ fn build_and_relocalize_same_trajectory() {
 
     let map_dir = dir.join("map");
     buildcmd::run(&buildcmd::Args {
-        frames: frames.clone(),
+        frames: frames.to_string_lossy().into_owned(),
         tracking: tracking.clone(),
         calib: calib.clone(),
         out: map_dir.clone(),
@@ -131,7 +131,7 @@ fn build_and_relocalize_same_trajectory() {
 
     let out = dir.join("reloc.toml");
     reloccmd::run(&reloccmd::Args {
-        frames,
+        frames: frames.to_string_lossy().into_owned(),
         tracking,
         calib,
         map: map_dir,

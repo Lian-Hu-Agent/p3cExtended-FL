@@ -15,8 +15,10 @@ use std::path::Path;
 /// One frame: the images of every camera, in rig order.
 #[derive(Clone, Debug)]
 pub struct Frame {
-    /// Frame index (the numeric prefix).
+    /// Frame index (the numeric prefix, or the writer sequence for shared memory).
     pub index: u64,
+    /// Host timestamp (ns), when the source provides one.
+    pub ts_ns: Option<i64>,
     /// Images, one per camera.
     pub images: Vec<Grey>,
 }
@@ -152,6 +154,7 @@ pub fn load(dir: &Path, cams: usize) -> Result<Vec<Frame>, String> {
                 .collect();
             out.push(Frame {
                 index: i,
+                ts_ns: None,
                 images: images?,
             });
         }
@@ -163,6 +166,7 @@ pub fn load(dir: &Path, cams: usize) -> Result<Vec<Frame>, String> {
             if out.last().map(|f| f.index) != Some(i) {
                 out.push(Frame {
                     index: i,
+                    ts_ns: None,
                     images: Vec::new(),
                 });
             }
@@ -188,4 +192,99 @@ pub fn load(dir: &Path, cams: usize) -> Result<Vec<Frame>, String> {
     }
     frames.sort_by_key(|f| f.index);
     Ok(frames)
+}
+
+/// Read a snapshot of the live frame ring written by `pimax_p3c` (`PIMAX_ROOMMAP_FRAMES=1`).
+///
+/// Header: magic `PCF3`, version 1, seq, pid, n_cams, width, height, slots. Each slot:
+/// `ts_ns i64`, `seq u32`, pad, then the images of every camera.
+pub fn load_shm(path: &Path, cams: usize) -> Result<Vec<Frame>, String> {
+    let b = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if b.len() < 32 {
+        return Err(format!("{}: short header", path.display()));
+    }
+    let u32at = |o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap());
+    if u32at(0) != 0x3346_4350 {
+        return Err(format!("{}: not a frame ring", path.display()));
+    }
+    let n_cams = u32at(16) as usize;
+    let w = u32at(20) as usize;
+    let h = u32at(24) as usize;
+    let slots = u32at(28) as usize;
+    if n_cams != cams || w == 0 || h == 0 || slots == 0 {
+        return Err(format!(
+            "{}: ring has {n_cams} cams {w}x{h}, expected {cams}",
+            path.display()
+        ));
+    }
+    let img = w.checked_mul(h).ok_or("bad size")?;
+    let slot_len = 16 + n_cams * img;
+    if b.len() < 32 + slots * slot_len {
+        return Err(format!("{}: truncated ring", path.display()));
+    }
+    let mut out = Vec::new();
+    for s in 0..slots {
+        let base = 32 + s * slot_len;
+        let ts = i64::from_le_bytes(b[base..base + 8].try_into().unwrap());
+        let seq = u32::from_le_bytes(b[base + 8..base + 12].try_into().unwrap());
+        if seq == 0 || ts == 0 {
+            continue;
+        }
+        let data = &b[base + 16..base + 16 + n_cams * img];
+        let mut images = Vec::with_capacity(n_cams);
+        for c in 0..n_cams {
+            images.push(Grey {
+                w,
+                h,
+                data: data[c * img..(c + 1) * img].to_vec(),
+            });
+        }
+        out.push(Frame {
+            index: seq as u64,
+            ts_ns: Some(ts),
+            images,
+        });
+    }
+    if out.is_empty() {
+        return Err(format!("{}: no complete frame yet", path.display()));
+    }
+    out.sort_by_key(|f| f.ts_ns);
+    Ok(out)
+}
+
+/// Load frames from a path or from a `shm:` spec (`shm:/run/user/1000/p3c-cam.frames`).
+pub fn load_source(spec: &str, cams: usize) -> Result<Vec<Frame>, String> {
+    match spec.strip_prefix("shm:") {
+        Some(p) => load_shm(Path::new(p), cams),
+        None => load(Path::new(spec), cams),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shm_roundtrip() {
+        let (w, h, cams) = (2usize, 2usize, 1usize);
+        let slot = 16 + w * h * cams;
+        let mut b = vec![0u8; 32 + slot];
+        b[0..4].copy_from_slice(&0x3346_4350u32.to_le_bytes());
+        b[4..8].copy_from_slice(&1u32.to_le_bytes());
+        b[16..20].copy_from_slice(&(cams as u32).to_le_bytes());
+        b[20..24].copy_from_slice(&(w as u32).to_le_bytes());
+        b[24..28].copy_from_slice(&(h as u32).to_le_bytes());
+        b[28..32].copy_from_slice(&1u32.to_le_bytes());
+        let base = 32;
+        b[base..base + 8].copy_from_slice(&123456i64.to_le_bytes());
+        b[base + 8..base + 12].copy_from_slice(&1u32.to_le_bytes());
+        b[base + 16..base + 16 + 4].copy_from_slice(&[1, 2, 3, 4]);
+        let path = std::env::temp_dir().join(format!("p3c-frames-test-{}.bin", std::process::id()));
+        std::fs::write(&path, &b).unwrap();
+        let f = load_shm(&path, cams).unwrap();
+        assert_eq!(f.len(), 1);
+        assert_eq!(f[0].ts_ns, Some(123456));
+        assert_eq!(f[0].images[0].data, vec![1, 2, 3, 4]);
+        let _ = std::fs::remove_file(path);
+    }
 }

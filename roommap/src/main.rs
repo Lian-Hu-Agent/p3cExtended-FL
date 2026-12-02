@@ -76,7 +76,7 @@ fn main() {
         "build" => {
             let (_, f) = flags(rest);
             let a = buildcmd::Args {
-                frames: PathBuf::from(req(&f, "frames")),
+                frames: req(&f, "frames"),
                 tracking: PathBuf::from(req(&f, "tracking")),
                 calib: PathBuf::from(req(&f, "calib")),
                 out: PathBuf::from(req(&f, "out")),
@@ -91,7 +91,7 @@ fn main() {
         "relocalize" => {
             let (_, f) = flags(rest);
             let a = reloccmd::Args {
-                frames: PathBuf::from(req(&f, "frames")),
+                frames: req(&f, "frames"),
                 tracking: PathBuf::from(req(&f, "tracking")),
                 calib: PathBuf::from(req(&f, "calib")),
                 map: PathBuf::from(req(&f, "map")),

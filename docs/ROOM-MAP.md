@@ -27,7 +27,8 @@ which implements it for the Pimax Dream Air. This repository adapts it to the Cr
 | `build` / `relocalize` / `apply` CLI | `roommap/src/main.rs` | done |
 | End-to-end synthetic test | `roommap/tests/pipeline.rs` | passes (24/24 frames, yaw < 0.01 deg) |
 | Live camera tap for Crystal | — | TODO (the CLI takes a frame directory) |
-| Monado `PIMAX_ANCHOR` + `PIMAX_STAGE_BOUNDS` hooks | `patches/` | TODO (reference: laughtt/monado `e1bd376d`, `cbdf93d6`) |
+| Monado `PIMAX_STAGE_BOUNDS` | `patches/monado/0103-...` | patch included, applies cleanly on ultradev/monado |
+| Monado `PIMAX_ANCHOR` | `docs/patches/room-anchor-reference.patch` | reference only: needs adapting to `pimax_p3c` |
 | Envision / SteamVR integration | — | TODO |
 
 ## Usage
@@ -121,18 +122,29 @@ pose ring (same layout as omarchyvr's `pimax-anchor.head`).
 
 Ported and tested.
 
-### L5 — Monado hooks (TODO)
+### L5 — Monado hooks
 
-Two commits from `laughtt/monado` (branch `omarchyvr`) are the runtime side:
+**STAGE bounds (included).** `patches/monado/0103-ipc-STAGE-bounds-from-the-Pimax-room-setup.patch`
+answers `xrGetReferenceSpaceBoundsRect(STAGE)` from `$XDG_RUNTIME_DIR/pimax-stage-bounds`. It applies
+cleanly on ultradev/monado (`git apply --check`). Write the file with:
 
-- `e1bd376d` — `PIMAX_ANCHOR=1`: read `$XDG_RUNTIME_DIR/pimax-anchor.offset`, apply the offset to
-  the head pose.
-- `cbdf93d6` — `PIMAX_STAGE_BOUNDS`: answer `xrGetReferenceSpaceBoundsRect(STAGE)` with the play
-  area size.
+```sh
+p3c-roommap stage-bounds --width 2.0 --depth 2.5
+```
 
-They need to be cherry-picked onto the Monado fork used by `p3cExtended` (ultradev/monado + the
-p3c patches) and adapted to `pimax_p3c`'s pose path. The offset file format is the interface between
-the two sides.
+**Anchor offset (reference).** `docs/patches/room-anchor-reference.patch` is omarchyvr's
+`PIMAX_ANCHOR=1` implementation: it reads `$XDG_RUNTIME_DIR/pimax-anchor.offset`, applies
+`app_from_slam = offset * slam` to the head pose, and publishes the raw head-pose ring for pairing a
+frame with its pose. It is written for their `pimax` driver, not `pimax_p3c`; the header
+(`pimax_anchor.h`) is driver-agnostic, so the adaptation is:
+
+1. Copy `pimax_anchor.h` next to the `pimax_p3c` sources.
+2. Include it in the head-pose output path (where `pimax_p3c` produces the HMD pose).
+3. Call the offset apply for the head pose (and the devices expressed in the head frame: controllers,
+   gaze).
+4. Feed the ring with the raw pose before the offset.
+
+The offset file format is the interface between the two sides; no other Monado change is needed.
 
 ### L6 — integration (TODO)
 

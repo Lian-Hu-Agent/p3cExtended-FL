@@ -13,6 +13,7 @@
 //! * [`geom`], [`quat`] — 3D and quaternion helpers.
 
 pub mod applycmd;
+pub mod boundscmd;
 pub mod buildcmd;
 pub mod calib;
 pub mod frames;

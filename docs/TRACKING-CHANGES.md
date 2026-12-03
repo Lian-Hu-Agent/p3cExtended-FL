@@ -174,6 +174,15 @@ All items below are also exported as clean, single-purpose, troubleshooting-free
 
 ---
 
+## Tracked bit follows the actual pose (`monado/0110`)
+
+* **Before:** `POSITION_TRACKED` was cleared with the position hold, exactly `CONSTELLATION_MAX_DEAD_RECKON_S` (0.5 s) after the last optical solve. That is shorter than the pose stays usable, and apps that treat "not tracked" as "no pose" snapped the controller to the space origin at that moment.
+* **Now ([`monado/0110`](../patches/monado/0110-t-constellation-keep-the-tracked-bit-through-a-credib.patch)):** the bit is kept for `CONSTELLATION_TRACKED_GRACE_S` (default `1.5 s`) past the hold — `2 s` after the last optical solve in total — and is dropped early the moment the damped coast hits its `CONSTELLATION_DEAD_RECKON_MAX_CM` bound, because a pose clamped at the bound is a guess rather than an extrapolation of a believed pose. Before the first optical solve of a session the bit is never set.
+* **Rationale:** the bit is an honesty signal, so it should track the pose's credibility rather than a fixed timer: a still hand stays credible for the grace window, a hand that kept moving loses it as soon as the coast runs out of room. `CONSTELLATION_TRACKED_GRACE_S=0` restores the old 0.5 s behaviour; the pose stays `POSITION_VALID` either way.
+* **Cost:** apps keep accepting the (frozen or slowly coasting) pose for up to two seconds after the LEDs leave the cameras. That is the same trade real runtimes make; it can be shortened with the knob.
+
+---
+
 ## Excluded from `patches/upstream-tracking/`
 
 * **Diagnostics & troubleshooting logs (kept only in `patches/monado/`):** `0015` (EuRoC SLAM recorder), `0016` / `0019` / `0030` / `0037` (pose/prior-gate diagnostic logging), `0044` (per-device IMU range sanity check).

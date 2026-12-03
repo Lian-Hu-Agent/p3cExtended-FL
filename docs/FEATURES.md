@@ -110,6 +110,7 @@ Why it matters: lens IPD wrong → blur, a small sweet spot, eye strain; render 
 
 ### Diagnostics
 - `xrsizes`: prints the recommended stereo and quad view sizes and the quad view angles (needs the service running).
+- `PIMAX_CTRL_LOG=1` (service env): logs the controller's raw input bytes 40..56 whenever they change, plus every haptic request with its amplitude and duration. Use it to tell a left/right firmware layout difference from a dead trigger-touch sensor, and to see whether an app sends one long haptic or many short ones.
 - Envision → **Logs & Debugging** → Capture headset view sets `XRT_MIRROR_DUMP` to `~/.cache/pimax-linux/view`. It turns off the compositor's fast path and does a blocking readback, so use it for checks, not for play.
 - `XRT_MIRROR_DUMP=<dir>`: the user's left-eye view as JPGs, about 5 per second (patch 0020; costs compositor time).
 - `CONSTELLATION_POSE_LOG=<file>`: one CSV line per optical controller solve (patch 0019).

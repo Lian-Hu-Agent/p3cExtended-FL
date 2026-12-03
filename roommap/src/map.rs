@@ -107,17 +107,17 @@ impl Default for RelocParams {
             top_k: 3,
             rank_sample: 200,
             rank_dist: 45,
-            max_dist: 60,
-            ratio: 0.8,
+            max_dist: 80,
+            ratio: 0.9,
             pnp: PnpParams {
-                thresh_deg: 0.8,
-                max_iters: 400,
+                thresh_deg: 1.5,
+                max_iters: 800,
                 confidence: 0.999,
-                min_inliers: 20,
+                min_inliers: 10,
                 seed: 7,
             },
-            min_inliers: 25,
-            min_inlier_frac: 0.25,
+            min_inliers: 15,
+            min_inlier_frac: 0.1,
         }
     }
 }
@@ -277,6 +277,12 @@ impl RoomMap {
             })
             .collect();
         scored.sort_by_key(|s| std::cmp::Reverse(s.0));
+        eprintln!(
+            "reloc: cands {} best_hits {} (rank_dist {})",
+            cands.len(),
+            scored.first().map(|s| s.0).unwrap_or(0),
+            p.rank_dist
+        );
         let top: Vec<&Keyframe> = scored
             .iter()
             .take(p.top_k.max(1))
@@ -284,6 +290,7 @@ impl RoomMap {
             .map(|s| s.1)
             .collect();
         if top.is_empty() {
+            eprintln!("reloc: no top keyframe");
             return None;
         }
         // Full matching of every query camera against the pooled points of the top keyframes.
@@ -299,11 +306,19 @@ impl RoomMap {
                 });
             }
         }
+        eprintln!("reloc: top {} corrs {}", top.len(), corrs.len());
         if corrs.len() < p.min_inliers {
             return None;
         }
         let bfc = rig.body_from_cams();
-        let res = pnp::ransac(&corrs, &bfc, r_tilt, &p.pnp)?;
+        let res = match pnp::ransac(&corrs, &bfc, r_tilt, &p.pnp) {
+            Some(r) => r,
+            None => {
+                eprintln!("reloc: pnp ransac none");
+                return None;
+            }
+        };
+        eprintln!("reloc: ransac inliers {}/{}", res.inliers.len(), corrs.len());
         if res.inliers.len() < p.min_inliers
             || (res.inliers.len() as f64) < p.min_inlier_frac * corrs.len() as f64
         {

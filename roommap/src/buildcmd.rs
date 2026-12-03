@@ -33,7 +33,18 @@ pub fn run(a: &Args) -> Result<(), String> {
     if n == 0 {
         return Err("no frames or no tracking samples".into());
     }
-    let origin = samples[0].pose.inverse();
+    // Room frame: gravity-aligned (keep roll/pitch), origin at the first frame.
+    // Using the full inverse would bake the first frame's roll/pitch into the
+    // room frame, and relocalisation's 4-DoF PnP (yaw + translation) would fail.
+    let first = &samples[0].pose;
+    let yaw0 = crate::quat::yaw_of(crate::quat::quat_of(&first.r));
+    let origin = crate::geom::Pose {
+        r: crate::quat::mat_of(crate::quat::qyaw(-yaw0)),
+        t: crate::geom::scale(
+            crate::geom::mat_vec(&crate::quat::mat_of(crate::quat::qyaw(-yaw0)), first.t),
+            -1.0,
+        ),
+    };
     let ids: Vec<usize> = rig.cams.iter().map(|c| c.id).collect();
     let mut map = RoomMap::new("p3c", &ids);
     map.sessions = 1;

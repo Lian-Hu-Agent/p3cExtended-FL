@@ -98,13 +98,23 @@ pub fn run(a: &Args) -> Result<(), String> {
             .zip(&imgs)
             .map(|(c, im)| stereo::features(im, c, &op))
             .collect();
+        let kps: Vec<usize> = feats.iter().map(|f| f.kps.len()).collect();
         let r_tilt = map::tilt_of(quat_of(&sample.pose.r));
-        if let Some(r) = map.relocalize(&feats, &rig, &r_tilt, None, &rp) {
-            let (yaw, t) = map::room_from_slam(&r, &sample.pose);
-            yaws.push(yaw);
-            ts.push(t);
-            inliers.push(r.inliers as f64);
-            used += 1;
+        match map.relocalize(&feats, &rig, &r_tilt, None, &rp) {
+            Some(r) => {
+                let (yaw, t) = map::room_from_slam(&r, &sample.pose);
+                eprintln!(
+                    "frame {}: kps {:?} -> ok, inliers {}",
+                    frame.index, kps, r.inliers
+                );
+                yaws.push(yaw);
+                ts.push(t);
+                inliers.push(r.inliers as f64);
+                used += 1;
+            }
+            None => {
+                eprintln!("frame {}: kps {:?} -> no reloc", frame.index, kps);
+            }
         }
     }
     if used == 0 {

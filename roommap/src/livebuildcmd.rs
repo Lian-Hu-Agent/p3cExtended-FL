@@ -75,7 +75,14 @@ pub fn run(a: &Args) -> Result<(), String> {
             let room_from_body = match origin {
                 Some(o) => o.compose(&sample.pose),
                 None => {
-                    origin = Some(sample.pose.inverse());
+                    // Gravity-aligned room frame: only remove yaw, keep roll/pitch.
+                    let q = crate::quat::quat_of(&sample.pose.r);
+                    let yaw = crate::quat::yaw_of(q);
+                    let ry = crate::quat::mat_of(crate::quat::qyaw(-yaw));
+                    origin = Some(Pose {
+                        r: ry,
+                        t: crate::geom::scale(crate::geom::mat_vec(&ry, sample.pose.t), -1.0),
+                    });
                     Pose::IDENTITY
                 }
             };

@@ -212,6 +212,12 @@ rm -rf ~/.local/share/p3c/room
 - `pimax-stage-bounds` 文件里的 pid 必须是当前 Monado 进程的 pid。
 - Monado 必须包含 `PIMAX_STAGE_BOUNDS` 补丁（本包的 Monado 已包含）。
 
+### 手柄偏移
+
+- `PIMAX_ANCHOR` 的 room offset 现在也应用到手柄位姿（补丁 `0106`）；如果手柄仍和头显错位，
+  说明安装的 Monado 还是旧版，需要重新构建整个包。
+- 只应用了 `live-apply`、没有重编 Monado 时，旧 Monado 只偏移头显，手柄会留在 SLAM 原始帧。
+
 ## 数据位置
 
 | 内容 | 路径 |

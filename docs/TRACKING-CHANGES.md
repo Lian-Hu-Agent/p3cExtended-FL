@@ -156,6 +156,15 @@ All items below are also exported as clean, single-purpose, troubleshooting-free
 
 ---
 
+## Jump confirmation and output guard (`monado/0108`)
+
+* **The hole:** the prior gate is bypassed when a device re-acquires after `CONSTELLATION_PRIOR_GATE_GAP_MS` (500 ms). A single wrong correspondence — the other controller's mirror-image ring, a depth-ambiguous 3-LED solve — was accepted outright, teleported the controller metres away, and became a fusion keyframe that dragged the window with it.
+* **Tracker side ([`monado/0108`](../patches/monado/0108-t-constellation-hold-a-suspicious-jump-until-a-second-.patch)):** a solve farther than `CONSTELLATION_JUMP_CONFIRM_CM` (25 cm) / `_DEG` (25°) from the device's last known pose is held and accepted only when a second, independent exposure agrees within `CONSTELLATION_JUMP_AGREE_CM` / `_DEG` (5 cm / 5°). A solve beyond `CONSTELLATION_HEAD_MAX_CM` (130 cm from the tracking origin) while re-acquiring or jumping needs three exposures, so a controller set down across the room still re-acquires one frame later. `0` disables either check.
+* **Driver side (`PimaxController::get_tracked_pose`):** a step faster than `PIMAX_CTRL_JUMP_SPEED` (15 m/s) is held for up to two frames; if the candidate keeps agreeing with itself it is accepted, otherwise it is dropped and the app never sees it. Every accepted step is clamped to `PIMAX_CTRL_MAX_SPEED` (10 m/s), so even a jump that slips through moves the controller by centimetres per frame instead of metres. Both per input (grip and aim carry different offsets). `0` disables either.
+* **Cost:** re-acquisition is one to two frames (20–40 ms) slower in the worst case; normal in-gate tracking is unchanged. Verified in the build and by unit-level inspection; needs a headset session with `CONSTELLATION_POSE_LOG` to count single-frame jumps before/after.
+
+---
+
 ## Excluded from `patches/upstream-tracking/`
 
 * **Diagnostics & troubleshooting logs (kept only in `patches/monado/`):** `0015` (EuRoC SLAM recorder), `0016` / `0019` / `0030` / `0037` (pose/prior-gate diagnostic logging), `0044` (per-device IMU range sanity check).

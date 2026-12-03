@@ -1,0 +1,43 @@
+From b277c918cbcade53167e5d0b537648970be78bc4 Mon Sep 17 00:00:00 2001
+From: Lian-Hu-Agent <318825373+Lian-Hu-Agent@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 11:24:11 +0800
+Subject: [PATCH] Pimax: PIMAX_ROOMMAP_BUILD=0 skips the automatic first-run
+ room-map build
+
+---
+ src/ui/app.rs | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/src/ui/app.rs b/src/ui/app.rs
+index ce1a897..44c2b78 100644
+--- a/src/ui/app.rs
++++ b/src/ui/app.rs
+@@ -244,6 +244,12 @@ impl App {
+         ) else {
+             return;
+         };
++        // PIMAX_ROOMMAP_BUILD=0 disables the automatic first-run build; the hook then only
++        // restores an existing map. Without a map there is nothing to apply, so it stops.
++        let allow_build = env
++            .get("PIMAX_ROOMMAP_BUILD")
++            .map(|v| !(v == "0" || v.eq_ignore_ascii_case("false")))
++            .unwrap_or(true);
+         let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+             .map(std::path::PathBuf::from)
+             .unwrap_or_else(|| std::path::PathBuf::from("/tmp"));
+@@ -257,6 +263,12 @@ impl App {
+             }
+             std::thread::sleep(Duration::from_secs(2));
+             if !std::path::Path::new(&map).join("map.bin").exists() {
++                if !allow_build {
++                    eprintln!(
++                        "room map: no map at {map} and PIMAX_ROOMMAP_BUILD=0; skipping build and apply"
++                    );
++                    return;
++                }
+                 eprintln!("room map: no map at {map}; building for 60 s, look around the room");
+                 match std::process::Command::new(&bin)
+                     .args(["live-build", "--out", &map, "--calib", &calib, "--seconds", "60"])
+-- 
+2.56.1
+

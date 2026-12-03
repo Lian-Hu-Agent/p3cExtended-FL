@@ -234,16 +234,24 @@ order:
    installed Envision has no hook).
 2. `FAIL: disabled; ...` → the three `PIMAX_ROOMMAP_*` paths were not all present.
 3. `calib.exists=false` / `bin.exists=false` → wrong path.
-4. `head ring MISSING after wait` → Monado never started or writes its rings elsewhere
-   (different `XDG_RUNTIME_DIR`).
-5. `FAIL: head ring pid N is not a live monado-service` → the ring is left over from an older
-   session.
+4. `FAIL: no live monado-service in the head ring after 120 s (last pid N)` → Monado never
+   started, writes its rings elsewhere (different `XDG_RUNTIME_DIR`), or never got
+   `PIMAX_ANCHOR=1`.
+5. `head ring pid N` followed by a different pid → Monado restarted; the last live pid wins.
 6. Only `attempt ...` plus `FAIL: attempt N exit=... stderr=...` → frames, PnP or consistency
    below threshold; read the `reloc:` counters in stderr.
 7. `OK: live: ...` but the world is not aligned → the offset was written, the problem is on
    Monado's side (pid/path).
 
 The same lines also go to Envision's tracing log `~/.cache/envision/logs/log.<date>` and stderr.
+
+## When is the ring considered ready?
+
+The ring file outlives the process: right after Play it still carries the previous session's pid,
+and Monado only rewrites the header once its driver opens the ring. So the hook no longer starts
+as soon as the file exists; it polls the header pid until it belongs to a live `monado-service`
+(checked through `/proc/<pid>/cmdline`). It waits up to 120 s by default;
+`PIMAX_ROOMMAP_WAIT=<seconds>` overrides that.
 
 The same command can run from a systemd user service or a wrapper script if Envision is not used.
 

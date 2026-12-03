@@ -1,0 +1,112 @@
+From 5033daef4616942a530242624f16723aad6c6531 Mon Sep 17 00:00:00 2001
+From: Lian-Hu-Agent <318825373+Lian-Hu-Agent@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 13:12:23 +0800
+Subject: [PATCH] Pimax: hook waits for a live monado pid in the head ring
+
+---
+ src/ui/app.rs | 71 ++++++++++++++++++++++++++++++++++++++-------------
+ 1 file changed, 53 insertions(+), 18 deletions(-)
+
+diff --git a/src/ui/app.rs b/src/ui/app.rs
+index f0a85ea..2aeff98 100644
+--- a/src/ui/app.rs
++++ b/src/ui/app.rs
+@@ -278,17 +278,40 @@ impl App {
+                 std::path::Path::new(&bin).exists()
+             ));
+             let head = runtime_dir().join("pimax-anchor.head");
+-            for _ in 0..600 {
+-                if head.exists() {
++            // The ring file outlives the process: right after Play it still carries the previous
++            // session's pid, and Monado only rewrites the header once its driver has opened the
++            // ring. Trusting the file's existence pairs a new session with a dead pid, so wait
++            // for a live monado-service pid instead.
++            log.note(format!(
++                "head ring {} at start (pid {})",
++                if head.exists() { "present" } else { "missing" },
++                ring_pid(&head)
++            ));
++            let wait = std::env::var("PIMAX_ROOMMAP_WAIT")
++                .ok()
++                .and_then(|v| v.parse::<u64>().ok())
++                .map(Duration::from_secs)
++                .unwrap_or(Duration::from_secs(120));
++            let mut last_pid = ring_pid(&head);
++            loop {
++                let pid = ring_pid(&head);
++                if pid != last_pid {
++                    log.note(format!("head ring pid {pid}"));
++                    last_pid = pid;
++                }
++                if pid_is_monado(pid) {
++                    log.note(format!("head ring pid {pid} is a live monado-service"));
+                     break;
+                 }
+-                std::thread::sleep(Duration::from_millis(100));
++                if log.start.elapsed() > wait {
++                    log.note(format!(
++                        "FAIL: no live monado-service in the head ring after {} s (last pid {pid})",
++                        wait.as_secs()
++                    ));
++                    return;
++                }
++                std::thread::sleep(Duration::from_millis(250));
+             }
+-            log.note(format!(
+-                "head ring {} after wait",
+-                if head.exists() { "present" } else { "MISSING" }
+-            ));
+-            std::thread::sleep(Duration::from_secs(2));
+             if !map_bin.exists() {
+                 if !allow_build {
+                     log.note("FAIL: no map.bin and PIMAX_ROOMMAP_BUILD=0; nothing to apply");
+@@ -323,20 +346,13 @@ impl App {
+             while log.start.elapsed() < budget {
+                 attempt += 1;
+                 // Monado gone? Then there is nothing to apply to.
+-                let pid = std::fs::read(&head)
+-                    .ok()
+-                    .filter(|b| b.len() >= 16)
+-                    .map(|b| u32::from_le_bytes([b[12], b[13], b[14], b[15]]))
+-                    .unwrap_or(0);
+-                if pid == 0 || !std::path::Path::new(&format!("/proc/{pid}")).exists() {
++                let pid = ring_pid(&head);
++                if !pid_is_monado(pid) {
+                     log.note(format!(
+-                        "FAIL: head ring pid {pid} is not a live monado-service; giving up"
++                        "FAIL: monado-service pid {pid} is gone; giving up after {attempt} attempts"
+                     ));
+                     return;
+                 }
+-                if attempt == 1 {
+-                    log.note(format!("head ring pid {pid} (alive)"));
+-                }
+                 log.note(format!(
+                     "attempt {attempt} ({:.0} s): {bin} live-apply --map {map} --calib {calib} --apply",
+                     log.start.elapsed().as_secs_f64()
+@@ -1853,3 +1869,22 @@ fn clip(bytes: &[u8]) -> String {
+     }
+     out
+ }
++
++/// Process id stored in the head ring header by monado-service.
++fn ring_pid(head: &std::path::Path) -> u32 {
++    std::fs::read(head)
++        .ok()
++        .filter(|b| b.len() >= 16)
++        .map(|b| u32::from_le_bytes([b[12], b[13], b[14], b[15]]))
++        .unwrap_or(0)
++}
++
++/// A stale ring keeps the previous session's pid; pid reuse could even make it look alive.
++fn pid_is_monado(pid: u32) -> bool {
++    if pid == 0 {
++        return false;
++    }
++    std::fs::read(format!("/proc/{pid}/cmdline"))
++        .map(|b| String::from_utf8_lossy(&b).contains("monado"))
++        .unwrap_or(false)
++}
+-- 
+2.56.1
+

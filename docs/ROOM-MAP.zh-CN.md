@@ -125,13 +125,21 @@ cat /run/user/1000/p3c-roommap-hook.log
 1. 文件不存在或为空 → 钩子没被调用（Play 没走到 `start_xrservice`，或装的 Envision 没有钩子）。
 2. `FAIL: disabled; ...` → 三个 `PIMAX_ROOMMAP_*` 没同时拿到。
 3. `calib.exists=false` / `bin.exists=false` → 路径不对。
-4. `head ring MISSING after wait` → Monado 没起或没写 ring（`XDG_RUNTIME_DIR` 不同）。
-5. `FAIL: head ring pid N is not a live monado-service` → ring 是旧会话 residue。
+4. `FAIL: no live monado-service in the head ring after 120 s (last pid N)` → Monado 没起、没写
+   ring（`XDG_RUNTIME_DIR` 不同），或没拿到 `PIMAX_ANCHOR=1`。
+5. `head ring pid N` 出现后又变成别的 pid → Monado 重启过；以最后一行活着的 pid 为准。
 6. 只有 `attempt ...` + `FAIL: attempt N exit=... stderr=...` → 帧/PnP/一致性不达标，
    看 stderr 里的 `reloc:` 统计。
 7. `OK: live: ...` 但世界没对齐 → offset 已写，问题在 Monado 侧读取（pid/路径）。
 
 同样的行也会进 Envision 的 tracing 日志 `~/.cache/envision/logs/log.<日期>` 和 stderr。
+
+## 环形缓冲区什么时候算“就绪”
+
+ring 文件比进程活得久：按 Play 之后文件里还是上一次会话的 pid，Monado 要等驱动打开 ring
+才会重写头部。所以钩子不再“文件存在就开工”，而是轮询头部 pid，直到它属于一个活着的
+`monado-service`（校验 `/proc/<pid>/cmdline`）。默认最多等 120 秒，可用
+`PIMAX_ROOMMAP_WAIT=<秒>` 调整。
 
 手动运行：
 

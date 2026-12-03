@@ -130,8 +130,10 @@ p3c-roommap setup capture --map ~/.local/share/p3c/room \
   --calib ~/.config/p3c/calibration.json --apply
 ```
 
-- 用实时帧环重定位（和 `live-apply` 相同的 3 帧一致性检查）
-- 当前头部位置作为游玩区中心（x/z），头部朝向作为 forward（yaw）
+- 用实时帧环重定位（和 `live-apply` 相同的 3 帧一致性检查），最多重试 `--seconds` 秒（默认 20），
+  期间慢慢环顾房间
+- 识别成功后站到游玩区中间别动；等 `--stand-seconds` 秒（默认 5）后读当前头部位置作为
+  游玩区中心（x/z），头部朝向作为 forward（yaw）
 - 地板取地图点里最低的、支撑足够的水平层（低于头 0.4–2.1 m）；`--floor Y` 可覆盖
 - 游玩区取中心周围地图点推断出的自由矩形（每边从 0.4 m 开始、每次 5 cm、最多 2.5 m，
   碰到墙/家具停止）；`--width`/`--depth` 可覆盖

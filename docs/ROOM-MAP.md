@@ -120,8 +120,9 @@ p3c-roommap setup capture --map room/ --calib calib.json --apply
 ```
 
 - The room is relocalized from the live frame ring (the same 3-frame consistency check as
-  `live-apply`).
-- The current head pose becomes the play-area centre (x/z) and forward (yaw).
+  `live-apply`), retrying for `--seconds` (default 20) while you look around.
+- After it recognizes the room, stand still at the centre; the head pose is read after
+  `--stand-seconds` (default 5) and becomes the play-area centre (x/z) and forward (yaw).
 - The floor is the lowest supported horizontal layer in the map points (0.4-2.1 m below the head);
   `--floor Y` overrides it.
 - The play area is the free rectangle around the centre from the map points (0.4 m growing in 5 cm

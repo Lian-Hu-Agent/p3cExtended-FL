@@ -1,0 +1,46 @@
+From 8a0441b05c0e2f3c758e7bcb481ac825e4e35667 Mon Sep 17 00:00:00 2001
+From: Lian-Hu-Agent <318825373+Lian-Hu-Agent@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 08:03:54 +0800
+Subject: [PATCH] Pimax: room map first-run build (live-build for 60 s when no
+ map exists), then live-apply
+
+---
+ src/ui/app.rs | 22 ++++++++++++++++++++++
+ 1 file changed, 22 insertions(+)
+
+diff --git a/src/ui/app.rs b/src/ui/app.rs
+index f1f278a..731011d 100644
+--- a/src/ui/app.rs
++++ b/src/ui/app.rs
+@@ -256,6 +256,28 @@ impl App {
+                 std::thread::sleep(Duration::from_millis(100));
+             }
+             std::thread::sleep(Duration::from_secs(2));
++            if !std::path::Path::new(&map).join("map.bin").exists() {
++                eprintln!("room map: no map at {map}; building for 60 s, look around the room");
++                match std::process::Command::new(&bin)
++                    .args(["live-build", "--out", &map, "--calib", &calib, "--seconds", "60"])
++                    .output()
++                {
++                    Ok(out) if out.status.success() => {
++                        eprintln!("room map: {}", String::from_utf8_lossy(&out.stdout).trim());
++                    }
++                    Ok(out) => {
++                        eprintln!(
++                            "room map build failed: {}",
++                            String::from_utf8_lossy(&out.stderr).trim()
++                        );
++                        return;
++                    }
++                    Err(e) => {
++                        eprintln!("room map: cannot run {bin}: {e}");
++                        return;
++                    }
++                }
++            }
+             match std::process::Command::new(&bin)
+                 .arg("live-apply")
+                 .arg("--map")
+-- 
+2.56.1
+

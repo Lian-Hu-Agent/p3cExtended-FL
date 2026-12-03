@@ -65,11 +65,19 @@ Basalt's `calibration.json` (`intrinsics` + `T_imu_cam`) is also accepted.
 
 ### Build
 
+Offline (from a recording):
+
 ```sh
 p3c-roommap build --frames frames --tracking tracking.csv --calib calib.json --out room/
 ```
 
-Writes `room/map.bin` and `room/room.json`. The first frame becomes the room origin.
+Live (first session, while the headset runs with `PIMAX_ROOMMAP_FRAMES=1` and `PIMAX_ANCHOR=1`):
+
+```sh
+p3c-roommap live-build --out room/ --calib calib.json --seconds 60
+```
+
+Both write `room/map.bin` and `room/room.json`. The first frame becomes the room origin.
 
 ### Relocalize
 
@@ -153,7 +161,10 @@ expressed in the head frame, so they follow the offset automatically.
 
 `patches/envision/0037-...` adds a start hook: after the XR service is up, Envision runs
 `p3c-roommap live-apply --map ... --calib ... --apply` if these profile environment variables are
-set:
+set. `patches/envision/0038-...` adds the first-run fallback: if the map does not exist yet, it runs
+`p3c-roommap live-build --out ... --seconds 60` first, then applies. So the first session only needs
+the user to look around the room for a minute; no separate recording. If the environment variables
+are not set, the hook is silent.
 
 - `PIMAX_ROOMMAP_BIN` — path to the `p3c-roommap` binary.
 - `PIMAX_ROOMMAP_MAP` — saved map directory.

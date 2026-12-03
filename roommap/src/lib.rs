@@ -20,6 +20,7 @@ pub mod frames;
 pub mod geom;
 pub mod headring;
 pub mod kb4;
+pub mod livebuildcmd;
 pub mod livecmd;
 pub mod map;
 pub mod orb;

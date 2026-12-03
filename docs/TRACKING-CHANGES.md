@@ -165,6 +165,15 @@ All items below are also exported as clean, single-purpose, troubleshooting-free
 
 ---
 
+## Damped dead reckon (`monado/0109`)
+
+* **Before:** at `CONSTELLATION_MAX_DEAD_RECKON_S` (0.5 s) without an optical fix, `integrateToTimestampHistory` snapped the position back to where it was and zeroed the velocity. A hand that was still moving stopped dead, and the re-acquisition had to correct from that point.
+* **Now ([`monado/0109`](../patches/monado/0109-t-constellation-coast-to-a-stop-instead-of-freezing-th.patch)):** the position keeps integrating while the velocity decays as `exp(-t / CONSTELLATION_DEAD_RECKON_DAMP_S)` (default `0.35 s`), so a short occlusion ends with the hand gliding to a stop instead of hitting a wall. Because damping bounds the velocity but not the distance (`v * tau`), the pose is also bounded to `CONSTELLATION_DEAD_RECKON_MAX_CM` (default `25 cm`) around the point where the fix was lost; hitting that bound zeroes the velocity.
+* **Unchanged:** the tracked bit still clears at the same time, the orientation still integrates the gyro, and the fusion state is not written to by the coasting pose.
+* **Tuning:** `CONSTELLATION_DEAD_RECKON_DAMP_S=0` restores the hard freeze; `CONSTELLATION_DEAD_RECKON_MAX_CM=0` disables the distance bound (not recommended). Both read once at service start.
+
+---
+
 ## Excluded from `patches/upstream-tracking/`
 
 * **Diagnostics & troubleshooting logs (kept only in `patches/monado/`):** `0015` (EuRoC SLAM recorder), `0016` / `0019` / `0030` / `0037` (pose/prior-gate diagnostic logging), `0044` (per-device IMU range sanity check).

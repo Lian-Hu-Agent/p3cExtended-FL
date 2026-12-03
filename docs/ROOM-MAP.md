@@ -1,5 +1,7 @@
 # Room map and relocalization
 
+中文教程（从安装到日常使用、故障排查）：[`ROOM-MAP.zh-CN.md`](ROOM-MAP.zh-CN.md)
+
 Goal: make a later session come back to the same real-world origin, so content and SteamVR's
 chaperone do not need to be set up again after every restart.
 

@@ -29,7 +29,7 @@ which implements it for the Pimax Dream Air. This repository adapts it to the Cr
 | Live camera tap for Crystal | `patches/monado/0105-...` | implemented: `PIMAX_ROOMMAP_FRAMES=1` ring + `shm:` reader |
 | Monado `PIMAX_STAGE_BOUNDS` | `patches/monado/0103-...` | patch included, applies cleanly on ultradev/monado |
 | Monado `PIMAX_ANCHOR` | `patches/monado/0104-...` | implemented in Rust, compiles against the p3c driver |
-| Envision / SteamVR integration | — | TODO |
+| Envision integration | `patches/envision/0037-...` | done: runs `p3c-roommap live-apply` at XR service start |
 
 ## Usage
 
@@ -149,10 +149,20 @@ p3c-roommap stage-bounds --width 2.0 --depth 2.5
 It compiles with the p3c driver (`cargo rustc --features=pimax_p3c`). Controllers and gaze are
 expressed in the head frame, so they follow the offset automatically.
 
-### L6 — integration (TODO)
+### L6 — integration (DONE)
 
-- Envision: a "Room setup" page or a start hook that runs `relocalize --apply`.
-- `auto` mode at session start, systemd user service.
+`patches/envision/0037-...` adds a start hook: after the XR service is up, Envision runs
+`p3c-roommap live-apply --map ... --calib ... --apply` if these profile environment variables are
+set:
+
+- `PIMAX_ROOMMAP_BIN` — path to the `p3c-roommap` binary.
+- `PIMAX_ROOMMAP_MAP` — saved map directory.
+- `PIMAX_ROOMMAP_CALIB` — calibration JSON.
+
+The hook waits up to 60 s for `pimax-anchor.head`, gives the first frames 2 s, then applies the
+offset. It is silent when the variables are unset.
+
+The same command can run from a systemd user service or a wrapper script if Envision is not used.
 
 ## Map format
 

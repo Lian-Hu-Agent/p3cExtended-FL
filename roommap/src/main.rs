@@ -6,18 +6,19 @@
 //! p3c-roommap relocalize --frames DIR --tracking CSV --calib JSON --map DIR --out FILE
 //! p3c-roommap apply     --result FILE [--pid N] [--dry-run]
 //! p3c-roommap stage-bounds --width W --depth D [--pid N] [--file PATH]
+//! p3c-roommap live-apply --map DIR --calib JSON [--frames shm:PATH] [--ring PATH] [--apply] [--pid N]
 //! p3c-roommap info      <map.bin|dir>
 //! p3c-roommap export    <map.bin|dir> [out.json]
 //! ```
 
 use p3c_roommap::map::RoomMap;
-use p3c_roommap::{applycmd, boundscmd, buildcmd, reloccmd};
+use p3c_roommap::{applycmd, boundscmd, buildcmd, livecmd, reloccmd};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 fn usage() -> ! {
     eprintln!(
-        "usage:\n  p3c-roommap build --frames DIR --tracking CSV --calib JSON --out DIR [--min-dist M] [--min-angle DEG]\n  p3c-roommap relocalize --frames DIR --tracking CSV --calib JSON --map DIR --out FILE\n  p3c-roommap apply --result FILE [--pid N] [--dry-run]\n  p3c-roommap stage-bounds --width W --depth D [--pid N] [--file PATH]\n  p3c-roommap info <map.bin|dir>\n  p3c-roommap export <map.bin|dir> [out.json]"
+        "usage:\n  p3c-roommap build --frames DIR --tracking CSV --calib JSON --out DIR [--min-dist M] [--min-angle DEG]\n  p3c-roommap relocalize --frames DIR --tracking CSV --calib JSON --map DIR --out FILE\n  p3c-roommap apply --result FILE [--pid N] [--dry-run]\n  p3c-roommap stage-bounds --width W --depth D [--pid N] [--file PATH]\n  p3c-roommap live-apply --map DIR --calib JSON [--frames shm:PATH] [--ring PATH] [--apply]\n  p3c-roommap info <map.bin|dir>\n  p3c-roommap export <map.bin|dir> [out.json]"
     );
     std::process::exit(2);
 }
@@ -123,6 +124,21 @@ fn main() {
                 file: f.get("file").map(PathBuf::from),
             };
             if let Err(e) = boundscmd::run(&a) {
+                eprintln!("error: {e}");
+                std::process::exit(1);
+            }
+        }
+        "live-apply" => {
+            let (_, f) = flags(rest);
+            let a = livecmd::Args {
+                map: PathBuf::from(req(&f, "map")),
+                calib: PathBuf::from(req(&f, "calib")),
+                frames: f.get("frames").map(PathBuf::from),
+                ring: f.get("ring").map(PathBuf::from),
+                apply: f.contains_key("apply"),
+                pid: f.get("pid").and_then(|v| v.parse().ok()),
+            };
+            if let Err(e) = livecmd::run(&a) {
                 eprintln!("error: {e}");
                 std::process::exit(1);
             }

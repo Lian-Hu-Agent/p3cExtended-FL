@@ -1,0 +1,78 @@
+From 8e069a35a6303bcce1f8a961f751b57b2fce7406 Mon Sep 17 00:00:00 2001
+From: Lian-Hu-Agent <318825373+Lian-Hu-Agent@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 08:02:19 +0800
+Subject: [PATCH] Pimax: optional room-map hook at XR service start
+ (PIMAX_ROOMMAP_BIN/MAP/CALIB): run p3c-roommap live-apply to restore the
+ saved room origin
+
+---
+ src/ui/app.rs | 46 ++++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 46 insertions(+)
+
+diff --git a/src/ui/app.rs b/src/ui/app.rs
+index 7a9d25e..f1f278a 100644
+--- a/src/ui/app.rs
++++ b/src/ui/app.rs
+@@ -232,6 +232,51 @@ impl App {
+         }
+     }
+ 
++    /// Optional room-map hook: after the XR service is up, run `p3c-roommap live-apply` to restore
++    /// the saved room origin. Enabled by `PIMAX_ROOMMAP_BIN`, `PIMAX_ROOMMAP_MAP` and
++    /// `PIMAX_ROOMMAP_CALIB` in the profile environment.
++    fn spawn_room_apply(&self, prof: &Profile) {
++        let env = prof.environment_with_fallback(&self.config.global_preferences);
++        let (Some(bin), Some(map), Some(calib)) = (
++            env.get("PIMAX_ROOMMAP_BIN").cloned(),
++            env.get("PIMAX_ROOMMAP_MAP").cloned(),
++            env.get("PIMAX_ROOMMAP_CALIB").cloned(),
++        ) else {
++            return;
++        };
++        let runtime = std::env::var_os("XDG_RUNTIME_DIR")
++            .map(std::path::PathBuf::from)
++            .unwrap_or_else(|| std::path::PathBuf::from("/tmp"));
++        std::thread::spawn(move || {
++            let head = runtime.join("pimax-anchor.head");
++            for _ in 0..600 {
++                if head.exists() {
++                    break;
++                }
++                std::thread::sleep(Duration::from_millis(100));
++            }
++            std::thread::sleep(Duration::from_secs(2));
++            match std::process::Command::new(&bin)
++                .arg("live-apply")
++                .arg("--map")
++                .arg(&map)
++                .arg("--calib")
++                .arg(&calib)
++                .arg("--apply")
++                .output()
++            {
++                Ok(out) if out.status.success() => {
++                    eprintln!("room map: {}", String::from_utf8_lossy(&out.stdout).trim());
++                }
++                Ok(out) => eprintln!(
++                    "room map failed: {}",
++                    String::from_utf8_lossy(&out.stderr).trim()
++                ),
++                Err(e) => eprintln!("room map: cannot run {bin}: {e}"),
++            }
++        });
++    }
++
+     pub fn start_xrservice(&mut self, sender: AsyncComponentSender<Self>, debug: bool) {
+         let prof = if self.config.profiles_enabled {
+             self.get_selected_profile()
+@@ -309,6 +354,7 @@ impl App {
+         };
+         worker.start();
+         self.xrservice_worker = Some(worker);
++        self.spawn_room_apply(&prof);
+         self.session_log = crate::session_log::enabled(&self.config.global_preferences.env_vars)
+             .then(crate::session_log::SessionLog::start)
+             .flatten();
+-- 
+2.56.1
+

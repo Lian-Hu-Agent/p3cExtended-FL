@@ -52,6 +52,24 @@ fn parse_result(text: &str) -> Result<(f64, [f64; 3]), String> {
     Ok((yaw, t))
 }
 
+/// The text of an offset file for Monado pid `pid`.
+pub fn offset_text(pose: &Pose, pid: u32) -> String {
+    let q = quat_of(&pose.r);
+    format!(
+        "pimax-anchor-offset 1\npid {pid}\npose {} {} {} {} {} {} {}\n",
+        pose.t[0], pose.t[1], pose.t[2], q[0], q[1], q[2], q[3]
+    )
+}
+
+/// Write the offset atomically to `$XDG_RUNTIME_DIR/pimax-anchor.offset`.
+pub fn write_offset(pose: &Pose, pid: u32) -> Result<PathBuf, String> {
+    let path = runtime_dir().join("pimax-anchor.offset");
+    let tmp = runtime_dir().join("pimax-anchor.offset.tmp");
+    std::fs::write(&tmp, offset_text(pose, pid)).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(path)
+}
+
 /// Run apply.
 pub fn run(a: &Args) -> Result<(), String> {
     let text = std::fs::read_to_string(&a.result)
@@ -62,22 +80,14 @@ pub fn run(a: &Args) -> Result<(), String> {
         t,
     };
     let pid = a.pid.or_else(ring_pid).unwrap_or(0);
-    let q = quat_of(&pose.r);
-    let body = format!(
-        "pimax-anchor-offset 1\npid {pid}\npose {} {} {} {} {} {} {}\n",
-        pose.t[0], pose.t[1], pose.t[2], q[0], q[1], q[2], q[3]
-    );
     if a.dry_run {
-        print!("{body}");
+        print!("{}", offset_text(&pose, pid));
         return Ok(());
     }
     if pid == 0 {
         return Err("no Monado pid: pass --pid or start Monado with PIMAX_ANCHOR=1".into());
     }
-    let path = runtime_dir().join("pimax-anchor.offset");
-    let tmp = runtime_dir().join("pimax-anchor.offset.tmp");
-    std::fs::write(&tmp, body).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let path = write_offset(&pose, pid)?;
     println!("wrote {}", path.display());
     Ok(())
 }

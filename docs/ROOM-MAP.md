@@ -219,6 +219,10 @@ It keeps retrying `live-apply` for up to 5 minutes while `monado-service` runs: 
 the headset is usually not worn yet, so early attempts see the desk and fail; once you put it on
 and look around the room, the next attempt succeeds.
 
+The hook logs through Envision's tracing setup, so the `room map:` lines are in
+`~/.cache/envision/logs/log.<date>` as well as on stderr. The first lines show the exact
+`bin`, `map`, `calib`, `XDG_RUNTIME_DIR` and head-ring pid it uses.
+
 The same command can run from a systemd user service or a wrapper script if Envision is not used.
 
 ## Map format

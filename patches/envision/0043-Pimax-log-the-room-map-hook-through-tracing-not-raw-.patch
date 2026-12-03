@@ -1,0 +1,112 @@
+From b5be1e175cebe0256b6623e1f1d00eaf114c327c Mon Sep 17 00:00:00 2001
+From: Lian-Hu-Agent <318825373+Lian-Hu-Agent@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 12:53:23 +0800
+Subject: [PATCH] Pimax: log the room-map hook through tracing, not raw stderr
+
+---
+ src/ui/app.rs | 28 ++++++++++++++--------------
+ 1 file changed, 14 insertions(+), 14 deletions(-)
+
+diff --git a/src/ui/app.rs b/src/ui/app.rs
+index 2ea724b..f673631 100644
+--- a/src/ui/app.rs
++++ b/src/ui/app.rs
+@@ -254,11 +254,11 @@ impl App {
+             .map(std::path::PathBuf::from)
+             .unwrap_or_else(|| std::path::PathBuf::from("/tmp"));
+         std::thread::spawn(move || {
+-            eprintln!(
++            tracing::info!(
+                 "room map: hook bin={bin} map={map} calib={calib} runtime={}",
+                 runtime.display()
+             );
+-            eprintln!(
++            tracing::info!(
+                 "room map: map.bin={} calib={}",
+                 std::path::Path::new(&map).join("map.bin").exists(),
+                 std::path::Path::new(&calib).exists()
+@@ -270,35 +270,35 @@ impl App {
+                 }
+                 std::thread::sleep(Duration::from_millis(100));
+             }
+-            eprintln!(
++            tracing::info!(
+                 "room map: head ring {} after wait",
+                 if head.exists() { "present" } else { "missing" }
+             );
+             std::thread::sleep(Duration::from_secs(2));
+             if !std::path::Path::new(&map).join("map.bin").exists() {
+                 if !allow_build {
+-                    eprintln!(
++                    tracing::warn!(
+                         "room map: no map at {map} and PIMAX_ROOMMAP_BUILD=0; skipping build and apply"
+                     );
+                     return;
+                 }
+-                eprintln!("room map: no map at {map}; building for 60 s, look around the room");
++                tracing::info!("room map: no map at {map}; building for 60 s, look around the room");
+                 match std::process::Command::new(&bin)
+                     .args(["live-build", "--out", &map, "--calib", &calib, "--seconds", "60"])
+                     .output()
+                 {
+                     Ok(out) if out.status.success() => {
+-                        eprintln!("room map: {}", String::from_utf8_lossy(&out.stdout).trim());
++                        tracing::info!("room map: {}", String::from_utf8_lossy(&out.stdout).trim());
+                     }
+                     Ok(out) => {
+-                        eprintln!(
++                        tracing::warn!(
+                             "room map build failed: {}",
+                             String::from_utf8_lossy(&out.stderr).trim()
+                         );
+                         return;
+                     }
+                     Err(e) => {
+-                        eprintln!("room map: cannot run {bin}: {e}");
++                        tracing::warn!("room map: cannot run {bin}: {e}");
+                         return;
+                     }
+                 }
+@@ -318,10 +318,10 @@ impl App {
+                     .map(|b| u32::from_le_bytes([b[12], b[13], b[14], b[15]]))
+                     .unwrap_or(0);
+                 if attempt == 1 {
+-                    eprintln!("room map: head ring pid {pid}");
++                    tracing::info!("room map: head ring pid {pid}");
+                 }
+                 if pid == 0 || !std::path::Path::new(&format!("/proc/{pid}")).exists() {
+-                    eprintln!("room map: monado-service is gone; giving up");
++                    tracing::warn!("room map: monado-service is gone; giving up");
+                     return;
+                 }
+                 match std::process::Command::new(&bin)
+@@ -334,22 +334,22 @@ impl App {
+                     .output()
+                 {
+                     Ok(out) if out.status.success() => {
+-                        eprintln!("room map: {}", String::from_utf8_lossy(&out.stdout).trim());
++                        tracing::info!("room map: {}", String::from_utf8_lossy(&out.stdout).trim());
+                         return;
+                     }
+-                    Ok(out) => eprintln!(
++                    Ok(out) => tracing::warn!(
+                         "room map: attempt {attempt} ({:.0} s) failed: {}",
+                         started.elapsed().as_secs_f64(),
+                         String::from_utf8_lossy(&out.stderr).trim()
+                     ),
+-                    Err(e) => eprintln!(
++                    Err(e) => tracing::warn!(
+                         "room map: attempt {attempt} ({:.0} s) cannot run {bin}: {e}",
+                         started.elapsed().as_secs_f64()
+                     ),
+                 }
+                 std::thread::sleep(Duration::from_secs(2));
+             }
+-            eprintln!(
++            tracing::warn!(
+                 "room map: gave up after {attempt} attempts ({:.0} s)",
+                 started.elapsed().as_secs_f64()
+             );
+-- 
+2.56.1
+

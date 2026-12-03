@@ -112,6 +112,10 @@ time_ns,px,py,pz,qx,qy,qz,qw
 钩子会在 Monado 运行期间持续重试 `live-apply`，最多 5 分钟：服务刚起来时通常还没戴头显，
 前几次只能看到桌面/天花板，失败是正常的；戴上头显、看向房间后，下一次尝试就会成功。
 
+钩子现在走 Envision 的 tracing 日志，所以 `room map:` 行会同时出现在
+`~/.cache/envision/logs/log.<日期>` 和 stderr。开头几行会打印实际使用的 `bin`、`map`、
+`calib`、`XDG_RUNTIME_DIR` 和 head ring pid。
+
 手动运行：
 
 ```bash

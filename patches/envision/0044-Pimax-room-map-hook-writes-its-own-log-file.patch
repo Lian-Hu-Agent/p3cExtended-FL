@@ -1,0 +1,274 @@
+From 52b88e82ce52fbe5a50da59b0e3bdd807ceaa477 Mon Sep 17 00:00:00 2001
+From: Lian-Hu-Agent <318825373+Lian-Hu-Agent@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 12:58:51 +0800
+Subject: [PATCH] Pimax: room-map hook writes its own log file
+
+---
+ src/ui/app.rs | 201 ++++++++++++++++++++++++++++++++------------------
+ 1 file changed, 131 insertions(+), 70 deletions(-)
+
+diff --git a/src/ui/app.rs b/src/ui/app.rs
+index f673631..f0a85ea 100644
+--- a/src/ui/app.rs
++++ b/src/ui/app.rs
+@@ -237,68 +237,80 @@ impl App {
+     /// `PIMAX_ROOMMAP_CALIB` in the profile environment.
+     fn spawn_room_apply(&self, prof: &Profile) {
+         let env = prof.environment_with_fallback(&self.config.global_preferences);
+-        let (Some(bin), Some(map), Some(calib)) = (
+-            env.get("PIMAX_ROOMMAP_BIN").cloned(),
+-            env.get("PIMAX_ROOMMAP_MAP").cloned(),
+-            env.get("PIMAX_ROOMMAP_CALIB").cloned(),
+-        ) else {
+-            return;
+-        };
+-        // PIMAX_ROOMMAP_BUILD=0 disables the automatic first-run build; the hook then only
+-        // restores an existing map. Without a map there is nothing to apply, so it stops.
+-        let allow_build = env
+-            .get("PIMAX_ROOMMAP_BUILD")
+-            .map(|v| !(v == "0" || v.eq_ignore_ascii_case("false")))
+-            .unwrap_or(true);
+-        let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+-            .map(std::path::PathBuf::from)
+-            .unwrap_or_else(|| std::path::PathBuf::from("/tmp"));
++        let profile_name = prof.name.clone();
+         std::thread::spawn(move || {
+-            tracing::info!(
+-                "room map: hook bin={bin} map={map} calib={calib} runtime={}",
+-                runtime.display()
+-            );
+-            tracing::info!(
+-                "room map: map.bin={} calib={}",
+-                std::path::Path::new(&map).join("map.bin").exists(),
+-                std::path::Path::new(&calib).exists()
+-            );
+-            let head = runtime.join("pimax-anchor.head");
++            let log = HookLog::new();
++            log.note(format!("hook called by profile {profile_name}"));
++            log.note(format!("runtime={}", runtime_dir().display()));
++            for key in [
++                "PIMAX_ROOMMAP_BIN",
++                "PIMAX_ROOMMAP_MAP",
++                "PIMAX_ROOMMAP_CALIB",
++                "PIMAX_ROOMMAP_BUILD",
++                "PIMAX_ROOMMAP_FRAMES",
++                "PIMAX_ANCHOR",
++            ] {
++                log.note(format!(
++                    "{key}={}",
++                    env.get(key).cloned().unwrap_or_else(|| "<unset>".into())
++                ));
++            }
++            let (Some(bin), Some(map), Some(calib)) = (
++                env.get("PIMAX_ROOMMAP_BIN").cloned(),
++                env.get("PIMAX_ROOMMAP_MAP").cloned(),
++                env.get("PIMAX_ROOMMAP_CALIB").cloned(),
++            ) else {
++                log.note("FAIL: disabled; PIMAX_ROOMMAP_BIN, _MAP and _CALIB must all be set");
++                return;
++            };
++            // PIMAX_ROOMMAP_BUILD=0 disables the automatic first-run build; the hook then only
++            // restores an existing map. Without a map there is nothing to apply, so it stops.
++            let allow_build = env
++                .get("PIMAX_ROOMMAP_BUILD")
++                .map(|v| !(v == "0" || v.eq_ignore_ascii_case("false")))
++                .unwrap_or(true);
++            let map_bin = std::path::Path::new(&map).join("map.bin");
++            log.note(format!(
++                "map={map} map.bin={} calib={} calib.exists={} bin.exists={}",
++                map_bin.exists(),
++                calib,
++                std::path::Path::new(&calib).exists(),
++                std::path::Path::new(&bin).exists()
++            ));
++            let head = runtime_dir().join("pimax-anchor.head");
+             for _ in 0..600 {
+                 if head.exists() {
+                     break;
+                 }
+                 std::thread::sleep(Duration::from_millis(100));
+             }
+-            tracing::info!(
+-                "room map: head ring {} after wait",
+-                if head.exists() { "present" } else { "missing" }
+-            );
++            log.note(format!(
++                "head ring {} after wait",
++                if head.exists() { "present" } else { "MISSING" }
++            ));
+             std::thread::sleep(Duration::from_secs(2));
+-            if !std::path::Path::new(&map).join("map.bin").exists() {
++            if !map_bin.exists() {
+                 if !allow_build {
+-                    tracing::warn!(
+-                        "room map: no map at {map} and PIMAX_ROOMMAP_BUILD=0; skipping build and apply"
+-                    );
++                    log.note("FAIL: no map.bin and PIMAX_ROOMMAP_BUILD=0; nothing to apply");
+                     return;
+                 }
+-                tracing::info!("room map: no map at {map}; building for 60 s, look around the room");
++                log.note(format!(
++                    "no map.bin; running {bin} live-build --out {map} --calib {calib} --seconds 60"
++                ));
+                 match std::process::Command::new(&bin)
+                     .args(["live-build", "--out", &map, "--calib", &calib, "--seconds", "60"])
+                     .output()
+                 {
+-                    Ok(out) if out.status.success() => {
+-                        tracing::info!("room map: {}", String::from_utf8_lossy(&out.stdout).trim());
+-                    }
+                     Ok(out) => {
+-                        tracing::warn!(
+-                            "room map build failed: {}",
+-                            String::from_utf8_lossy(&out.stderr).trim()
+-                        );
+-                        return;
++                        log.note(format!("live-build exit={:?}", out.status.code()));
++                        log.note(format!("live-build stdout: {}", clip(&out.stdout)));
++                        log.note(format!("live-build stderr: {}", clip(&out.stderr)));
++                        if !out.status.success() {
++                            return;
++                        }
+                     }
+                     Err(e) => {
+-                        tracing::warn!("room map: cannot run {bin}: {e}");
++                        log.note(format!("FAIL: cannot run {bin}: {e}"));
+                         return;
+                     }
+                 }
+@@ -306,10 +318,9 @@ impl App {
+             // Keep trying while Monado runs: the headset is often not worn yet when the
+             // service comes up, and SLAM may still be settling. live-apply itself captures
+             // frames for a few seconds, so a busy desk view just fails and the next try runs.
+-            let started = std::time::Instant::now();
+             let budget = Duration::from_secs(300);
+             let mut attempt = 0u32;
+-            while started.elapsed() < budget {
++            while log.start.elapsed() < budget {
+                 attempt += 1;
+                 // Monado gone? Then there is nothing to apply to.
+                 let pid = std::fs::read(&head)
+@@ -317,42 +328,38 @@ impl App {
+                     .filter(|b| b.len() >= 16)
+                     .map(|b| u32::from_le_bytes([b[12], b[13], b[14], b[15]]))
+                     .unwrap_or(0);
+-                if attempt == 1 {
+-                    tracing::info!("room map: head ring pid {pid}");
+-                }
+                 if pid == 0 || !std::path::Path::new(&format!("/proc/{pid}")).exists() {
+-                    tracing::warn!("room map: monado-service is gone; giving up");
++                    log.note(format!(
++                        "FAIL: head ring pid {pid} is not a live monado-service; giving up"
++                    ));
+                     return;
+                 }
++                if attempt == 1 {
++                    log.note(format!("head ring pid {pid} (alive)"));
++                }
++                log.note(format!(
++                    "attempt {attempt} ({:.0} s): {bin} live-apply --map {map} --calib {calib} --apply",
++                    log.start.elapsed().as_secs_f64()
++                ));
+                 match std::process::Command::new(&bin)
+-                    .arg("live-apply")
+-                    .arg("--map")
+-                    .arg(&map)
+-                    .arg("--calib")
+-                    .arg(&calib)
+-                    .arg("--apply")
++                    .args(["live-apply", "--map", &map, "--calib", &calib, "--apply"])
+                     .output()
+                 {
+                     Ok(out) if out.status.success() => {
+-                        tracing::info!("room map: {}", String::from_utf8_lossy(&out.stdout).trim());
++                        log.note(format!("OK: {}", clip(&out.stdout)));
+                         return;
+                     }
+-                    Ok(out) => tracing::warn!(
+-                        "room map: attempt {attempt} ({:.0} s) failed: {}",
+-                        started.elapsed().as_secs_f64(),
+-                        String::from_utf8_lossy(&out.stderr).trim()
+-                    ),
+-                    Err(e) => tracing::warn!(
+-                        "room map: attempt {attempt} ({:.0} s) cannot run {bin}: {e}",
+-                        started.elapsed().as_secs_f64()
+-                    ),
++                    Ok(out) => log.note(format!(
++                        "FAIL: attempt {attempt} exit={:?} stdout={} stderr={}",
++                        out.status.code(),
++                        clip(&out.stdout),
++                        clip(&out.stderr)
++                    )),
++                    Err(e) => log.note(format!("FAIL: attempt {attempt} cannot run {bin}: {e}")),
+                 }
+                 std::thread::sleep(Duration::from_secs(2));
+             }
+-            tracing::warn!(
+-                "room map: gave up after {attempt} attempts ({:.0} s)",
+-                started.elapsed().as_secs_f64()
+-            );
++            log.note(format!("FAIL: gave up after {attempt} attempts"));
+         });
+     }
+ 
+@@ -1792,3 +1799,57 @@ fn apply_env_change(config: &mut Config, key: String, value: Option<String>) {
+         }
+     }
+ }
++
++/// Directory where Monado publishes its runtime rings.
++fn runtime_dir() -> std::path::PathBuf {
++    std::env::var_os("XDG_RUNTIME_DIR")
++        .map(std::path::PathBuf::from)
++        .unwrap_or_else(|| std::path::PathBuf::from("/tmp"))
++}
++
++fn hook_log_path() -> std::path::PathBuf {
++    runtime_dir().join("p3c-roommap-hook.log")
++}
++
++/// The room-map hook keeps its own log: Envision is usually started from the desktop, where
++/// stderr goes nowhere, and the user needs one file that shows what the hook did on the last
++/// Play. The file is truncated at every run so it never accumulates stale attempts.
++struct HookLog {
++    start: std::time::Instant,
++}
++
++impl HookLog {
++    fn new() -> HookLog {
++        let _ = std::fs::write(hook_log_path(), "");
++        HookLog {
++            start: std::time::Instant::now(),
++        }
++    }
++
++    fn note(&self, line: impl AsRef<str>) {
++        use std::io::Write;
++        let line = line.as_ref();
++        if let Ok(mut file) = std::fs::OpenOptions::new()
++            .create(true)
++            .append(true)
++            .open(hook_log_path())
++        {
++            let _ = writeln!(file, "+{:>6.2}s {line}", self.start.elapsed().as_secs_f64());
++        }
++        tracing::info!("room map: {}", line);
++    }
++}
++
++fn clip(bytes: &[u8]) -> String {
++    let text = String::from_utf8_lossy(bytes);
++    let trimmed = text.trim();
++    if trimmed.is_empty() {
++        return "<empty>".to_string();
++    }
++    let total = trimmed.chars().count();
++    let mut out: String = trimmed.chars().take(1200).collect();
++    if total > 1200 {
++        out.push_str("...");
++    }
++    out
++}
+-- 
+2.56.1
+

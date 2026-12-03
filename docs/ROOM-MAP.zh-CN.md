@@ -112,9 +112,26 @@ time_ns,px,py,pz,qx,qy,qz,qw
 钩子会在 Monado 运行期间持续重试 `live-apply`，最多 5 分钟：服务刚起来时通常还没戴头显，
 前几次只能看到桌面/天花板，失败是正常的；戴上头显、看向房间后，下一次尝试就会成功。
 
-钩子现在走 Envision 的 tracing 日志，所以 `room map:` 行会同时出现在
-`~/.cache/envision/logs/log.<日期>` 和 stderr。开头几行会打印实际使用的 `bin`、`map`、
-`calib`、`XDG_RUNTIME_DIR` 和 head ring pid。
+## 排查钩子
+
+钩子每次按 Play 都会重写自己的日志文件（不在 Envision 的日志轮转里）：
+
+```bash
+cat /run/user/1000/p3c-roommap-hook.log
+```
+
+每行带 `+N.NNs` 相对时间，最后一次运行完整留痕。按顺序看：
+
+1. 文件不存在或为空 → 钩子没被调用（Play 没走到 `start_xrservice`，或装的 Envision 没有钩子）。
+2. `FAIL: disabled; ...` → 三个 `PIMAX_ROOMMAP_*` 没同时拿到。
+3. `calib.exists=false` / `bin.exists=false` → 路径不对。
+4. `head ring MISSING after wait` → Monado 没起或没写 ring（`XDG_RUNTIME_DIR` 不同）。
+5. `FAIL: head ring pid N is not a live monado-service` → ring 是旧会话 residue。
+6. 只有 `attempt ...` + `FAIL: attempt N exit=... stderr=...` → 帧/PnP/一致性不达标，
+   看 stderr 里的 `reloc:` 统计。
+7. `OK: live: ...` 但世界没对齐 → offset 已写，问题在 Monado 侧读取（pid/路径）。
+
+同样的行也会进 Envision 的 tracing 日志 `~/.cache/envision/logs/log.<日期>` 和 stderr。
 
 手动运行：
 

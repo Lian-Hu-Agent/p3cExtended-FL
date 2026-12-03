@@ -153,6 +153,9 @@ fn mat4_to_pose(m: &[f64; 16]) -> Pose {
 }
 
 fn parse_basalt(v: &Value) -> Result<Vec<(usize, Kb4, Pose)>, String> {
+    // Basalt's cereal JSON wraps the fields in `value0`; native Basalt files and the
+    // pimax_p3c writer both do this.
+    let v = v.get("value0").unwrap_or(v);
     let intr = v
         .get("intrinsics")
         .and_then(Value::as_array)
@@ -164,20 +167,42 @@ fn parse_basalt(v: &Value) -> Result<Vec<(usize, Kb4, Pose)>, String> {
     if intr.len() != t_imu_cam.len() {
         return Err("`intrinsics` and `T_imu_cam` lengths differ".into());
     }
+    let res = v.get("resolution").and_then(Value::as_array);
     let mut out = Vec::new();
     for (i, (c, t)) in intr.iter().zip(t_imu_cam.iter()).enumerate() {
-        let width = c.get("width").and_then(Value::as_u64).unwrap_or(640) as u32;
-        let height = c.get("height").and_then(Value::as_u64).unwrap_or(480) as u32;
-        let p = c
-            .get("parameters")
-            .and_then(Value::as_array)
-            .ok_or_else(|| format!("intrinsic {i}: missing `parameters`"))?;
-        if p.len() < 4 {
-            return Err(format!("intrinsic {i}: need at least fx fy cx cy"));
-        }
-        let g = |j: usize| p.get(j).and_then(Value::as_f64).unwrap_or(0.0);
-        let k = [g(4), g(5), g(6), g(7)];
-        let intr = Kb4::new(width, height, g(0), g(1), g(2), g(3), k, Vec::new());
+        let res_i = res.and_then(|r| r.get(i)).and_then(Value::as_array);
+        let width = res_i
+            .and_then(|a| a.first())
+            .and_then(Value::as_u64)
+            .or_else(|| c.get("width").and_then(Value::as_u64))
+            .unwrap_or(640) as u32;
+        let height = res_i
+            .and_then(|a| a.get(1))
+            .and_then(Value::as_u64)
+            .or_else(|| c.get("height").and_then(Value::as_u64))
+            .unwrap_or(480) as u32;
+        let (fx, fy, cx, cy, k) = if let Some(p) = c.get("parameters").and_then(Value::as_array) {
+            if p.len() < 4 {
+                return Err(format!("intrinsic {i}: need at least fx fy cx cy"));
+            }
+            let g = |j: usize| p.get(j).and_then(Value::as_f64).unwrap_or(0.0);
+            (g(0), g(1), g(2), g(3), [g(4), g(5), g(6), g(7)])
+        } else if let Some(k) = c.get("intrinsics") {
+            // pimax_p3c: {"camera_type": "kb4", "intrinsics": {"fx":..,"k1":..}}
+            let f = |name: &str| k.get(name).and_then(Value::as_f64).unwrap_or(0.0);
+            (
+                f("fx"),
+                f("fy"),
+                f("cx"),
+                f("cy"),
+                [f("k1"), f("k2"), f("k3"), f("k4")],
+            )
+        } else {
+            return Err(format!(
+                "intrinsic {i}: missing `parameters` or `intrinsics`"
+            ));
+        };
+        let intr = Kb4::new(width, height, fx, fy, cx, cy, k, Vec::new());
         let pose = if let Some(a) = t.as_array() {
             if a.len() == 16 {
                 let mut m = [0.0; 16];
@@ -188,14 +213,43 @@ fn parse_basalt(v: &Value) -> Result<Vec<(usize, Kb4, Pose)>, String> {
             } else {
                 return Err(format!("T_imu_cam[{i}]: expected 16 numbers"));
             }
+        } else if t.get("px").is_some() {
+            // pimax_p3c: {"px":..,"py":..,"pz":..,"qx":..,"qy":..,"qz":..,"qw":..}
+            let g = |name: &str| t.get(name).and_then(Value::as_f64).unwrap_or(0.0);
+            Pose {
+                r: quat_to_mat([g("qx"), g("qy"), g("qz"), g("qw")]),
+                t: [g("px"), g("py"), g("pz")],
+            }
         } else if t.is_object() {
             let tt = arr3(t, "t")?;
             let q = arr4(t, "q")?;
-            Pose { r: quat_to_mat(q), t: tt }
+            Pose {
+                r: quat_to_mat(q),
+                t: tt,
+            }
         } else {
             return Err(format!("T_imu_cam[{i}]: expected an array or object"));
         };
         out.push((i, intr, pose));
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_p3c_calibration_shape() {
+        let text = r#"{"value0":{
+            "T_imu_cam":[{"px":0.0,"py":0.0,"pz":0.0,"qx":0.0,"qy":0.0,"qz":0.0,"qw":1.0}],
+            "intrinsics":[{"camera_type":"kb4","intrinsics":{"fx":250.0,"fy":251.0,"cx":320.0,"cy":240.0,"k1":0.1,"k2":0.0,"k3":0.0,"k4":0.0}}],
+            "resolution":[[640,480]]
+        }}"#;
+        let rig = parse(text).unwrap();
+        assert_eq!(rig.cams.len(), 1);
+        assert_eq!(rig.cams[0].intr.width, 640);
+        assert_eq!(rig.cams[0].intr.fx, 250.0);
+        assert_eq!(rig.cams[0].intr.k[0], 0.1);
+    }
 }

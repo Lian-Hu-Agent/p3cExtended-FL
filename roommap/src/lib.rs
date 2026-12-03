@@ -28,6 +28,8 @@ pub mod pngread;
 pub mod pnp;
 pub mod quat;
 pub mod reloccmd;
+pub mod setup;
+pub mod setupcmd;
 pub mod stereo;
 pub mod synth;
 pub mod tracking;

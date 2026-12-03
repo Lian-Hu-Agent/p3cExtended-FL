@@ -27,6 +27,7 @@ which implements it for the Pimax Dream Air. This repository adapts it to the Cr
 | Frame sequence reader (PGM/PNG) | `roommap/src/frames.rs` | done |
 | Tracker CSV reader | `roommap/src/tracking.rs` | done |
 | `build` / `relocalize` / `apply` CLI | `roommap/src/main.rs` | done |
+| Room setup (floor, centre, forward, STAGE bounds) | `roommap/src/setup.rs` | done: `setup capture/show/clear`, applied by `live-apply` |
 | End-to-end synthetic test | `roommap/tests/pipeline.rs` | passes (24/24 frames, yaw < 0.01 deg) |
 | Live camera tap for Crystal | `patches/monado/0105-...` | implemented: `PIMAX_ROOMMAP_FRAMES=1` ring + `shm:` reader |
 | Monado `PIMAX_STAGE_BOUNDS` | `patches/monado/0103-...` | patch included, applies cleanly on ultradev/monado |
@@ -106,6 +107,39 @@ p3c-roommap info room/
 p3c-roommap export room/ room.json
 ```
 
+### Room setup: floor, centre, forward, play area
+
+The map alone restores a room origin; it does not know where the play area is, which way games
+should face, or where the floor is. `setup capture` measures those and stores them in
+`room/room-setup.toml`:
+
+```sh
+# Monado running with PIMAX_ANCHOR=1 and PIMAX_ROOMMAP_FRAMES=1.
+# Stand in the middle of the play space and look where games should face.
+p3c-roommap setup capture --map room/ --calib calib.json --apply
+```
+
+- The room is relocalized from the live frame ring (the same 3-frame consistency check as
+  `live-apply`).
+- The current head pose becomes the play-area centre (x/z) and forward (yaw).
+- The floor is the lowest supported horizontal layer in the map points (0.4-2.1 m below the head);
+  `--floor Y` overrides it.
+- The play area is the free rectangle around the centre from the map points (0.4 m growing in 5 cm
+  steps up to 2.5 m per side, stopping at walls/furniture); `--width`/`--depth` override it.
+- `--apply` writes `$XDG_RUNTIME_DIR/pimax-anchor.offset` with
+  `setup_from_room * floor_shift * room_from_slam` and `$XDG_RUNTIME_DIR/pimax-stage-bounds`.
+
+Inspect or remove it:
+
+```sh
+p3c-roommap setup show room/
+p3c-roommap setup clear room/
+```
+
+`live-apply` loads `room-setup.toml` automatically, so every Play/Work start restores the same
+floor, centre and forward, and refreshes the STAGE bounds. Without the file it keeps the old
+behaviour: map origin and yaw only.
+
 ## Layers to port
 
 ### L1 — live camera capture (DONE)
@@ -173,7 +207,8 @@ are not set, the hook is silent.
 - `PIMAX_ROOMMAP_CALIB` — calibration JSON.
 
 The hook waits up to 60 s for `pimax-anchor.head`, gives the first frames 2 s, then applies the
-offset. It is silent when the variables are unset.
+offset. When the map directory has `room-setup.toml`, the same call also applies the saved floor,
+centre and forward and refreshes the STAGE bounds. It is silent when the variables are unset.
 
 The same command can run from a systemd user service or a wrapper script if Envision is not used.
 

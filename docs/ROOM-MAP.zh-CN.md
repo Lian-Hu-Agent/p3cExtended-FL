@@ -118,6 +118,36 @@ p3c-roommap live-apply \
   --apply
 ```
 
+## 房间设置（地板、中心、朝向、游玩区）
+
+地图只恢复房间原点，不知道游玩区中心在哪、游戏该朝哪、地板在哪。`setup capture` 量出这些值，
+存到 `room/room-setup.toml`：
+
+```bash
+# Monado 运行中，且开了 PIMAX_ANCHOR=1 和 PIMAX_ROOMMAP_FRAMES=1。
+# 站在游玩区中间，看向希望游戏朝的方向。
+p3c-roommap setup capture --map ~/.local/share/p3c/room \
+  --calib ~/.config/p3c/calibration.json --apply
+```
+
+- 用实时帧环重定位（和 `live-apply` 相同的 3 帧一致性检查）
+- 当前头部位置作为游玩区中心（x/z），头部朝向作为 forward（yaw）
+- 地板取地图点里最低的、支撑足够的水平层（低于头 0.4–2.1 m）；`--floor Y` 可覆盖
+- 游玩区取中心周围地图点推断出的自由矩形（每边从 0.4 m 开始、每次 5 cm、最多 2.5 m，
+  碰到墙/家具停止）；`--width`/`--depth` 可覆盖
+- `--apply` 写 `$XDG_RUNTIME_DIR/pimax-anchor.offset`
+  （`setup_from_room * floor_shift * room_from_slam`）和 `$XDG_RUNTIME_DIR/pimax-stage-bounds`
+
+查看或删除：
+
+```bash
+p3c-roommap setup show ~/.local/share/p3c/room
+p3c-roommap setup clear ~/.local/share/p3c/room
+```
+
+`live-apply` 会自动读取 `room-setup.toml`，所以每次 Play/Work 都会恢复同一套地板、中心和朝向，
+并刷新 STAGE bounds。没有这个文件时保持旧行为：只用地图原点和 yaw。
+
 ## 查看和导出
 
 ```bash
@@ -136,6 +166,8 @@ p3c-roommap stage-bounds --width 2.0 --depth 2.5
 ```
 
 SteamVR 或 OpenXR 应用就能拿到边界。宽度/深度是游玩区的物理尺寸（米）。
+
+如果存在 `room-setup.toml`，`live-apply` 会按里面的 `play_area` 自动写这个文件，不需要手动运行。
 
 ## 故障排查
 

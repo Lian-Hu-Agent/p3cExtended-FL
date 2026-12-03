@@ -109,6 +109,9 @@ time_ns,px,py,pz,qx,qy,qz,qw
 3. 运行 `p3c-roommap live-apply --apply`。
 4. 写 `$XDG_RUNTIME_DIR/pimax-anchor.offset`，Monado 应用。
 
+钩子会在 Monado 运行期间持续重试 `live-apply`，最多 5 分钟：服务刚起来时通常还没戴头显，
+前几次只能看到桌面/天花板，失败是正常的；戴上头显、看向房间后，下一次尝试就会成功。
+
 手动运行：
 
 ```bash

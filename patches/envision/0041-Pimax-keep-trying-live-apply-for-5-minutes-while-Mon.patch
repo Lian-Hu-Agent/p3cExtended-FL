@@ -1,0 +1,59 @@
+From 0a05a09d96e7b7a29655b2f93edc34bdc7b676b7 Mon Sep 17 00:00:00 2001
+From: Lian-Hu-Agent <318825373+Lian-Hu-Agent@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 12:36:38 +0800
+Subject: [PATCH] Pimax: keep trying live-apply for 5 minutes while Monado runs
+
+---
+ src/ui/app.rs | 25 +++++++++++++++++++------
+ 1 file changed, 19 insertions(+), 6 deletions(-)
+
+diff --git a/src/ui/app.rs b/src/ui/app.rs
+index 44c2b78..ddd903a 100644
+--- a/src/ui/app.rs
++++ b/src/ui/app.rs
+@@ -290,8 +290,14 @@ impl App {
+                     }
+                 }
+             }
+-            // Retry: Monado may still be bringing up SLAM when the first frames arrive.
+-            for attempt in 1..=10u32 {
++            // Keep trying while Monado runs: the headset is often not worn yet when the
++            // service comes up, and SLAM may still be settling. live-apply itself captures
++            // frames for a few seconds, so a busy desk view just fails and the next try runs.
++            let started = std::time::Instant::now();
++            let budget = Duration::from_secs(300);
++            let mut attempt = 0u32;
++            while started.elapsed() < budget {
++                attempt += 1;
+                 // Monado gone? Then there is nothing to apply to.
+                 let pid = std::fs::read(&head)
+                     .ok()
+@@ -316,14 +322,21 @@ impl App {
+                         return;
+                     }
+                     Ok(out) => eprintln!(
+-                        "room map: attempt {attempt}/10 failed: {}",
++                        "room map: attempt {attempt} ({:.0} s) failed: {}",
++                        started.elapsed().as_secs_f64(),
+                         String::from_utf8_lossy(&out.stderr).trim()
+                     ),
+-                    Err(e) => eprintln!("room map: attempt {attempt}/10 cannot run {bin}: {e}"),
++                    Err(e) => eprintln!(
++                        "room map: attempt {attempt} ({:.0} s) cannot run {bin}: {e}",
++                        started.elapsed().as_secs_f64()
++                    ),
+                 }
+-                std::thread::sleep(Duration::from_secs(3));
++                std::thread::sleep(Duration::from_secs(2));
+             }
+-            eprintln!("room map: gave up after 10 attempts");
++            eprintln!(
++                "room map: gave up after {attempt} attempts ({:.0} s)",
++                started.elapsed().as_secs_f64()
++            );
+         });
+     }
+ 
+-- 
+2.56.1
+

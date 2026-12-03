@@ -215,6 +215,10 @@ The hook waits up to 60 s for `pimax-anchor.head`, gives the first frames 2 s, t
 offset. When the map directory has `room-setup.toml`, the same call also applies the saved floor,
 centre and forward and refreshes the STAGE bounds. It is silent when the variables are unset.
 
+It keeps retrying `live-apply` for up to 5 minutes while `monado-service` runs: at service start
+the headset is usually not worn yet, so early attempts see the desk and fail; once you put it on
+and look around the room, the next attempt succeeds.
+
 The same command can run from a systemd user service or a wrapper script if Envision is not used.
 
 ## Map format

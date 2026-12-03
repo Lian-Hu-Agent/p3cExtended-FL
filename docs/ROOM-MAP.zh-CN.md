@@ -143,8 +143,8 @@ p3c-roommap setup capture --map ~/.local/share/p3c/room \
 查看或删除：
 
 ```bash
-p3c-roommap setup show ~/.local/share/p3c/room
-p3c-roommap setup clear ~/.local/share/p3c/room
+p3c-roommap setup show --map ~/.local/share/p3c/room
+p3c-roommap setup clear --map ~/.local/share/p3c/room
 ```
 
 `live-apply` 会自动读取 `room-setup.toml`，所以每次 Play/Work 都会恢复同一套地板、中心和朝向，

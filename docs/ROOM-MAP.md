@@ -133,8 +133,8 @@ p3c-roommap setup capture --map room/ --calib calib.json --apply
 Inspect or remove it:
 
 ```sh
-p3c-roommap setup show room/
-p3c-roommap setup clear room/
+p3c-roommap setup show --map room/
+p3c-roommap setup clear --map room/
 ```
 
 `live-apply` loads `room-setup.toml` automatically, so every Play/Work start restores the same

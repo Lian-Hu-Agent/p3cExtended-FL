@@ -1,18 +1,18 @@
---- a/src/xrt/tracking/constellation/optimizer/sensor_fusion.hpp
-+++ b/src/xrt/tracking/constellation/optimizer/sensor_fusion.hpp
-@@ -264,6 +264,9 @@
- 	 * small sphere around this point so a fast swing cannot throw the device across the room.
- 	 */
- 	std::optional<xrt_vec3_f64> stale_anchor{std::nullopt};
-+
-+	//! Set once the damped dead reckon has hit its distance bound, so the pose is no longer reported as tracked.
-+	bool coast_bounded{false};
- };
- 
- struct Device
+From e6e75846b81e85623b2a4393d6b89b1e4156fedd Mon Sep 17 00:00:00 2001
+From: Lian-Hu-Agent <318825373+Lian-Hu-Agent@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 10:18:13 +0100
+Subject: [PATCH 110/112] t constellation keep the tracked bit through a credib
+
+---
+ .../constellation/optimizer/sensor_fusion.cpp | 36 +++++++++++++++++--
+ .../constellation/optimizer/sensor_fusion.hpp |  3 ++
+ 2 files changed, 37 insertions(+), 2 deletions(-)
+
+diff --git a/src/xrt/tracking/constellation/optimizer/sensor_fusion.cpp b/src/xrt/tracking/constellation/optimizer/sensor_fusion.cpp
+index ec8e94bdb..cf48bf08b 100644
 --- a/src/xrt/tracking/constellation/optimizer/sensor_fusion.cpp
 +++ b/src/xrt/tracking/constellation/optimizer/sensor_fusion.cpp
-@@ -222,6 +222,27 @@
+@@ -222,6 +222,27 @@ deadReckonMaxCoastMeters()
  	return v;
  }
  
@@ -40,7 +40,7 @@
  constexpr bool kOptimizeWorldGravity = false;
  
  /*!
-@@ -1328,9 +1349,11 @@
+@@ -1328,9 +1349,11 @@ integrateToTimestampHistory(const xrt_vec3_f64 &world_gravity,
                              const std::span<const xrt_imu_sample> imu_samples,
                              CovarianceRelationHistory &relation_history,
                              timepoint_ns optical_ns,
@@ -52,7 +52,7 @@
  	assert(imu_samples.size() > 0);
  
  	const Vector3d gravity_vec = map_vec3_f64(world_gravity);
-@@ -1357,7 +1380,12 @@
+@@ -1357,7 +1380,12 @@ integrateToTimestampHistory(const xrt_vec3_f64 &world_gravity,
  
  	Vector3d world_velocity = map_vec3_f64(inout_solve.world_velocity);
  	for (const auto &sample : imu_samples) {
@@ -66,7 +66,7 @@
  		const double dt = time_ns_to_s(sample.timestamp_ns - pose_ns);
  		const Vector3d sample_start_position = T_world_device;
  		xrt_imu_sample calibrated_sample{};
-@@ -1406,11 +1434,14 @@
+@@ -1406,11 +1434,14 @@ integrateToTimestampHistory(const xrt_vec3_f64 &world_gravity,
  					if (travelled > max_coast_m) {
  						T_world_device = anchor + offset * (max_coast_m / travelled);
  						world_velocity = Vector3d::Zero();
@@ -81,7 +81,7 @@
  		}
  
  		xrt_space_relation relation = {
-@@ -1428,7 +1459,7 @@
+@@ -1428,7 +1459,7 @@ integrateToTimestampHistory(const xrt_vec3_f64 &world_gravity,
  		// World-frame angular velocity is the same for every frame on the device, so the IMU's will do.
  		map_vec3(relation.angular_velocity) =
  		    (Q_world_imu * map_vec3_f64(calibrated_sample.gyro_rad_secs)).cast<float>();
@@ -90,7 +90,7 @@
  			relation.relation_flags = static_cast<xrt_space_relation_flags>(
  			    relation.relation_flags &
  			    ~(XRT_SPACE_RELATION_POSITION_TRACKED_BIT | XRT_SPACE_RELATION_LINEAR_VELOCITY_VALID_BIT));
-@@ -3515,6 +3546,7 @@
+@@ -3515,6 +3546,7 @@ SensorFusion::reckonToLatestImu(DeviceSolveState &inout_solve)
  	                            std::span<const xrt_imu_sample>(samples_buf.data(), num_samples), //
  	                            device.imu_relation_history,                                      //
  	                            device.latest_solve ? device.latest_solve->time_ns : inout_solve.time_ns,
@@ -98,3 +98,20 @@
  	                            this); //
  
  	SF_TRACE(this, "Filled relation history for device %d from %" PRIi64 " to %" PRIi64, device.id, start_ns,
+diff --git a/src/xrt/tracking/constellation/optimizer/sensor_fusion.hpp b/src/xrt/tracking/constellation/optimizer/sensor_fusion.hpp
+index 31be673e6..d4400fb63 100644
+--- a/src/xrt/tracking/constellation/optimizer/sensor_fusion.hpp
++++ b/src/xrt/tracking/constellation/optimizer/sensor_fusion.hpp
+@@ -264,6 +264,9 @@ struct DeviceSolveState
+ 	 * small sphere around this point so a fast swing cannot throw the device across the room.
+ 	 */
+ 	std::optional<xrt_vec3_f64> stale_anchor{std::nullopt};
++
++	//! Set once the damped dead reckon has hit its distance bound, so the pose is no longer reported as tracked.
++	bool coast_bounded{false};
+ };
+ 
+ struct Device
+-- 
+2.56.0
+

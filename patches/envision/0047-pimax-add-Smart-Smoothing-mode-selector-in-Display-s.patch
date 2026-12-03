@@ -1,0 +1,29 @@
+From a4acd1507566528b9723a5d87ed015653ace1f41 Mon Sep 17 00:00:00 2001
+From: DByte308 <69403407+DByte308@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 13:34:50 +0100
+Subject: [PATCH] pimax: add Smart Smoothing mode selector in Display settings
+
+---
+ src/ui/pimax_pages.rs | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/src/ui/pimax_pages.rs b/src/ui/pimax_pages.rs
+index 133dc74..dfe2552 100644
+--- a/src/ui/pimax_pages.rs
++++ b/src/ui/pimax_pages.rs
+@@ -762,6 +762,12 @@ impl SimpleComponent for HeadsetPage {
+                 ("Potato (65 %)", Some("65")),
+             ],
+         ));
++        display.add(&ctx.choice_row(
++            "XRT_SMART_SMOOTHING",
++            "Smart Smoothing",
++            "Locks heavy games to half refresh rate (e.g. 45\u{2192}90 Hz) with ATW reprojection",
++            &[("Off (default)", None), ("Auto", Some("auto")), ("Always On (Half-Rate)", Some("force"))],
++        ));
+         display.add(&ctx.choice_row(
+             "PIMAX_GPU",
+             "GPU",
+-- 
+2.56.0
+

@@ -1,0 +1,1411 @@
+From 2966eb7580318883cff0de87de9e99255f9536d9 Mon Sep 17 00:00:00 2001
+From: DByte308 <69403407+DByte308@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 11:00:05 +0100
+Subject: [PATCH 112/112] d/pimax_p3c: add Auto-IPD, 4-camera monochrome
+ passthrough, double-tap toggle, and eye-gaze room anchor
+
+---
+ .../pimax_p3c/src/device/camera/mod.rs        |  11 +-
+ .../src/device/camera/passthrough.rs          | 279 ++++++++++++++
+ src/xrt/drivers/pimax_p3c/src/device/eye.rs   |  70 +++-
+ .../drivers/pimax_p3c/src/device/hmd/mod.rs   |  11 +-
+ .../pimax_p3c/src/device/hmd/startup.rs       |   2 +-
+ .../pimax_p3c/src/device/session/auto_ipd.rs  | 330 +++++++++++++++++
+ .../pimax_p3c/src/device/session/command.rs   |   2 +-
+ .../pimax_p3c/src/device/session/controls.rs  |   5 +-
+ .../pimax_p3c/src/device/session/mod.rs       |   2 +
+ .../pimax_p3c/src/device/session/status.rs    |   1 +
+ .../src/device/session/status_file.rs         |   7 +
+ .../src/device/session/tap_passthrough.rs     | 343 ++++++++++++++++++
+ .../pimax_p3c/src/device/slam/calibration.rs  |   2 +-
+ .../drivers/pimax_p3c/src/device/tracking.rs  |  10 +-
+ 14 files changed, 1066 insertions(+), 9 deletions(-)
+ create mode 100644 src/xrt/drivers/pimax_p3c/src/device/camera/passthrough.rs
+ create mode 100644 src/xrt/drivers/pimax_p3c/src/device/session/auto_ipd.rs
+ create mode 100644 src/xrt/drivers/pimax_p3c/src/device/session/tap_passthrough.rs
+
+diff --git a/src/xrt/drivers/pimax_p3c/src/device/camera/mod.rs b/src/xrt/drivers/pimax_p3c/src/device/camera/mod.rs
+index b4e27b13f..4f460291a 100644
+--- a/src/xrt/drivers/pimax_p3c/src/device/camera/mod.rs
++++ b/src/xrt/drivers/pimax_p3c/src/device/camera/mod.rs
+@@ -2,12 +2,15 @@ mod exposure;
+ pub mod camera_settings;
+ mod auto_exposure;
+ pub mod frame;
++pub mod passthrough;
+ mod tap;
+ 
+ use crate::device::tracking::Tracking;
+ use crate::util::now_ns;
+ use exposure::{IrAutoExposure, VisualAutoExposure};
+ use frame::FrameRef;
++use passthrough::PassthroughSink;
++use pimax_protocol::calibration::SlamCalibration;
+ use tap::FrameTap;
+ use pimax_protocol::camera::{FrameHeader, HEADER_LEN, Kind, USB_PRODUCT};
+ 
+@@ -36,7 +39,7 @@ impl Cameras {
+         Some(Self { xfs: finder.xfs, source: None })
+     }
+ 
+-    pub fn start(&mut self, tracking: Arc<Tracking>, offset_ns: i64) -> bool {
++    pub fn start(&mut self, tracking: Arc<Tracking>, calibration: Option<&SlamCalibration>, offset_ns: i64) -> bool {
+         let visual_sinks = tracking.slam.get().map_or(&[][..], |s| s.cam_sinks()).to_vec();
+         let ir_sinks = tracking.constellation.get().map_or(&[][..], |c| c.frame_sinks()).to_vec();
+         info!(
+@@ -44,6 +47,7 @@ impl Cameras {
+             visual_sinks.len(),
+             ir_sinks.len()
+         );
++        let passthrough = PassthroughSink::open(calibration, tracking.display_in_imu());
+         let source = self.source.insert(Box::new(CameraSource {
+             base: xrt_frame_sink { push_frame: Some(receive_frame) },
+             tracking,
+@@ -56,6 +60,7 @@ impl Cameras {
+             visual_exposure: VisualAutoExposure::new(),
+             ir_exposure: IrAutoExposure,
+             tap: FrameTap::new(),
++            passthrough,
+         }));
+         // The hub has a single layout and its frame rate is set over HID, so any mode will do.
+         let started = unsafe {
+@@ -113,6 +118,7 @@ struct CameraSource {
+     visual_exposure: VisualAutoExposure,
+     ir_exposure: IrAutoExposure,
+     tap: Option<FrameTap>,
++    passthrough: Option<PassthroughSink>,
+ }
+ 
+ unsafe extern "C" fn receive_frame(sink: *mut xrt_frame_sink, captured: *mut xrt_frame) {
+@@ -173,6 +179,9 @@ impl CameraSource {
+         if let Some(tap) = &mut self.tap {
+             tap.push(timestamp_ns, band);
+         }
++        if let Some(pt) = self.passthrough.as_mut() {
++            pt.push(band, timestamp_ns);
++        }
+         if !self.visual_sinks.is_empty() && !self.tracking.slam_frames_started.load(Ordering::Relaxed) {
+             info!("first slam frame received");
+             self.tracking.slam_frames_started.store(true, Ordering::Release);
+diff --git a/src/xrt/drivers/pimax_p3c/src/device/camera/passthrough.rs b/src/xrt/drivers/pimax_p3c/src/device/camera/passthrough.rs
+new file mode 100644
+index 000000000..ec6499bb0
+--- /dev/null
++++ b/src/xrt/drivers/pimax_p3c/src/device/camera/passthrough.rs
+@@ -0,0 +1,279 @@
++//! Monochrome passthrough publisher: exposes up to 4 OV7251 640×480 L8 tracking camera frames
++//! plus their KB4 intrinsics and headset-to-camera extrinsics in `$XDG_RUNTIME_DIR/pimax-p3c/passthrough.shm`
++//! so an OpenXR overlay client (`xrpassthrough`) can warp and stitch them across the full FOV.
++//!
++//! Zero-cost when no client is attached: if `client_heartbeat_ms` is older than 3 seconds,
++//! `push()` returns after reading 8 bytes without copying or touching frame pixels.
++
++use crate::device::camera::frame::FrameRef;
++use crate::device::slam::calibration;
++use monado_sys::math::{pose_invert, pose_transform};
++use monado_sys::{xrt_pose, xrt_quat};
++use pimax_protocol::calibration::SlamCalibration;
++use std::fs::{File, OpenOptions};
++use std::os::unix::fs::FileExt;
++use std::path::PathBuf;
++use std::time::{SystemTime, UNIX_EPOCH};
++
++pub const PT_MAGIC: u32 = 0x5054_4D58; // "XMTP" LE
++pub const PT_VERSION: u32 = 2;
++pub const PT_MAX_CAMS: usize = pimax_protocol::camera::N_CAMS;
++pub const PT_W: usize = pimax_protocol::camera::CAM_W;
++pub const PT_H: usize = pimax_protocol::camera::CAM_H;
++pub const PT_FRAME_BYTES: usize = PT_W * PT_H;
++
++const HEADER_OFFSET_SEQ: u64 = 16;
++const HEADER_OFFSET_HEARTBEAT: u64 = 24;
++const HEADER_OFFSET_TIMESTAMP: u64 = 32;
++const HEADER_OFFSET_ACTIVE_SLOT: u64 = 40;
++const HEARTBEAT_TIMEOUT_MS: u64 = 3000;
++
++#[repr(C)]
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub struct PtCam {
++    pub fx: f32,
++    pub fy: f32,
++    pub cx: f32,
++    pub cy: f32,
++    pub k: [f32; 4],
++    pub r_cam_from_disp: [f32; 9],
++    pub pos_disp: [f32; 3],
++}
++
++#[repr(C)]
++#[derive(Clone, Copy, Debug)]
++pub struct PtShmHeader {
++    pub magic: u32,
++    pub version: u32,
++    pub width: u32,
++    pub height: u32,
++    pub seq: u64,
++    pub client_heartbeat_ms: u64,
++    pub timestamp_ns: u64,
++    pub active_slot: u32,
++    pub cam_count: u32,
++    pub cam: [PtCam; PT_MAX_CAMS],
++}
++
++const HEADER_SIZE: usize = std::mem::size_of::<PtShmHeader>();
++const TOTAL_SIZE: usize = HEADER_SIZE + 2 * PT_MAX_CAMS * PT_FRAME_BYTES;
++
++fn unix_ms_now() -> u64 {
++    SystemTime::now()
++        .duration_since(UNIX_EPOCH)
++        .map(|d| d.as_millis() as u64)
++        .unwrap_or(0)
++}
++
++/// Converts a unit quaternion `(x, y, z, w)` to a row-major 3×3 rotation matrix.
++pub fn quat_to_mat3(q: xrt_quat) -> [f32; 9] {
++    let xx = q.x * q.x;
++    let yy = q.y * q.y;
++    let zz = q.z * q.z;
++    let xy = q.x * q.y;
++    let xz = q.x * q.z;
++    let yz = q.y * q.z;
++    let wx = q.w * q.x;
++    let wy = q.w * q.y;
++    let wz = q.w * q.z;
++    [
++        1.0 - 2.0 * (yy + zz),
++        2.0 * (xy - wz),
++        2.0 * (xz + wy),
++        2.0 * (xy + wz),
++        1.0 - 2.0 * (xx + zz),
++        2.0 * (yz - wx),
++        2.0 * (xz - wy),
++        2.0 * (yz + wx),
++        1.0 - 2.0 * (xx + yy),
++    ]
++}
++
++fn default_cam(pos_x: f32) -> PtCam {
++    PtCam {
++        fx: 320.0,
++        fy: 320.0,
++        cx: 320.0,
++        cy: 240.0,
++        k: [0.0; 4],
++        // OpenXR display (+X right, +Y up, -Z forward) -> OpenCV camera (+X right, +Y down, +Z forward)
++        r_cam_from_disp: [1.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, -1.0],
++        pos_disp: [pos_x, 0.0, 0.0],
++    }
++}
++
++/// Collects up to `PT_MAX_CAMS` calibrated tracking cameras and their display-frame extrinsics.
++pub fn collect_cameras(doc: Option<&SlamCalibration>, display_in_imu: xrt_pose) -> (usize, [PtCam; PT_MAX_CAMS]) {
++    let mut cams = [default_cam(0.0); PT_MAX_CAMS];
++    let Some(doc) = doc.filter(|d| !d.cameras.is_empty()) else {
++        info!("passthrough: calibration unavailable, using 2 fallback cameras");
++        cams[0] = default_cam(-0.05);
++        cams[1] = default_cam(0.05);
++        return (2, cams);
++    };
++
++    let inv_display_in_imu = pose_invert(&display_in_imu);
++    let count = doc.cameras.len().min(PT_MAX_CAMS);
++    for (i, cam) in doc.cameras.iter().take(count).enumerate() {
++        let t_imu_cam = calibration::camera_in_imu(doc, cam);
++        let t_disp_from_cam = pose_transform(&inv_display_in_imu, &t_imu_cam);
++        let t_cam_from_disp = pose_transform(&pose_invert(&t_imu_cam), &display_in_imu);
++        let r_cam_from_disp = quat_to_mat3(t_cam_from_disp.orientation);
++        let k = |idx: usize| cam.distortion.get(idx).copied().unwrap_or(0.0) as f32;
++        let pt = PtCam {
++            fx: cam.focal_length[0] as f32,
++            fy: cam.focal_length[1] as f32,
++            cx: cam.principal_point[0] as f32,
++            cy: cam.principal_point[1] as f32,
++            k: [k(0), k(1), k(2), k(3)],
++            r_cam_from_disp,
++            pos_disp: [
++                t_disp_from_cam.position.x,
++                t_disp_from_cam.position.y,
++                t_disp_from_cam.position.z,
++            ],
++        };
++        info!(
++            "passthrough cam{i}: pos=[{:.3}, {:.3}, {:.3}] m, fwd={:.2}",
++            pt.pos_disp[0], pt.pos_disp[1], pt.pos_disp[2], -pt.r_cam_from_disp[8]
++        );
++        cams[i] = pt;
++    }
++    (count, cams)
++}
++
++pub struct PassthroughSink {
++    path: PathBuf,
++    file: File,
++    cam_count: usize,
++    seq: u64,
++    active_slot: u32,
++    scratch: Vec<u8>,
++}
++
++impl PassthroughSink {
++    pub fn open(calibration: Option<&SlamCalibration>, display_in_imu: xrt_pose) -> Option<Self> {
++        let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty())?;
++        let dir = PathBuf::from(runtime_dir).join("pimax-p3c");
++        if let Err(e) = std::fs::create_dir_all(&dir) {
++            warn!("passthrough: failed to create {}: {e}", dir.display());
++            return None;
++        }
++        let path = dir.join("passthrough.shm");
++        let file = OpenOptions::new()
++            .read(true)
++            .write(true)
++            .create(true)
++            .truncate(true)
++            .open(&path)
++            .map_err(|e| warn!("passthrough: failed to open {}: {e}", path.display()))
++            .ok()?;
++
++        if let Err(e) = file.set_len(TOTAL_SIZE as u64) {
++            warn!("passthrough: failed to size {}: {e}", path.display());
++            return None;
++        }
++
++        let (cam_count, cam) = collect_cameras(calibration, display_in_imu);
++        let header = PtShmHeader {
++            magic: PT_MAGIC,
++            version: PT_VERSION,
++            width: PT_W as u32,
++            height: PT_H as u32,
++            seq: 0,
++            client_heartbeat_ms: 0,
++            timestamp_ns: 0,
++            active_slot: 0,
++            cam_count: cam_count as u32,
++            cam,
++        };
++        let header_bytes = unsafe { std::slice::from_raw_parts((&header as *const PtShmHeader) as *const u8, HEADER_SIZE) };
++        if let Err(e) = file.write_all_at(header_bytes, 0) {
++            warn!("passthrough: failed to write header to {}: {e}", path.display());
++            return None;
++        }
++
++        Some(Self {
++            path,
++            file,
++            cam_count,
++            seq: 0,
++            active_slot: 0,
++            scratch: vec![0u8; PT_FRAME_BYTES],
++        })
++    }
++
++    pub fn push(&mut self, band: &FrameRef, timestamp_ns: i64) {
++        let mut hb_bytes = [0u8; 8];
++        if self.file.read_exact_at(&mut hb_bytes, HEADER_OFFSET_HEARTBEAT).is_err() {
++            return;
++        }
++        let hb_ms = u64::from_ne_bytes(hb_bytes);
++        if unix_ms_now().saturating_sub(hb_ms) > HEARTBEAT_TIMEOUT_MS {
++            return;
++        }
++
++        let next_slot = 1 - (self.active_slot & 1);
++        for cam_idx in 0..self.cam_count {
++            let cam_frame = band.cams(cam_idx, 1);
++            self.scratch.fill(0);
++            for (y, row) in cam_frame.rows().take(PT_H).enumerate() {
++                let copy_len = row.len().min(PT_W);
++                let dst = y * PT_W;
++                self.scratch[dst..dst + copy_len].copy_from_slice(&row[..copy_len]);
++            }
++            let offset = HEADER_SIZE + ((next_slot as usize) * PT_MAX_CAMS + cam_idx) * PT_FRAME_BYTES;
++            if self.file.write_all_at(&self.scratch, offset as u64).is_err() {
++                return;
++            }
++        }
++
++        self.active_slot = next_slot;
++        self.seq = self.seq.wrapping_add(1);
++        let _ = self.file.write_all_at(&(timestamp_ns.max(0) as u64).to_ne_bytes(), HEADER_OFFSET_TIMESTAMP);
++        let _ = self.file.write_all_at(&self.active_slot.to_ne_bytes(), HEADER_OFFSET_ACTIVE_SLOT);
++        let _ = self.file.write_all_at(&self.seq.to_ne_bytes(), HEADER_OFFSET_SEQ);
++    }
++}
++
++impl Drop for PassthroughSink {
++    fn drop(&mut self) {
++        let _ = std::fs::remove_file(&self.path);
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::mem::offset_of;
++
++    #[test]
++    fn shm_header_layout_matches_c() {
++        assert_eq!(std::mem::size_of::<PtCam>(), 80);
++        assert_eq!(offset_of!(PtCam, pos_disp), 68);
++        assert_eq!(offset_of!(PtShmHeader, magic), 0);
++        assert_eq!(offset_of!(PtShmHeader, version), 4);
++        assert_eq!(offset_of!(PtShmHeader, width), 8);
++        assert_eq!(offset_of!(PtShmHeader, height), 12);
++        assert_eq!(offset_of!(PtShmHeader, seq), 16);
++        assert_eq!(offset_of!(PtShmHeader, client_heartbeat_ms), 24);
++        assert_eq!(offset_of!(PtShmHeader, timestamp_ns), 32);
++        assert_eq!(offset_of!(PtShmHeader, active_slot), 40);
++        assert_eq!(offset_of!(PtShmHeader, cam_count), 44);
++        assert_eq!(offset_of!(PtShmHeader, cam), 48);
++        assert_eq!(HEADER_SIZE, 368);
++    }
++
++    #[test]
++    fn quat_to_mat3_identity_and_cv_to_xr() {
++        let id = quat_to_mat3(xrt_quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 });
++        assert_eq!(id, [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]);
++
++        let rx180 = quat_to_mat3(xrt_quat { x: 1.0, y: 0.0, z: 0.0, w: 0.0 });
++        for (a, b) in rx180.iter().zip([1.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, -1.0].iter()) {
++            assert!((a - b).abs() < 1e-6);
++        }
++        // Display forward [0, 0, -1] transformed by cv_to_xr yields +Z in camera space.
++        assert!((-rx180[8]) > 0.9);
++    }
++}
+diff --git a/src/xrt/drivers/pimax_p3c/src/device/eye.rs b/src/xrt/drivers/pimax_p3c/src/device/eye.rs
+index f5161197b..d9e1cbc31 100644
+--- a/src/xrt/drivers/pimax_p3c/src/device/eye.rs
++++ b/src/xrt/drivers/pimax_p3c/src/device/eye.rs
+@@ -122,8 +122,17 @@ pub struct Gaze {
+     pub at: Instant,
+ }
+ 
++#[derive(Clone, Copy, Debug)]
++pub struct EyeOrigins {
++    pub left: [f32; 3],
++    pub right: [f32; 3],
++    pub dx_mm: f32,
++    pub at: Instant,
++}
++
+ pub struct EyeTracker {
+     latest: Mutex<Option<Gaze>>,
++    latest_origins: Mutex<Option<EyeOrigins>>,
+     want: AtomicBool,
+     touched: Mutex<Option<Instant>>,
+     stop: AtomicBool,
+@@ -134,6 +143,7 @@ impl EyeTracker {
+     pub fn start() -> Arc<Self> {
+         let me = Arc::new(Self {
+             latest: Mutex::new(None),
++            latest_origins: Mutex::new(None),
+             want: AtomicBool::new(false),
+             touched: Mutex::new(None),
+             stop: AtomicBool::new(false),
+@@ -150,6 +160,7 @@ impl EyeTracker {
+         self.want.store(on, Ordering::Relaxed);
+         if !on {
+             *self.latest.lock().unwrap() = None;
++            *self.latest_origins.lock().unwrap() = None;
+         }
+     }
+ 
+@@ -167,6 +178,11 @@ impl EyeTracker {
+         (g.at.elapsed() < STALE).then_some(g)
+     }
+ 
++    pub fn origins(&self) -> Option<EyeOrigins> {
++        let o = (*self.latest_origins.lock().unwrap())?;
++        (o.at.elapsed() < STALE).then_some(o)
++    }
++
+     pub fn shutdown(&self) {
+         self.stop.store(true, Ordering::Relaxed);
+         if let Some(t) = self.thread.lock().unwrap().take() {
+@@ -231,7 +247,9 @@ impl EyeTracker {
+         // Once-per-5-s statistics: messages per stream, how many gave a usable gaze, last combined state.
+         let (mut n_gaze, mut n_eyes, mut ok_gaze, mut ok_eyes, mut n_out) = (0u32, 0u32, 0u32, 0u32, 0u32);
+         let mut last_state: Option<u32> = None;
++        let mut last_origins: ([Option<[f32; 3]>; 2], Option<f32>) = ([None, None], None);
+         let mut stats_at = Instant::now();
++        let mut origin_log_at = Instant::now();
+         let result = loop {
+             if stats_at.elapsed() > Duration::from_secs(5) {
+                 debug!(
+@@ -240,6 +258,19 @@ impl EyeTracker {
+                 (n_gaze, n_eyes, ok_gaze, ok_eyes, n_out) = (0, 0, 0, 0, 0);
+                 stats_at = Instant::now();
+             }
++            if origin_log_at.elapsed() > Duration::from_secs(2) {
++                if let ([Some(l), Some(r)], c29) = last_origins {
++                    let dx = l[0] - r[0];
++                    let dy = l[1] - r[1];
++                    let dz = l[2] - r[2];
++                    let dist = (dx * dx + dy * dy + dz * dz).sqrt();
++                    debug!(
++                        "eye origins (mm): L [{:.2}, {:.2}, {:.2}] R [{:.2}, {:.2}, {:.2}] | dist_3d={dist:.2} dx={dx:.2} col29={c29:?}",
++                        l[0], l[1], l[2], r[0], r[1], r[2],
++                    );
++                }
++                origin_log_at = Instant::now();
++            }
+             if self.stop.load(Ordering::Relaxed) || !self.wanted() {
+                 break Ok(());
+             }
+@@ -259,6 +290,18 @@ impl EyeTracker {
+                         n_eyes += 1;
+                         eyes = eyes_gaze(&cols);
+                         ok_eyes += eyes.iter().any(|e| e.is_some()) as u32;
++                        last_origins = eyes_origins(&cols);
++                        if let ([Some(l), Some(r)], _) = last_origins {
++                            let dx = l[0] - r[0];
++                            if dx.is_finite() && (35.0..=85.0).contains(&dx) {
++                                *self.latest_origins.lock().unwrap() = Some(EyeOrigins {
++                                    left: l,
++                                    right: r,
++                                    dx_mm: dx,
++                                    at: Instant::now(),
++                                });
++                            }
++                        }
+                     }
+                     // Prefer the combined gaze; else the mean of whichever eyes the chip tracks right now.
+                     let dir = combined.filter(|(_, t)| t.elapsed() < Duration::from_millis(60)).map(|(d, _)| d).or_else(|| mean_dir(&eyes));
+@@ -441,6 +484,21 @@ fn eyes_gaze(cols: &Cols) -> [Option<[f32; 3]>; 2] {
+     [one(4, 5), one(10, 11)]
+ }
+ 
++/// Stream 1285: per-eye origin in mm (col 2 left / col 8 right) valid when its flag (col 3 / col 9) is 1,
++/// plus col 29 (candidate chip distance/IPD scalar if present).
++fn eyes_origins(cols: &Cols) -> ([Option<[f32; 3]>; 2], Option<f32>) {
++    let one = |origin_col: u32, flag: u32| {
++        let valid = matches!(col(cols, flag)?.first()?, Val::U2(1));
++        let v = vec3(col(cols, origin_col)?)?;
++        (valid && v.iter().all(|x| x.is_finite())).then_some(v)
++    };
++    let c29 = col(cols, 29).and_then(|vals| match vals.first() {
++        Some(Val::F3(x)) if x.is_finite() => Some(*x),
++        _ => None,
++    });
++    ([one(2, 3), one(8, 9)], c29)
++}
++
+ fn mean_dir(eyes: &[Option<[f32; 3]>; 2]) -> Option<[f32; 3]> {
+     let mut sum = [0.0f32; 3];
+     let mut n = 0;
+@@ -494,14 +552,21 @@ struct EyeDevice {
+     inputs: Box<[xrt_input; 1]>,
+     eye: Arc<EyeTracker>,
+     tracking: Arc<Tracking>,
++    anchor: Option<Arc<crate::device::anchor::Anchor>>,
+ }
+ 
+-pub fn create_device(origin: *mut xrt_tracking_origin, tracking: Arc<Tracking>, eye: Arc<EyeTracker>) -> *mut xrt_device {
++pub fn create_device(
++    origin: *mut xrt_tracking_origin,
++    tracking: Arc<Tracking>,
++    eye: Arc<EyeTracker>,
++    anchor: Option<Arc<crate::device::anchor::Anchor>>,
++) -> *mut xrt_device {
+     let mut me = Box::new(EyeDevice {
+         base: unsafe { std::mem::zeroed() },
+         inputs: Box::new([unsafe { std::mem::zeroed() }]),
+         eye,
+         tracking,
++        anchor,
+     });
+     me.base.name = xrt_device_name::XRT_DEVICE_EYE_GAZE_INTERACTION;
+     me.base.device_type = xrt_device_type::XRT_DEVICE_TYPE_EYE_TRACKER;
+@@ -542,6 +607,9 @@ unsafe extern "C" fn eye_get_tracked_pose(
+         relation.pose = pose_transform(&head, &gaze_pose(&g));
+         relation.relation_flags = xrt_space_relation_flags::XRT_SPACE_RELATION_ORIENTATION_VALID_BIT
+             | xrt_space_relation_flags::XRT_SPACE_RELATION_ORIENTATION_TRACKED_BIT;
++        if let Some(anchor) = &me.anchor {
++            anchor.apply(&mut relation);
++        }
+     }
+     unsafe { *out = relation };
+     xrt_result::XRT_SUCCESS
+diff --git a/src/xrt/drivers/pimax_p3c/src/device/hmd/mod.rs b/src/xrt/drivers/pimax_p3c/src/device/hmd/mod.rs
+index 20bdc7b47..e08030f03 100644
+--- a/src/xrt/drivers/pimax_p3c/src/device/hmd/mod.rs
++++ b/src/xrt/drivers/pimax_p3c/src/device/hmd/mod.rs
+@@ -132,7 +132,7 @@ pub fn create(
+     };
+     me.set_tracking_capabilities(slam_up);
+ 
+-    if slam_up || !controllers.is_empty() {
++    if slam_up || !controllers.is_empty() || option_bool("PIMAX_PASSTHROUGH", false) {
+         me.cameras = startup::start_cameras(xp, &tracking, calibration);
+     }
+ 
+@@ -140,7 +140,13 @@ pub fn create(
+     let mut others = controllers;
+     if option_bool("PIMAX_EYE_TRACKING", true) {
+         let eye = crate::device::eye::EyeTracker::start();
+-        others.push(crate::device::eye::create_device(tracking_origin, tracking.clone(), eye.clone()));
++        let _ = tracking.eye.set(eye.clone());
++        others.push(crate::device::eye::create_device(
++            tracking_origin,
++            tracking.clone(),
++            eye.clone(),
++            anchor.clone(),
++        ));
+         me.eye = Some(eye);
+     }
+     (Box::into_raw(me) as *mut xrt_device, others)
+@@ -242,4 +248,5 @@ unsafe extern "C" fn pimax_destroy(xdev: *mut xrt_device) {
+     info!("destroy: cameras stopped after {:?}", t.elapsed());
+     me.usb_threads.stop();
+     info!("destroy: usb threads stopped after {:?}", t.elapsed());
++    crate::device::session::tap_passthrough::shutdown();
+ }
+diff --git a/src/xrt/drivers/pimax_p3c/src/device/hmd/startup.rs b/src/xrt/drivers/pimax_p3c/src/device/hmd/startup.rs
+index a32454346..44c8dd41b 100644
+--- a/src/xrt/drivers/pimax_p3c/src/device/hmd/startup.rs
++++ b/src/xrt/drivers/pimax_p3c/src/device/hmd/startup.rs
+@@ -62,6 +62,6 @@ pub fn start_cameras(
+     };
+     let offset_ns = doc.map_or(0, calibration::camera_time_offset_ns);
+     cameras
+-        .start(tracking.clone(), offset_ns)
++        .start(tracking.clone(), doc, offset_ns)
+         .then_some(cameras)
+ }
+diff --git a/src/xrt/drivers/pimax_p3c/src/device/session/auto_ipd.rs b/src/xrt/drivers/pimax_p3c/src/device/session/auto_ipd.rs
+new file mode 100644
+index 000000000..623b40ba4
+--- /dev/null
++++ b/src/xrt/drivers/pimax_p3c/src/device/session/auto_ipd.rs
+@@ -0,0 +1,330 @@
++//! One-shot Auto-IPD measurement and motorized lens adjustment using Tobii `STREAM_EYES` origins.
++//!
++//! Each eye camera moves with its lens cup, so widening the motors by `+Δ` shifts the reported
++//! horizontal separation `dx = left.x - right.x` by `-Δ` (`motor_ipd + dx ≈ const`). At centered
++//! alignment (`motor_ipd == user_ipd`), `dx` is centered around `DEFAULT_REF_MM` (`54.8 mm`,
++//! overridable via `PIMAX_AUTO_IPD_REF_MM`).
++
++use super::controls::SetIpd;
++use crate::device::tracking::Tracking;
++use pimax_protocol::CommandDevice;
++use std::time::{Duration, Instant};
++
++const AUTO_IPD_AT_ENV: &str = "PIMAX_AUTO_IPD_AT";
++const AUTO_IPD_REF_ENV: &str = "PIMAX_AUTO_IPD_REF_MM";
++const DEFAULT_REF_MM: f32 = 54.8;
++const IPD_MIN_MM: f32 = 58.0;
++const IPD_MAX_MM: f32 = 72.0;
++const MIN_SAMPLES: usize = 30;
++const MIN_FALLBACK_SAMPLES: usize = 10;
++const MIN_SAMPLE_WINDOW: Duration = Duration::from_millis(1000);
++const SAMPLE_TIMEOUT: Duration = Duration::from_secs(5);
++const SETTLE_DURATION: Duration = Duration::from_millis(1200);
++const REFINE_THRESHOLD_MM: f32 = 1.0;
++const MOVE_DEADBAND_MM: f32 = 0.1;
++
++#[derive(Clone, Debug, PartialEq)]
++pub struct AutoIpdStatus {
++    pub state: &'static str,
++    pub at: u64,
++    pub target_ipd_mm: Option<f32>,
++    pub message: Option<String>,
++}
++
++impl Default for AutoIpdStatus {
++    fn default() -> Self {
++        Self {
++            state: "idle",
++            at: 0,
++            target_ipd_mm: None,
++            message: None,
++        }
++    }
++}
++
++pub fn median(samples: &mut [f32]) -> Option<f32> {
++    if samples.is_empty() {
++        return None;
++    }
++    samples.sort_by(f32::total_cmp);
++    let mid = samples.len() / 2;
++    Some(if samples.len() % 2 == 1 {
++        samples[mid]
++    } else {
++        0.5 * (samples[mid - 1] + samples[mid])
++    })
++}
++
++pub fn compute_target_ipd(current_ipd_mm: f32, median_dx_mm: f32, ref_mm: f32) -> f32 {
++    let raw = (current_ipd_mm + (median_dx_mm - ref_mm)).clamp(IPD_MIN_MM, IPD_MAX_MM);
++    (raw * 10.0).round() / 10.0
++}
++
++fn reference_dx_mm() -> f32 {
++    crate::live::get_str(AUTO_IPD_REF_ENV)
++        .and_then(|s| s.trim().parse::<f32>().ok())
++        .filter(|v| v.is_finite() && (35.0..=75.0).contains(v))
++        .unwrap_or(DEFAULT_REF_MM)
++}
++
++fn set_status(tracking: &Tracking, status: AutoIpdStatus) {
++    *tracking.auto_ipd_status.lock().unwrap() = status;
++}
++
++enum Phase {
++    Idle,
++    Sampling {
++        trigger_at: u64,
++        pass: u8,
++        started: Instant,
++        samples: Vec<f32>,
++        last_sample_at: Option<Instant>,
++    },
++    Settling {
++        trigger_at: u64,
++        pass: u8,
++        until: Instant,
++    },
++}
++
++pub(super) struct AutoIpd {
++    started_ms: u64,
++    last_trigger_at: u64,
++    phase: Phase,
++}
++
++impl AutoIpd {
++    pub(super) fn new() -> Self {
++        Self {
++            started_ms: crate::live::process_started_ms(),
++            last_trigger_at: 0,
++            phase: Phase::Idle,
++        }
++    }
++
++    pub(super) fn tick(
++        &mut self,
++        cmd: &CommandDevice,
++        tracking: &Tracking,
++        applied_ipd_mm: &mut Option<f32>,
++    ) {
++        if let Some(at) = crate::live::get_live_only(AUTO_IPD_AT_ENV).and_then(|v| v.trim().parse::<u64>().ok()) {
++            if at > self.started_ms && at > self.last_trigger_at {
++                self.last_trigger_at = at;
++                let Some(eye) = tracking.eye.get() else {
++                    set_status(
++                        tracking,
++                        AutoIpdStatus {
++                            state: "failed",
++                            at,
++                            target_ipd_mm: None,
++                            message: Some("Eye tracking is disabled".into()),
++                        },
++                    );
++                    self.phase = Phase::Idle;
++                    return;
++                };
++                if tracking.ipd_meters().is_none() {
++                    set_status(
++                        tracking,
++                        AutoIpdStatus {
++                            state: "failed",
++                            at,
++                            target_ipd_mm: None,
++                            message: Some("Headset IPD readout unavailable".into()),
++                        },
++                    );
++                    self.phase = Phase::Idle;
++                    return;
++                }
++                eye.touch();
++                info!("auto-IPD triggered (at={at})");
++                set_status(
++                    tracking,
++                    AutoIpdStatus {
++                        state: "running",
++                        at,
++                        target_ipd_mm: None,
++                        message: Some("Measuring eyes...".into()),
++                    },
++                );
++                self.phase = Phase::Sampling {
++                    trigger_at: at,
++                    pass: 1,
++                    started: Instant::now(),
++                    samples: Vec::with_capacity(MIN_SAMPLES),
++                    last_sample_at: None,
++                };
++            }
++        }
++
++        match &mut self.phase {
++            Phase::Idle => {}
++            Phase::Settling {
++                trigger_at,
++                pass,
++                until,
++            } => {
++                if let Some(eye) = tracking.eye.get() {
++                    eye.touch();
++                }
++                if Instant::now() >= *until {
++                    self.phase = Phase::Sampling {
++                        trigger_at: *trigger_at,
++                        pass: *pass,
++                        started: Instant::now(),
++                        samples: Vec::with_capacity(MIN_SAMPLES),
++                        last_sample_at: None,
++                    };
++                }
++            }
++            Phase::Sampling {
++                trigger_at,
++                pass,
++                started,
++                samples,
++                last_sample_at,
++            } => {
++                let Some(eye) = tracking.eye.get() else {
++                    let at = *trigger_at;
++                    self.phase = Phase::Idle;
++                    set_status(
++                        tracking,
++                        AutoIpdStatus {
++                            state: "failed",
++                            at,
++                            target_ipd_mm: None,
++                            message: Some("Eye tracking is disabled".into()),
++                        },
++                    );
++                    return;
++                };
++                eye.touch();
++                if let Some(o) = eye.origins() {
++                    if *last_sample_at != Some(o.at) {
++                        *last_sample_at = Some(o.at);
++                        samples.push(o.dx_mm);
++                    }
++                }
++                let elapsed = started.elapsed();
++                let enough = samples.len() >= MIN_SAMPLES && elapsed >= MIN_SAMPLE_WINDOW;
++                let timed_out = elapsed >= SAMPLE_TIMEOUT;
++                if !enough && !timed_out {
++                    return;
++                }
++
++                let trigger_at = *trigger_at;
++                let pass = *pass;
++                let count = samples.len();
++                let med_dx = if count >= MIN_FALLBACK_SAMPLES {
++                    median(samples)
++                } else {
++                    None
++                };
++                let Some(med_dx) = med_dx else {
++                    warn!("auto-IPD pass {pass}: timed out with only {count} binocular eye samples");
++                    self.phase = Phase::Idle;
++                    set_status(
++                        tracking,
++                        AutoIpdStatus {
++                            state: "failed",
++                            at: trigger_at,
++                            target_ipd_mm: None,
++                            message: Some(
++                                "Could not detect both eyes \u{2014} put the headset on and look straight ahead".into(),
++                            ),
++                        },
++                    );
++                    return;
++                };
++
++                let Some(current_ipd) = tracking.ipd_meters().map(|m| m * 1000.0) else {
++                    self.phase = Phase::Idle;
++                    set_status(
++                        tracking,
++                        AutoIpdStatus {
++                            state: "failed",
++                            at: trigger_at,
++                            target_ipd_mm: None,
++                            message: Some("Headset IPD readout unavailable".into()),
++                        },
++                    );
++                    return;
++                };
++
++                let ref_mm = reference_dx_mm();
++                let target = compute_target_ipd(current_ipd, med_dx, ref_mm);
++                let delta = (target - current_ipd).abs();
++                info!(
++                    "auto-IPD pass {pass}: current={current_ipd:.2} mm, median_dx={med_dx:.2} mm (n={count}, ref={ref_mm:.1} mm) -> target={target:.1} mm"
++                );
++
++                if delta >= MOVE_DEADBAND_MM {
++                    match cmd.query(&SetIpd(target)) {
++                        Ok(ack) => {
++                            info!("auto-IPD pass {pass}: set IPD {target:.1} mm, ack {ack:02x?}");
++                            *applied_ipd_mm = Some(target);
++                        }
++                        Err(e) => {
++                            warn!("auto-IPD pass {pass}: set IPD {target:.1} mm failed: {e}");
++                            self.phase = Phase::Idle;
++                            set_status(
++                                tracking,
++                                AutoIpdStatus {
++                                    state: "failed",
++                                    at: trigger_at,
++                                    target_ipd_mm: None,
++                                    message: Some(format!("Motor command failed: {e}")),
++                                },
++                            );
++                            return;
++                        }
++                    }
++                }
++
++                if pass == 1 && delta >= REFINE_THRESHOLD_MM && target > IPD_MIN_MM && target < IPD_MAX_MM {
++                    self.phase = Phase::Settling {
++                        trigger_at,
++                        pass: 2,
++                        until: Instant::now() + SETTLE_DURATION,
++                    };
++                } else {
++                    self.phase = Phase::Idle;
++                    set_status(
++                        tracking,
++                        AutoIpdStatus {
++                            state: "done",
++                            at: trigger_at,
++                            target_ipd_mm: Some(target),
++                            message: Some(format!("Adjusted to {target:.1} mm")),
++                        },
++                    );
++                }
++            }
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn median_odd_even_and_empty() {
++        assert_eq!(median(&mut []), None);
++        assert_eq!(median(&mut [55.2]), Some(55.2));
++        assert_eq!(median(&mut [58.0, 54.0, 56.0]), Some(56.0));
++        assert_eq!(median(&mut [58.0, 54.0, 55.0, 57.0]), Some(56.0));
++    }
++
++    #[test]
++    fn target_ipd_calibration_and_clamping() {
++        // Live calibration points measured for true user IPD = 64.3 mm:
++        assert!((compute_target_ipd(60.0, 58.53, DEFAULT_REF_MM) - 63.7).abs() < 1e-4);
++        assert!((compute_target_ipd(64.3, 54.76, DEFAULT_REF_MM) - 64.3).abs() < 1e-4);
++
++        // Bounds clamped to 58.0..=72.0 mm:
++        assert_eq!(compute_target_ipd(59.0, 50.0, DEFAULT_REF_MM), 58.0);
++        assert_eq!(compute_target_ipd(70.0, 62.0, DEFAULT_REF_MM), 72.0);
++    }
++}
+diff --git a/src/xrt/drivers/pimax_p3c/src/device/session/command.rs b/src/xrt/drivers/pimax_p3c/src/device/session/command.rs
+index 6bb4a1f2f..42e7c9bc3 100644
+--- a/src/xrt/drivers/pimax_p3c/src/device/session/command.rs
++++ b/src/xrt/drivers/pimax_p3c/src/device/session/command.rs
+@@ -75,7 +75,7 @@ impl CommandSession {
+     pub(super) fn run(&mut self) -> Result<(), Error> {
+         while !self.stopping() {
+             self.apply_camera_settings()?;
+-            self.controls.apply(&self.cmd)?;
++            self.controls.apply(&self.cmd, &self.tracking)?;
+             if let Some(f) = self.status_file.as_mut() {
+                 f.tick(&self.tracking);
+             }
+diff --git a/src/xrt/drivers/pimax_p3c/src/device/session/controls.rs b/src/xrt/drivers/pimax_p3c/src/device/session/controls.rs
+index 5db8aa191..4da23f87f 100644
+--- a/src/xrt/drivers/pimax_p3c/src/device/session/controls.rs
++++ b/src/xrt/drivers/pimax_p3c/src/device/session/controls.rs
+@@ -158,6 +158,7 @@ pub(super) struct Controls {
+     /// False on models where upscaling showed no effect (Crystal Super series): the setting is ignored there.
+     upscale_supported: bool,
+     restarted: bool,
++    auto_ipd: super::auto_ipd::AutoIpd,
+ }
+ 
+ impl Controls {
+@@ -175,11 +176,13 @@ impl Controls {
+             upscale: upscale_off_at_start.then_some(false),
+             upscale_supported,
+             restarted: false,
++            auto_ipd: super::auto_ipd::AutoIpd::new(),
+         }
+     }
+ 
+     /// Sends what changed since the last call. Cheap when nothing changed.
+-    pub(super) fn apply(&mut self, cmd: &CommandDevice) -> Result<(), Error> {
++    pub(super) fn apply(&mut self, cmd: &CommandDevice, tracking: &crate::device::tracking::Tracking) -> Result<(), Error> {
++        self.auto_ipd.tick(cmd, tracking, &mut self.ipd_mm);
+         let generation = crate::live::generation();
+         if self.generation == Some(generation) {
+             return Ok(());
+diff --git a/src/xrt/drivers/pimax_p3c/src/device/session/mod.rs b/src/xrt/drivers/pimax_p3c/src/device/session/mod.rs
+index 2685b6ed5..8431e5d24 100644
+--- a/src/xrt/drivers/pimax_p3c/src/device/session/mod.rs
++++ b/src/xrt/drivers/pimax_p3c/src/device/session/mod.rs
+@@ -1,3 +1,4 @@
++pub(crate) mod auto_ipd;
+ pub mod bringup;
+ mod calibration;
+ mod command;
+@@ -7,6 +8,7 @@ mod extras;
+ mod log;
+ mod status_file;
+ pub(crate) mod status;
++pub(crate) mod tap_passthrough;
+ pub mod usb_thread;
+ mod video;
+ pub(crate) mod volume_keys;
+diff --git a/src/xrt/drivers/pimax_p3c/src/device/session/status.rs b/src/xrt/drivers/pimax_p3c/src/device/session/status.rs
+index 6fd77c54f..470115e73 100644
+--- a/src/xrt/drivers/pimax_p3c/src/device/session/status.rs
++++ b/src/xrt/drivers/pimax_p3c/src/device/session/status.rs
+@@ -321,6 +321,7 @@ impl OnReport for HmdStatus {
+         }
+ 
+         super::volume_keys::on_keys(self.buttons.volume_up(), self.buttons.volume_down());
++        super::tap_passthrough::on_imu(&self.imu, host_ns, device_ns);
+         *tracking.hmd_status.lock().unwrap() = Some(Latest {
+             status: self,
+             timestamp_ns: host_ns,
+diff --git a/src/xrt/drivers/pimax_p3c/src/device/session/status_file.rs b/src/xrt/drivers/pimax_p3c/src/device/session/status_file.rs
+index 32f9ef409..54460696d 100644
+--- a/src/xrt/drivers/pimax_p3c/src/device/session/status_file.rs
++++ b/src/xrt/drivers/pimax_p3c/src/device/session/status_file.rs
+@@ -72,6 +72,7 @@ impl StatusFile {
+             json!({ "connected": connected, "battery_percent": battery_percent })
+         };
+         let ipd_mm = tracking.ipd_meters().map(|m| (m as f64 * 100_000.0).round() / 100.0);
++        let auto_ipd = tracking.auto_ipd_status.lock().unwrap().clone();
+         let unix_ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+         json!({
+             "version": 1,
+@@ -82,6 +83,12 @@ impl StatusFile {
+             "device_check": self.info.device_check,
+             "refresh_hz": self.refresh_hz,
+             "ipd_mm": ipd_mm,
++            "auto_ipd": {
++                "state": auto_ipd.state,
++                "at": auto_ipd.at,
++                "target_ipd_mm": auto_ipd.target_ipd_mm,
++                "message": auto_ipd.message,
++            },
+             "eye_tracking": {
+                 "enabled": option_bool("PIMAX_EYE_TRACKING", true),
+                 "calibrated": crate::device::eye::calib_coeffs().is_some(),
+diff --git a/src/xrt/drivers/pimax_p3c/src/device/session/tap_passthrough.rs b/src/xrt/drivers/pimax_p3c/src/device/session/tap_passthrough.rs
+new file mode 100644
+index 000000000..5717ff93c
+--- /dev/null
++++ b/src/xrt/drivers/pimax_p3c/src/device/session/tap_passthrough.rs
+@@ -0,0 +1,343 @@
++//! Double-tap headset passthrough toggle using the 1000 Hz HMD IMU accelerometer.
++//!
++//! Detects two sharp, short-duration tap impulses separated by 120–550 ms while rejecting
++//! continuous shaking and fast head turns (`|gyro| > 220 deg/s`), then toggles `xrpassthrough`.
++//! Runs the child management on a worker thread so the 1000 Hz IMU status handler never blocks.
++
++use pimax_protocol::status::imu::ImuSample;
++use std::path::PathBuf;
++use std::process::{Child, Command};
++use std::sync::mpsc::{Sender, channel};
++use std::sync::{Mutex, OnceLock};
++
++const ENABLE_ENV: &str = "PIMAX_DOUBLE_TAP_PASSTHROUGH";
++const THRESH_ENV: &str = "PIMAX_DOUBLE_TAP_THRESHOLD";
++const DEFAULT_THRESH_G: f32 = 0.9;
++const GYRO_MAX_DPS: f32 = 220.0;
++const SHOCK_MAX_NS: i64 = 70_000_000;
++const QUIET_RINGDOWN_NS: i64 = 90_000_000;
++const MIN_GAP_NS: i64 = 120_000_000;
++const MAX_GAP_NS: i64 = 550_000_000;
++const COOLDOWN_NS: i64 = 1_000_000_000;
++const SHAKE_COOLDOWN_NS: i64 = 400_000_000;
++const LP_ALPHA: f32 = 0.012;
++
++enum Phase {
++    Idle,
++    Tap1Shock { started_ns: i64 },
++    WaitTap2 { tap1_ns: i64, quiet_until_ns: i64, deadline_ns: i64 },
++    Tap2Shock { started_ns: i64 },
++    Cooldown { until_ns: i64 },
++}
++
++pub(crate) struct TapDetector {
++    lp: Option<[f32; 3]>,
++    phase: Phase,
++}
++
++impl TapDetector {
++    pub(crate) const fn new() -> Self {
++        Self {
++            lp: None,
++            phase: Phase::Idle,
++        }
++    }
++
++    /// Feeds one 1000 Hz IMU sample. Returns `true` when a clean double-tap completes.
++    pub(crate) fn feed(&mut self, ts: i64, accel_g: [f32; 3], gyro_dps: [f32; 3], thresh_g: f32) -> bool {
++        if !accel_g.iter().all(|v| v.is_finite()) || !gyro_dps.iter().all(|v| v.is_finite()) {
++            return false;
++        }
++        let lp = match self.lp {
++            Some(prev) => [
++                prev[0] + LP_ALPHA * (accel_g[0] - prev[0]),
++                prev[1] + LP_ALPHA * (accel_g[1] - prev[1]),
++                prev[2] + LP_ALPHA * (accel_g[2] - prev[2]),
++            ],
++            None => accel_g,
++        };
++        self.lp = Some(lp);
++
++        let hp = [accel_g[0] - lp[0], accel_g[1] - lp[1], accel_g[2] - lp[2]];
++        let hp_mag = (hp[0] * hp[0] + hp[1] * hp[1] + hp[2] * hp[2]).sqrt();
++        let gyro_mag = (gyro_dps[0] * gyro_dps[0] + gyro_dps[1] * gyro_dps[1] + gyro_dps[2] * gyro_dps[2]).sqrt();
++        let quiet_level = 0.45 * thresh_g;
++
++        match self.phase {
++            Phase::Idle => {
++                if hp_mag >= thresh_g && gyro_mag <= GYRO_MAX_DPS {
++                    self.phase = Phase::Tap1Shock { started_ns: ts };
++                }
++            }
++            Phase::Tap1Shock { started_ns } => {
++                if hp_mag < quiet_level {
++                    self.phase = Phase::WaitTap2 {
++                        tap1_ns: started_ns,
++                        quiet_until_ns: ts + QUIET_RINGDOWN_NS,
++                        deadline_ns: started_ns + MAX_GAP_NS,
++                    };
++                } else if ts - started_ns > SHOCK_MAX_NS {
++                    self.phase = Phase::Cooldown {
++                        until_ns: ts + SHAKE_COOLDOWN_NS,
++                    };
++                }
++            }
++            Phase::WaitTap2 {
++                tap1_ns,
++                quiet_until_ns,
++                deadline_ns,
++            } => {
++                if ts > deadline_ns {
++                    self.phase = Phase::Idle;
++                } else if ts >= quiet_until_ns && ts >= tap1_ns + MIN_GAP_NS {
++                    if hp_mag >= thresh_g && gyro_mag <= GYRO_MAX_DPS {
++                        self.phase = Phase::Tap2Shock { started_ns: ts };
++                    }
++                }
++            }
++            Phase::Tap2Shock { started_ns } => {
++                if hp_mag < quiet_level {
++                    self.phase = Phase::Cooldown {
++                        until_ns: ts + COOLDOWN_NS,
++                    };
++                    return true;
++                } else if ts - started_ns > SHOCK_MAX_NS {
++                    self.phase = Phase::Cooldown {
++                        until_ns: ts + SHAKE_COOLDOWN_NS,
++                    };
++                }
++            }
++            Phase::Cooldown { until_ns } => {
++                if ts >= until_ns {
++                    self.phase = Phase::Idle;
++                }
++            }
++        }
++        false
++    }
++}
++
++enum WorkerMsg {
++    Toggle,
++    Shutdown,
++}
++
++fn pid_file_path() -> Option<PathBuf> {
++    std::env::var_os("XDG_RUNTIME_DIR")
++        .filter(|d| !d.is_empty())
++        .map(|d| PathBuf::from(d).join("pimax-p3c/passthrough.pid"))
++}
++
++fn live_external_pid() -> Option<u32> {
++    let path = pid_file_path()?;
++    let pid: u32 = std::fs::read_to_string(path).ok()?.trim().parse().ok()?;
++    if pid == 0 {
++        return None;
++    }
++    let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
++    comm.trim().starts_with("xrpassthrough").then_some(pid)
++}
++
++fn spawn_passthrough() -> Option<Child> {
++    let local_bin = std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/bin/xrpassthrough"));
++    if let Some(p) = local_bin.filter(|p| p.exists()) {
++        match Command::new(&p).spawn() {
++            Ok(c) => return Some(c),
++            Err(e) => warn!("double-tap: failed to spawn {}: {e}", p.display()),
++        }
++    }
++    match Command::new("xrpassthrough").spawn() {
++        Ok(c) => Some(c),
++        Err(e) => {
++            warn!("double-tap: failed to spawn xrpassthrough: {e}");
++            None
++        }
++    }
++}
++
++fn stop_child(child: &mut Child) {
++    let _ = Command::new("kill").args(["-TERM", &child.id().to_string()]).status();
++    for _ in 0..10 {
++        if matches!(child.try_wait(), Ok(Some(_))) {
++            return;
++        }
++        std::thread::sleep(std::time::Duration::from_millis(20));
++    }
++    let _ = child.kill();
++    let _ = child.wait();
++}
++
++fn worker_tx() -> Option<&'static Mutex<Sender<WorkerMsg>>> {
++    static TX: OnceLock<Option<Mutex<Sender<WorkerMsg>>>> = OnceLock::new();
++    TX.get_or_init(|| {
++        let (tx, rx) = channel::<WorkerMsg>();
++        let spawned = std::thread::Builder::new().name("pimax-tap-pt".into()).spawn(move || {
++            let mut child: Option<Child> = None;
++            while let Ok(msg) = rx.recv() {
++                match msg {
++                    WorkerMsg::Toggle => {
++                        // Drain any queued toggles arriving back-to-back.
++                        while rx.try_recv().is_ok() {}
++                        if let Some(c) = child.as_mut() {
++                            if let Ok(Some(_)) = c.try_wait() {
++                                child = None;
++                            }
++                        }
++                        if let Some(mut c) = child.take() {
++                            stop_child(&mut c);
++                            info!("double-tap: passthrough off");
++                        } else if let Some(pid) = live_external_pid() {
++                            let _ = Command::new("kill").args(["-TERM", &pid.to_string()]).status();
++                            info!("double-tap: passthrough off (pid {pid})");
++                        } else if let Some(c) = spawn_passthrough() {
++                            child = Some(c);
++                            info!("double-tap: passthrough on");
++                        }
++                    }
++                    WorkerMsg::Shutdown => {
++                        if let Some(mut c) = child.take() {
++                            stop_child(&mut c);
++                        }
++                        break;
++                    }
++                }
++            }
++        });
++        match spawned {
++            Ok(_) => Some(Mutex::new(tx)),
++            Err(e) => {
++                warn!("double-tap: worker thread failed: {e}");
++                None
++            }
++        }
++    })
++    .as_ref()
++}
++
++fn live_config() -> (bool, f32) {
++    static CACHE: Mutex<Option<(u64, bool, f32)>> = Mutex::new(None);
++    let generation = crate::live::generation();
++    let mut c = CACHE.lock().unwrap();
++    if let Some((g, on, th)) = *c {
++        if g == generation {
++            return (on, th);
++        }
++    }
++    let on = !matches!(
++        crate::live::get_str(ENABLE_ENV)
++            .as_deref()
++            .map(|s| s.trim().to_ascii_lowercase())
++            .as_deref(),
++        Some("0" | "false" | "f" | "off" | "no" | "n")
++    );
++    let th = crate::live::get_str(THRESH_ENV)
++        .and_then(|s| s.trim().parse::<f32>().ok())
++        .filter(|v| v.is_finite())
++        .map(|v| v.clamp(0.3, 4.0))
++        .unwrap_or(DEFAULT_THRESH_G);
++    *c = Some((generation, on, th));
++    (on, th)
++}
++
++static DETECTOR: Mutex<TapDetector> = Mutex::new(TapDetector::new());
++
++pub(crate) fn on_imu(samples: &[ImuSample], host_ns: i64, device_ns: i64) {
++    let (enabled, thresh_g) = live_config();
++    if !enabled {
++        return;
++    }
++    let mut triggered = false;
++    {
++        let mut det = DETECTOR.lock().unwrap();
++        for s in samples {
++            let ts = host_ns + (s.timestamp_us as i64 * 1000) - device_ns;
++            if det.feed(ts, s.accel, s.gyro, thresh_g) {
++                triggered = true;
++            }
++        }
++    }
++    if triggered {
++        if let Some(tx) = worker_tx() {
++            let _ = tx.lock().unwrap().send(WorkerMsg::Toggle);
++        }
++    }
++}
++
++pub(crate) fn shutdown() {
++    if let Some(tx) = worker_tx() {
++        let _ = tx.lock().unwrap().send(WorkerMsg::Shutdown);
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn run_sim(steps_ms: i64, f: impl Fn(i64) -> ([f32; 3], [f32; 3])) -> Vec<i64> {
++        let mut det = TapDetector::new();
++        let mut hits = Vec::new();
++        for ms in 0..steps_ms {
++            let (a, g) = f(ms);
++            if det.feed(ms * 1_000_000, a, g, DEFAULT_THRESH_G) {
++                hits.push(ms);
++            }
++        }
++        hits
++    }
++
++    #[test]
++    fn clean_double_tap_triggers_once() {
++        let hits = run_sim(1000, |ms| {
++            let tap1 = (100..115).contains(&ms);
++            let tap2 = (350..365).contains(&ms);
++            let ax = if tap1 || tap2 { 1.5 } else { 0.0 };
++            ([ax, 1.0, 0.0], [5.0, 0.0, 0.0])
++        });
++        assert_eq!(hits.len(), 1, "expected 1 double-tap trigger, got {hits:?}");
++    }
++
++    #[test]
++    fn single_tap_does_not_trigger() {
++        let hits = run_sim(1000, |ms| {
++            let ax = if (100..115).contains(&ms) { 1.5 } else { 0.0 };
++            ([ax, 1.0, 0.0], [0.0, 0.0, 0.0])
++        });
++        assert!(hits.is_empty());
++    }
++
++    #[test]
++    fn sustained_shake_does_not_trigger() {
++        let hits = run_sim(1000, |ms| {
++            let ax = if (100..210).contains(&ms) || (350..365).contains(&ms) {
++                1.5
++            } else {
++                0.0
++            };
++            ([ax, 1.0, 0.0], [0.0, 0.0, 0.0])
++        });
++        assert!(hits.is_empty());
++    }
++
++    #[test]
++    fn fast_head_turn_rejected_by_gyro_gate() {
++        let hits = run_sim(1000, |ms| {
++            let tap1 = (100..115).contains(&ms);
++            let tap2 = (350..365).contains(&ms);
++            let ax = if tap1 || tap2 { 1.5 } else { 0.0 };
++            ([ax, 1.0, 0.0], [300.0, 0.0, 0.0])
++        });
++        assert!(hits.is_empty());
++    }
++
++    #[test]
++    fn third_tap_during_cooldown_ignored() {
++        let hits = run_sim(1500, |ms| {
++            let tap = (100..115).contains(&ms)
++                || (350..365).contains(&ms)
++                || (600..615).contains(&ms)
++                || (850..865).contains(&ms);
++            ([if tap { 1.5 } else { 0.0 }, 1.0, 0.0], [0.0; 3])
++        });
++        assert_eq!(hits.len(), 1, "expected cooldown to suppress 3rd/4th taps, got {hits:?}");
++    }
++}
+diff --git a/src/xrt/drivers/pimax_p3c/src/device/slam/calibration.rs b/src/xrt/drivers/pimax_p3c/src/device/slam/calibration.rs
+index 4cab7696d..0280975aa 100644
+--- a/src/xrt/drivers/pimax_p3c/src/device/slam/calibration.rs
++++ b/src/xrt/drivers/pimax_p3c/src/device/slam/calibration.rs
+@@ -21,7 +21,7 @@ pub fn camera_time_offset_ns(doc: &SlamCalibration) -> i64 {
+ }
+ 
+ /// In the document's (OpenCV) camera convention, not Monado's.
+-fn camera_in_imu(doc: &SlamCalibration, cam: &CameraCalibration) -> xrt_pose {
++pub(crate) fn camera_in_imu(doc: &SlamCalibration, cam: &CameraCalibration) -> xrt_pose {
+     let t_imu_cam0 = pose_from_rotation_vector(doc.imu.om_body_cam, doc.imu.t_body_cam);
+     let t_cam0_cami = pose_invert(&pose_from_rt(cam.rig_rotation, cam.rig_translation));
+     pose_transform(&t_imu_cam0, &t_cam0_cami)
+diff --git a/src/xrt/drivers/pimax_p3c/src/device/tracking.rs b/src/xrt/drivers/pimax_p3c/src/device/tracking.rs
+index 572d178a1..4c8685b8b 100644
+--- a/src/xrt/drivers/pimax_p3c/src/device/tracking.rs
++++ b/src/xrt/drivers/pimax_p3c/src/device/tracking.rs
+@@ -9,7 +9,7 @@ use arraydeque::{ArrayDeque, Wrapping};
+ use pimax_protocol::status::controller::ControllerStatus;
+ use std::f32::consts::FRAC_1_SQRT_2;
+ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+-use std::sync::{Mutex, OnceLock};
++use std::sync::{Arc, Mutex, OnceLock};
+ use monado_sys::{math_pose_covariance_transform_parent, math_pose_transform, xrt_pose, xrt_pose_covariance, xrt_quat, xrt_space_relation, xrt_space_relation_flags, xrt_vec3};
+ 
+ #[derive(Clone, Copy)]
+@@ -40,6 +40,8 @@ pub struct Tracking {
+     /// Last reported controller battery percent (0..=100), or `u8::MAX` if unknown.
+     pub controller_battery_percent: [AtomicU8; 2],
+     controller_haptic_queue: Mutex<ArrayDeque<ControllerHapticFrame, 16, Wrapping>>,
++    pub eye: OnceLock<Arc<crate::device::eye::EyeTracker>>,
++    pub auto_ipd_status: Mutex<crate::device::session::auto_ipd::AutoIpdStatus>,
+ }
+ 
+ impl Tracking {
+@@ -56,6 +58,8 @@ impl Tracking {
+             controller_status: [Mutex::new(None), Mutex::new(None)],
+             controller_battery_percent: [AtomicU8::new(u8::MAX), AtomicU8::new(u8::MAX)],
+             controller_haptic_queue: Mutex::new(ArrayDeque::new()),
++            eye: OnceLock::new(),
++            auto_ipd_status: Mutex::new(crate::device::session::auto_ipd::AutoIpdStatus::default()),
+         }
+     }
+ 
+@@ -87,6 +91,10 @@ impl Tracking {
+         (ipd_mm > 0.0).then_some(ipd_mm / 1000.0)
+     }
+ 
++    pub fn display_in_imu(&self) -> xrt_pose {
++        self.display_in_imu
++    }
++
+     pub fn slam_pose(&self, at_ns: i64) -> Option<xrt_space_relation> {
+         let mut relation = self.slam_imu_pose(at_ns)?;
+         let imu_pose = relation.pose;
+-- 
+2.56.0
+

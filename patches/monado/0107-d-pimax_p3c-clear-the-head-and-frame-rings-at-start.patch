@@ -1,7 +1,18 @@
+From 91f86e8e379f0105ac88596ea5b7445372051e1e Mon Sep 17 00:00:00 2001
+From: Lian-Hu-Agent <318825373+Lian-Hu-Agent@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 10:18:13 +0100
+Subject: [PATCH 107/112] d pimax_p3c clear the head and frame rings at start
+
+---
+ src/xrt/drivers/pimax_p3c/src/device/anchor.rs     | 7 +++++++
+ src/xrt/drivers/pimax_p3c/src/device/camera/tap.rs | 6 ++++++
+ 2 files changed, 13 insertions(+)
+
 diff --git a/src/xrt/drivers/pimax_p3c/src/device/anchor.rs b/src/xrt/drivers/pimax_p3c/src/device/anchor.rs
+index 6f4843e1d..7d9b88060 100644
 --- a/src/xrt/drivers/pimax_p3c/src/device/anchor.rs
 +++ b/src/xrt/drivers/pimax_p3c/src/device/anchor.rs
-@@ -115,6 +115,13 @@
+@@ -115,6 +115,13 @@ impl HeadRing {
              .open(path)
              .ok()?;
          file.set_len((HDR + SLOTS * SLOT) as u64).ok()?;
@@ -16,9 +27,10 @@ diff --git a/src/xrt/drivers/pimax_p3c/src/device/anchor.rs b/src/xrt/drivers/pi
          hdr[0..4].copy_from_slice(&MAGIC.to_le_bytes());
          hdr[4..8].copy_from_slice(&VERSION.to_le_bytes());
 diff --git a/src/xrt/drivers/pimax_p3c/src/device/camera/tap.rs b/src/xrt/drivers/pimax_p3c/src/device/camera/tap.rs
+index efbec4200..f83ddfb4c 100644
 --- a/src/xrt/drivers/pimax_p3c/src/device/camera/tap.rs
 +++ b/src/xrt/drivers/pimax_p3c/src/device/camera/tap.rs
-@@ -59,6 +59,12 @@
+@@ -59,6 +59,12 @@ impl FrameTap {
              .ok()?;
          let slot = 16 + CAM_W * CAM_H * N_CAMS;
          file.set_len((HDR + SLOTS * slot) as u64).ok()?;
@@ -31,3 +43,6 @@ diff --git a/src/xrt/drivers/pimax_p3c/src/device/camera/tap.rs b/src/xrt/driver
          let mut hdr = [0u8; HDR];
          hdr[0..4].copy_from_slice(&MAGIC.to_le_bytes());
          hdr[4..8].copy_from_slice(&VERSION.to_le_bytes());
+-- 
+2.56.0
+

@@ -1,0 +1,403 @@
+From a9a932f68f4db40f01dc5d31bcbb1f096ae65cf5 Mon Sep 17 00:00:00 2001
+From: DByte308 <69403407+DByte308@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 11:00:05 +0100
+Subject: [PATCH] Pimax: add Auto-IPD button, Monochrome Passthrough controls,
+ and double-tap toggle
+
+---
+ src/ui/pimax_common.rs |  12 ++++
+ src/ui/pimax_eye.rs    |  87 ++++++++++++++++++++++++-
+ src/ui/pimax_pages.rs  | 141 ++++++++++++++++++++++++++++++++++++++++-
+ 3 files changed, 235 insertions(+), 5 deletions(-)
+
+diff --git a/src/ui/pimax_common.rs b/src/ui/pimax_common.rs
+index 60cb0aa..13707bf 100644
+--- a/src/ui/pimax_common.rs
++++ b/src/ui/pimax_common.rs
+@@ -35,7 +35,9 @@ pub const LIVE_KEYS: &[&str] =
+         "PIMAX_LOCAL_DIMMING",
+         "PIMAX_UPSCALE",
+         "PIMAX_VOLUME_KEYS",
++        "PIMAX_DOUBLE_TAP_PASSTHROUGH",
+         "PIMAX_RESTART_AT",
++        "PIMAX_AUTO_IPD_AT",
+     ];
+ 
+ pub fn live_settings_path() -> Option<std::path::PathBuf> {
+@@ -111,6 +113,15 @@ pub struct EyeTrackingStatus {
+     pub calib: Option<[f64; 6]>,
+ }
+ 
++#[derive(Debug, Default, Clone, PartialEq, Deserialize)]
++#[serde(default)]
++pub struct AutoIpdStatus {
++    pub state: Option<String>,
++    pub at: Option<u64>,
++    pub target_ipd_mm: Option<f64>,
++    pub message: Option<String>,
++}
++
+ #[derive(Debug, Default, Clone, PartialEq, Deserialize)]
+ #[serde(default)]
+ pub struct ControllerStatus {
+@@ -136,6 +147,7 @@ pub struct PimaxStatus {
+     pub device_check: Option<String>,
+     pub refresh_hz: Option<f64>,
+     pub ipd_mm: Option<f64>,
++    pub auto_ipd: Option<AutoIpdStatus>,
+     pub eye_tracking: Option<EyeTrackingStatus>,
+     pub foveation: Option<bool>,
+     pub fov_percent: Option<f64>,
+diff --git a/src/ui/pimax_eye.rs b/src/ui/pimax_eye.rs
+index 1482823..7e29472 100644
+--- a/src/ui/pimax_eye.rs
++++ b/src/ui/pimax_eye.rs
+@@ -11,6 +11,14 @@ use std::collections::VecDeque;
+ use tracing::{info, warn};
+ 
+ const DASH: &str = "\u{2014}";
++const AUTO_IPD_DESC: &str = "Put the headset on and look straight ahead; measures your eyes and moves the lenses once";
++
++fn unix_ms_now() -> u64 {
++    std::time::SystemTime::now()
++        .duration_since(std::time::UNIX_EPOCH)
++        .map(|d| d.as_millis() as u64)
++        .unwrap_or(0)
++}
+ 
+ /// Env var the driver reads the eye-tracking correction from.
+ pub const EYE_CALIB_VAR: &str = "PIMAX_EYE_CALIB";
+@@ -58,6 +66,9 @@ pub struct EyeTrackingPage {
+     stopped: bool,
+     /// Copy the stored value into the entry on the next view update (after a calibration saved one).
+     sync_entry: std::cell::Cell<bool>,
++    auto_ipd_pending: Option<u64>,
++    auto_ipd_feedback: Option<(Option<bool>, String)>,
++    sync_ipd: std::cell::Cell<Option<f64>>,
+ }
+ 
+ /// Parses "ay,by,cy,ap,bp,cp" as the driver does.
+@@ -85,6 +96,7 @@ fn compose_calib(new: [f64; 6], old: [f64; 6]) -> [f64; 6] {
+ pub enum EyeTrackingMsg {
+     XRServiceActiveChanged(bool),
+     Run(PimaxTool),
++    AutoIpd,
+     Stop,
+     OnLog(Vec<String>),
+     OnExit(i32),
+@@ -97,6 +109,9 @@ pub struct EyeTrackingWidgets {
+     title: gtk::Label,
+     subtitle: gtk::Label,
+     ipd: gtk::Label,
++    auto_ipd_btn: gtk::Button,
++    auto_ipd_row: adw::ActionRow,
++    ipd_spin: adw::SpinRow,
+     tools_group: adw::PreferencesGroup,
+     buttons: Vec<gtk::Button>,
+     stop_row: adw::ActionRow,
+@@ -286,6 +301,14 @@ impl SimpleComponent for EyeTrackingPage {
+         );
+         let (r_ipd, ipd) = info_row("Current lens IPD");
+         ipd_group.add(&r_ipd);
++        let (auto_ipd_row, auto_ipd_btn) = tool_row("Auto-IPD", AUTO_IPD_DESC, "Auto-IPD", true);
++        auto_ipd_btn.connect_clicked({
++            let s = sender.input_sender().clone();
++            move |_| {
++                let _ = s.send(EyeTrackingMsg::AutoIpd);
++            }
++        });
++        ipd_group.add(&auto_ipd_row);
+         let stored_ipd = ctx.get("PIMAX_IPD_MM").and_then(|v| v.parse::<f64>().ok()).filter(|v| *v > 0.0);
+         let ipd_spin = {
+             let c = ctx.clone();
+@@ -410,6 +433,9 @@ impl SimpleComponent for EyeTrackingPage {
+             worker: None,
+             stopped: false,
+             sync_entry: std::cell::Cell::new(false),
++            auto_ipd_pending: None,
++            auto_ipd_feedback: None,
++            sync_ipd: std::cell::Cell::new(None),
+         };
+         ComponentParts {
+             model,
+@@ -417,6 +443,9 @@ impl SimpleComponent for EyeTrackingPage {
+                 title,
+                 subtitle,
+                 ipd,
++                auto_ipd_btn,
++                auto_ipd_row,
++                ipd_spin,
+                 tools_group,
+                 buttons: vec![b_cal, b_gaze, b_fov],
+                 stop_row,
+@@ -429,8 +458,46 @@ impl SimpleComponent for EyeTrackingPage {
+ 
+     fn update(&mut self, msg: Self::Input, sender: ComponentSender<Self>) {
+         match msg {
+-            EyeTrackingMsg::XRServiceActiveChanged(active) => self.xrservice_active = active,
+-            EyeTrackingMsg::Poll => self.status = read_status(),
++            EyeTrackingMsg::XRServiceActiveChanged(active) => {
++                self.xrservice_active = active;
++                if !active {
++                    self.auto_ipd_pending = None;
++                }
++            }
++            EyeTrackingMsg::Poll => {
++                self.status = read_status();
++                if let Some(req_at) = self.auto_ipd_pending {
++                    if let Some(ai) = self.status.as_ref().and_then(|s| s.auto_ipd.as_ref()).filter(|a| a.at == Some(req_at)) {
++                        match ai.state.as_deref() {
++                            Some("done") => {
++                                self.auto_ipd_pending = None;
++                                self.auto_ipd_feedback =
++                                    Some((Some(true), ai.message.clone().unwrap_or_else(|| "Auto-IPD complete.".into())));
++                                if let Some(mm) = ai.target_ipd_mm {
++                                    self.sync_ipd.set(Some(mm));
++                                }
++                            }
++                            Some("failed") => {
++                                self.auto_ipd_pending = None;
++                                self.auto_ipd_feedback =
++                                    Some((Some(false), ai.message.clone().unwrap_or_else(|| "Auto-IPD failed.".into())));
++                            }
++                            _ => {}
++                        }
++                    } else if unix_ms_now().saturating_sub(req_at) > 15_000 {
++                        self.auto_ipd_pending = None;
++                        self.auto_ipd_feedback = Some((Some(false), "Auto-IPD timed out.".into()));
++                    }
++                }
++            }
++            EyeTrackingMsg::AutoIpd => {
++                if self.xrservice_active && self.auto_ipd_pending.is_none() {
++                    let ms = unix_ms_now();
++                    self.auto_ipd_pending = Some(ms);
++                    self.auto_ipd_feedback = Some((None, "Measuring your eyes\u{2026} look straight ahead.".into()));
++                    self.ctx.set("PIMAX_AUTO_IPD_AT", Some(ms.to_string()));
++                }
++            }
+             EyeTrackingMsg::Run(t) => {
+                 if self.running.is_some() || !self.xrservice_active {
+                     return;
+@@ -503,6 +570,22 @@ impl SimpleComponent for EyeTrackingPage {
+         for b in &w.buttons {
+             b.set_sensitive(ready);
+         }
++        let eye_enabled = self
++            .status
++            .as_ref()
++            .and_then(|s| s.eye_tracking.as_ref())
++            .and_then(|e| e.enabled)
++            .unwrap_or_else(|| self.ctx.bool_var("PIMAX_EYE_TRACKING", true));
++        w.auto_ipd_btn
++            .set_sensitive(self.xrservice_active && self.auto_ipd_pending.is_none() && eye_enabled);
++        let auto_sub = match &self.auto_ipd_feedback {
++            Some((Some(true) | Some(false) | None, text)) => text.as_str(),
++            None => AUTO_IPD_DESC,
++        };
++        w.auto_ipd_row.set_subtitle(auto_sub);
++        if let Some(mm) = self.sync_ipd.take() {
++            w.ipd_spin.set_value(mm.clamp(58.0, 72.0));
++        }
+         w.tools_group.set_description(Some(if self.xrservice_active {
+             "Put the headset on: these run inside the headset."
+         } else {
+diff --git a/src/ui/pimax_pages.rs b/src/ui/pimax_pages.rs
+index 59fc728..133dc74 100644
+--- a/src/ui/pimax_pages.rs
++++ b/src/ui/pimax_pages.rs
+@@ -644,13 +644,59 @@ type PillList<T> = Rc<std::cell::RefCell<Option<Vec<(gtk::Button, T)>>>>;
+ 
+ // ---------------------------------------------------------------- Headset
+ 
++const PASSTHROUGH_DESC: &str = "Shows the front tracking cameras in the headset while VR is running";
++
++fn passthrough_pid_path() -> Option<std::path::PathBuf> {
++    let rt = std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty())?;
++    Some(std::path::PathBuf::from(rt).join("pimax-p3c/passthrough.pid"))
++}
++
++fn external_passthrough_pid() -> Option<u32> {
++    let path = passthrough_pid_path()?;
++    let pid: u32 = std::fs::read_to_string(path).ok()?.trim().parse().ok()?;
++    if pid == 0 {
++        return None;
++    }
++    let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
++    comm.trim().starts_with("xrpassthrough").then_some(pid)
++}
++
+ pub struct HeadsetPage {
+     status: Option<PimaxStatus>,
++    passthrough: Option<std::process::Child>,
++    passthrough_err: Option<String>,
++}
++
++impl HeadsetPage {
++    fn stop_passthrough(&mut self) {
++        if let Some(mut child) = self.passthrough.take() {
++            let _ = std::process::Command::new("kill").args(["-TERM", &child.id().to_string()]).status();
++            let mut exited = false;
++            for _ in 0..5 {
++                if matches!(child.try_wait(), Ok(Some(_))) {
++                    exited = true;
++                    break;
++                }
++                std::thread::sleep(std::time::Duration::from_millis(20));
++            }
++            if !exited {
++                let _ = child.kill();
++                let _ = child.wait();
++            }
++        }
++        if let Some(pid) = external_passthrough_pid() {
++            let _ = std::process::Command::new("kill").args(["-TERM", &pid.to_string()]).status();
++        }
++        if let Some(path) = passthrough_pid_path() {
++            let _ = std::fs::remove_file(path);
++        }
++    }
+ }
+ 
+ #[derive(Debug)]
+ pub enum HeadsetMsg {
+     Poll,
++    TogglePassthrough,
+ }
+ 
+ pub struct HeadsetWidgets {
+@@ -660,6 +706,8 @@ pub struct HeadsetWidgets {
+     firmware: gtk::Label,
+     selftest_row: adw::ActionRow,
+     selftest: gtk::Label,
++    pt_row: adw::ActionRow,
++    pt_btn: gtk::Button,
+ }
+ 
+ impl SimpleComponent for HeadsetPage {
+@@ -787,6 +835,31 @@ impl SimpleComponent for HeadsetPage {
+ 
+         // Headset controls
+         let controls = group("Headset controls", None);
++        let pt_row = adw::ActionRow::builder()
++            .title("Monochrome passthrough")
++            .subtitle(PASSTHROUGH_DESC)
++            .subtitle_lines(0)
++            .build();
++        let pt_btn = gtk::Button::builder()
++            .label("Start")
++            .width_request(110)
++            .valign(gtk::Align::Center)
++            .css_classes(["pill", "suggested-action"])
++            .build();
++        pt_btn.connect_clicked({
++            let s = sender.input_sender().clone();
++            move |_| {
++                let _ = s.send(HeadsetMsg::TogglePassthrough);
++            }
++        });
++        pt_row.add_suffix(&pt_btn);
++        controls.add(&pt_row);
++        controls.add(&ctx.choice_row(
++            "PIMAX_DOUBLE_TAP_PASSTHROUGH",
++            "Double-tap passthrough",
++            "Tap the side of the headset twice to toggle passthrough. Applies live",
++            &[("On", None), ("Off", Some("0"))],
++        ));
+         controls.add(&ctx.choice_row(
+             "PIMAX_VOLUME_KEYS",
+             "Volume keys",
+@@ -883,18 +956,74 @@ impl SimpleComponent for HeadsetPage {
+ 
+         spawn_poll(sender.input_sender(), || HeadsetMsg::Poll);
+         ComponentParts {
+-            model: Self { status: read_status() },
+-            widgets: HeadsetWidgets { device_group, model, serial, firmware, selftest_row, selftest },
++            model: Self { status: read_status(), passthrough: None, passthrough_err: None },
++            widgets: HeadsetWidgets { device_group, model, serial, firmware, selftest_row, selftest, pt_row, pt_btn },
+         }
+     }
+ 
+     fn update(&mut self, msg: Self::Input, _sender: ComponentSender<Self>) {
+         match msg {
+-            HeadsetMsg::Poll => self.status = read_status(),
++            HeadsetMsg::Poll => {
++                self.status = read_status();
++                if self.status.is_none() {
++                    self.stop_passthrough();
++                } else if let Some(child) = self.passthrough.as_mut() {
++                    match child.try_wait() {
++                        Ok(Some(st)) => {
++                            self.passthrough = None;
++                            if !st.success() {
++                                self.passthrough_err = Some(format!("Passthrough exited ({st})"));
++                            }
++                        }
++                        Err(e) => {
++                            self.passthrough = None;
++                            self.passthrough_err = Some(format!("Passthrough error: {e}"));
++                        }
++                        Ok(None) => {}
++                    }
++                }
++            }
++            HeadsetMsg::TogglePassthrough => {
++                if self.passthrough.is_some() || external_passthrough_pid().is_some() {
++                    self.stop_passthrough();
++                    self.passthrough_err = None;
++                } else if self.status.is_some() {
++                    let cmd = format!("{}/.local/bin/xrpassthrough", std::env::var("HOME").unwrap_or_default());
++                    if !std::path::Path::new(&cmd).exists() {
++                        self.passthrough_err = Some(format!("{cmd} not found"));
++                    } else {
++                        match std::process::Command::new(&cmd).spawn() {
++                            Ok(child) => {
++                                self.passthrough = Some(child);
++                                self.passthrough_err = None;
++                            }
++                            Err(e) => {
++                                self.passthrough_err = Some(format!("Failed to start passthrough: {e}"));
++                            }
++                        }
++                    }
++                }
++            }
+         }
+     }
+ 
+     fn update_view(&self, w: &mut Self::Widgets, _sender: ComponentSender<Self>) {
++        let pt_running = self.passthrough.is_some() || external_passthrough_pid().is_some();
++        w.pt_btn.set_sensitive(self.status.is_some() || pt_running);
++        if pt_running {
++            w.pt_btn.set_label("Stop");
++            w.pt_btn.remove_css_class("suggested-action");
++            w.pt_btn.add_css_class("destructive-action");
++        } else {
++            w.pt_btn.set_label("Start");
++            w.pt_btn.remove_css_class("destructive-action");
++            w.pt_btn.add_css_class("suggested-action");
++        }
++        w.pt_row.set_subtitle(if pt_running {
++            "Passthrough active"
++        } else {
++            self.passthrough_err.as_deref().unwrap_or(PASSTHROUGH_DESC)
++        });
+         let st = self.status.as_ref();
+         let s = |o: Option<&Option<String>>| {
+             o.and_then(|v| v.clone()).filter(|v| !v.is_empty()).unwrap_or_else(|| DASH.into())
+@@ -926,6 +1055,12 @@ impl SimpleComponent for HeadsetPage {
+     }
+ }
+ 
++impl Drop for HeadsetPage {
++    fn drop(&mut self) {
++        self.stop_passthrough();
++    }
++}
++
+ // ---------------------------------------------------------------- Controllers
+ 
+ pub struct ControllersPage {
+-- 
+2.56.0
+

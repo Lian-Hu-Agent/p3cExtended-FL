@@ -1,0 +1,150 @@
+From bc52f7322c6e7209190f08f2ff45068e71e444e2 Mon Sep 17 00:00:00 2001
+From: DByte308 <69403407+DByte308@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 13:47:18 +0100
+Subject: [PATCH] d/pimax_p3c: enable room map anchor & frame tap by default
+ and export calibration.json
+
+---
+ .../drivers/pimax_p3c/src/device/anchor.rs    | 16 ++++---------
+ .../pimax_p3c/src/device/camera/tap.rs        | 10 ++------
+ .../pimax_p3c/src/device/slam/basalt.rs       | 10 +++++++-
+ src/xrt/drivers/pimax_p3c/src/util.rs         | 23 +++++++++++++++++++
+ 4 files changed, 38 insertions(+), 21 deletions(-)
+
+diff --git a/src/xrt/drivers/pimax_p3c/src/device/anchor.rs b/src/xrt/drivers/pimax_p3c/src/device/anchor.rs
+index 7d9b88060..47cc34441 100644
+--- a/src/xrt/drivers/pimax_p3c/src/device/anchor.rs
++++ b/src/xrt/drivers/pimax_p3c/src/device/anchor.rs
+@@ -29,17 +29,11 @@ const SLOTS: usize = 128;
+ const HDR: usize = 16;
+ const SLOT: usize = 40;
+ 
+-fn runtime_dir() -> PathBuf {
+-    std::env::var_os("XDG_RUNTIME_DIR")
+-        .map(PathBuf::from)
+-        .unwrap_or_else(|| PathBuf::from("/tmp"))
+-}
+-
+ fn env_path(key: &str, default: &str) -> PathBuf {
+     std::env::var_os(key)
+         .filter(|v| !v.is_empty())
+         .map(PathBuf::from)
+-        .unwrap_or_else(|| runtime_dir().join(default))
++        .unwrap_or_else(|| crate::util::runtime_dir().join(default))
+ }
+ 
+ fn qmul(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+@@ -172,17 +166,15 @@ struct OffsetState {
+ }
+ 
+ impl Anchor {
+-    /// `None` unless `PIMAX_ANCHOR=1`.
++    /// Enabled by default; set `PIMAX_ANCHOR=0` or `PIMAX_ROOMMAP=0` to disable.
+     pub fn new() -> Option<Anchor> {
+-        if !std::env::var("PIMAX_ANCHOR")
+-            .map(|v| v == "1" || v == "true")
+-            .unwrap_or(false)
+-        {
++        if !crate::util::env_flag_enabled("PIMAX_ANCHOR", "PIMAX_ROOMMAP", true) {
+             return None;
+         }
+         let offset_path = env_path("PIMAX_ANCHOR_FILE", "pimax-anchor.offset");
+         let ring_path = env_path("PIMAX_ANCHOR_HEAD_FILE", "pimax-anchor.head");
+         let _ = std::fs::remove_file(&offset_path); // a fresh SLAM world makes an old offset wrong
++        let _ = std::fs::remove_file(crate::util::runtime_dir().join("pimax-p3c/calibration.json"));
+         let ring = HeadRing::open(&ring_path)?;
+         Some(Anchor {
+             offset_path,
+diff --git a/src/xrt/drivers/pimax_p3c/src/device/camera/tap.rs b/src/xrt/drivers/pimax_p3c/src/device/camera/tap.rs
+index f83ddfb4c..9422e2565 100644
+--- a/src/xrt/drivers/pimax_p3c/src/device/camera/tap.rs
++++ b/src/xrt/drivers/pimax_p3c/src/device/camera/tap.rs
+@@ -15,7 +15,7 @@
+ //! Eight slots, round robin. Nothing is written unless the variable is set.
+ 
+ use super::frame::FrameRef;
+-use crate::util::option_bool;
++use crate::util::{env_flag_enabled, runtime_dir};
+ use pimax_protocol::camera::{CAM_H, CAM_W, N_CAMS};
+ use std::fs::{File, OpenOptions};
+ use std::io::{Seek, SeekFrom, Write};
+@@ -26,12 +26,6 @@ const VERSION: u32 = 1;
+ const HDR: usize = 32;
+ const SLOTS: usize = 8;
+ 
+-fn runtime_dir() -> PathBuf {
+-    std::env::var_os("XDG_RUNTIME_DIR")
+-        .map(PathBuf::from)
+-        .unwrap_or_else(|| PathBuf::from("/tmp"))
+-}
+-
+ fn path() -> PathBuf {
+     std::env::var_os("PIMAX_ROOMMAP_FRAMES_FILE")
+         .filter(|v| !v.is_empty())
+@@ -46,7 +40,7 @@ pub struct FrameTap {
+ 
+ impl FrameTap {
+     pub fn new() -> Option<FrameTap> {
+-        if !option_bool("PIMAX_ROOMMAP_FRAMES", false) {
++        if !env_flag_enabled("PIMAX_ROOMMAP_FRAMES", "PIMAX_ROOMMAP", true) {
+             return None;
+         }
+         let p = path();
+diff --git a/src/xrt/drivers/pimax_p3c/src/device/slam/basalt.rs b/src/xrt/drivers/pimax_p3c/src/device/slam/basalt.rs
+index 01e1c3dc5..4433fd685 100644
+--- a/src/xrt/drivers/pimax_p3c/src/device/slam/basalt.rs
++++ b/src/xrt/drivers/pimax_p3c/src/device/slam/basalt.rs
+@@ -21,7 +21,15 @@ impl ConfigFiles {
+         let calib_path = files.dir.join("calibration.json");
+         let vio_path = files.dir.join("vio_config.json");
+         let unified_path = files.dir.join("basalt.toml");
+-        fs::write(&calib_path, serde_json::to_string_pretty(&calib_json)?)?;
++        let calib_pretty = serde_json::to_string_pretty(&calib_json)?;
++        fs::write(&calib_path, &calib_pretty)?;
++        let rt_dir = crate::util::runtime_dir().join("pimax-p3c");
++        if fs::create_dir_all(&rt_dir).is_ok() {
++            let tmp = rt_dir.join("calibration.json.tmp");
++            if fs::write(&tmp, &calib_pretty).is_ok() {
++                let _ = fs::rename(&tmp, rt_dir.join("calibration.json"));
++            }
++        }
+         let vio_config = match std::env::var("PIMAX_BASALT_OPTICAL_FLOW") {
+             Ok(mode) if mode == "frame_to_frame" || mode == "patch" => {
+                 match serde_json::from_str::<Value>(VIO_CONFIG) {
+diff --git a/src/xrt/drivers/pimax_p3c/src/util.rs b/src/xrt/drivers/pimax_p3c/src/util.rs
+index 82104d63b..d5321eef8 100644
+--- a/src/xrt/drivers/pimax_p3c/src/util.rs
++++ b/src/xrt/drivers/pimax_p3c/src/util.rs
+@@ -39,6 +39,29 @@ pub fn create_xrt_imu_sample(
+     }
+ }
+ 
++pub fn env_flag_enabled(primary: &str, fallback: &str, default: bool) -> bool {
++    let is_falsy = |v: &str| {
++        matches!(
++            v.trim().to_ascii_lowercase().as_str(),
++            "0" | "false" | "off" | "no" | "n" | "f"
++        )
++    };
++    match std::env::var(primary) {
++        Ok(v) if !v.trim().is_empty() => !is_falsy(&v),
++        _ => match std::env::var(fallback) {
++            Ok(v) if !v.trim().is_empty() => !is_falsy(&v),
++            _ => default,
++        },
++    }
++}
++
++pub fn runtime_dir() -> std::path::PathBuf {
++    std::env::var_os("XDG_RUNTIME_DIR")
++        .filter(|v| !v.is_empty())
++        .map(std::path::PathBuf::from)
++        .unwrap_or_else(|| std::path::PathBuf::from("/tmp"))
++}
++
+ pub fn now_ns() -> i64 {
+     unsafe { os_monotonic_get_ns() }
+ }
+-- 
+2.56.0
+

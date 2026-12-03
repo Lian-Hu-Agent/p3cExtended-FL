@@ -432,6 +432,14 @@ build_tools() {
     write_wrapper "$PIMAX_PREFIX/bin/pimax-gaze" "#!/bin/sh
 # Live gaze viewer: grey dots = fixed references, white dot = where you look. Ctrl+C to quit.
 exec \"$PIMAX_PREFIX/bin/xrcalib\" --live \"\${1:-600}\""
+
+    if [ -f "$PIMAX_REPO/roommap/Cargo.toml" ]; then
+        step "Room map CLI (roommap) -> $PIMAX_PREFIX/bin/p3c-roommap"
+        cargo build --release --manifest-path "$PIMAX_REPO/roommap/Cargo.toml" --target-dir "$PIMAX_CACHE/roommap-build" \
+            || die "building p3c-roommap failed"
+        install -m755 "$PIMAX_CACHE/roommap-build/release/p3c-roommap" "$PIMAX_PREFIX/bin/p3c-roommap"
+        info "p3c-roommap"
+    fi
 }
 
 build_envision() {

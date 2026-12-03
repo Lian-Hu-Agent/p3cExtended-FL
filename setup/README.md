@@ -1,0 +1,124 @@
+# p3cExtended Setup Guide
+
+Complete setup instructions for running **Pimax Crystal Super**, **Dream Air**, **Dream Air SE**, and **Crystal Light** headsets natively on Linux (Wayland) using **p3cExtended**.
+
+---
+
+## 1. Requirements
+
+- **Headset**: Pimax Crystal Super (P3C10), Dream Air, Dream Air SE, or Crystal Light.
+- **OS / Desktop**: Linux on **Wayland** (tested on Fedora 44 / KDE Plasma 6).
+- **GPU**:
+  - **NVIDIA**: RTX 40-series tested using the **open** kernel modules (`nvidia-open` via DKMS) + the stereo patch below.
+  - **AMD**: works natively by selecting **AMD** (`PIMAX_GPU=amd`) in Envision.
+- **Dependencies**: Git, Rust/Cargo, Meson, Ninja, CMake, C/C++ toolchain, Vulkan/OpenXR headers, and PipeWire/WirePlumber. Run `scripts/install.sh --check` to list any missing distro packages before building.
+
+---
+
+## 2. GPU & Kernel Preparation
+
+### NVIDIA (Required for Stereo)
+At 7680×3744 NVIDIA drives the Crystal Super across two display heads (`2Heads1OR`), which without patching both start at `x=0` and duplicate the left eye into both eyes.
+
+Apply `patches/nvidia/0001-nvkms-2heads1or-viewport-origin-PR1262.patch` to your NVIDIA open-gpu-kernel-modules DKMS source, rebuild, and reboot (re-apply whenever your NVIDIA driver or kernel updates):
+
+```sh
+sudo patch -p1 -d /usr/src/nvidia-<version> < patches/nvidia/0001-nvkms-2heads1or-viewport-origin-PR1262.patch
+sudo dkms build --force nvidia/<version> -k <kernel>
+sudo dkms install --force nvidia/<version> -k <kernel>
+# Reboot so the patched kernel module loads
+```
+
+> **Note (`2Heads1OR` display heads):** 7680×3744 requires two *adjacent* free display heads (`CRTC 0+1` or `CRTC 2+3`). If desktop monitors occupy non-adjacent heads (e.g. `CRTC 0` and `CRTC 2`), `vkQueuePresentKHR` can fail with `VK_ERROR_UNKNOWN` leaving the headset black. Temporarily disable one desktop monitor before starting Envision, then re-enable it.
+
+### AMD
+No kernel module patch is needed. After installing, set **GPU** to **AMD** (`PIMAX_GPU=amd`) in Envision (**Headset → Display → GPU**).
+
+### Kernel `non-desktop` EDID Quirk (Optional)
+If your desktop compositor treats the headset as a normal monitor instead of a VR display, `patches/kernel/0001-drm-edid-add-non-desktop-quirk-pimax.patch` adds Pimax EDIDs (`PVR` `0x1019`–`0x101c`) to the kernel DRM `non-desktop` quirk table. `scripts/install-kernel.sh` installs an already-built patched kernel tree.
+
+---
+
+## 3. Build & Install p3cExtended
+
+Clone the repository, check dependencies, and run the installer:
+
+```sh
+git clone https://github.com/DByte308/p3cExtended.git
+cd p3cExtended
+
+scripts/install.sh --check        # reports missing packages without changing anything
+scripts/install.sh --udev --system
+```
+
+What the flags do:
+- **`--udev`**: installs `config/99-pimax-evo.rules` and `config/99-tobii-eyechip.rules` into `/etc/udev/rules.d/` (`sudo`) and reloads udev so USB/HID headset & Tobii eye-chip access works without root.
+- **`--system`**: installs Monado (`monado-service`, `monado-cli`, OpenXR runtime) and Basalt into `/usr` (`sudo`; required because Envision runs `/usr/bin/monado-service`), in addition to `~/.local`.
+- **`--no-envision`** *(optional)*: skips building the patched Envision GUI.
+
+The installer automatically clones pinned upstream sources from `sources.lock`, applies `patches/monado/`, `patches/basalt/`, and `patches/envision/`, builds `p3c-roommap` (`roommap/`) and OpenXR utilities (`tools/xrgaze/`, including `xrpassthrough`, `xrcalib`, `xrfovea`, `xrosc`) into `~/.local/bin/`, and installs:
+- Display & controller configs to `~/.config/monado/pimax_p3c/`
+- WirePlumber headset audio rule (`config/51-pimax-crystal-audio.conf`) to `~/.config/wireplumber/wireplumber.conf.d/`
+- Environment variables (`config/90-vr-pimax.conf`, including `OXR_PARALLEL_VIEWS=1` and `VIT_SYSTEM_LIBRARY_PATH`) to `~/.config/environment.d/`
+- Wrapper `envision-pimax` in `~/.local/bin/` and menu entry `~/.local/share/applications/envision-pimax.desktop`
+
+See [docs/ROOM-MAP.md](../docs/ROOM-MAP.md) for optional manual room-setup commands (`floor`, `STAGE` play-area bounds).
+
+### Required Post-Install Step
+**Log out and log back in** (or reboot) after installation so `~/.config/environment.d/90-vr-pimax.conf` takes effect for graphical sessions, and re-plug the headset USB cable if udev rules were just added.
+
+---
+
+## 4. First Launch & Envision Setup
+
+1. Power on the headset and controllers.
+2. Launch **`envision-pimax`** (or open **Envision (Pimax)** from your application menu).
+3. *(Optional)* Put `WayVR-x86_64.AppImage` in `~/.local/opt/wayvr/` (or set `PIMAX_WAYVR`) and enable **WayVR** in Envision's **Plugins** tab for an in-headset desktop/launcher overlay.
+4. Click **Start** in Envision, put the headset on, and look around a lit room briefly so inside-out SLAM tracking settles.
+
+### Recommended Initial Settings in Envision
+Settings marked **Applies live** update immediately without restarting; others require restarting Monado in Envision.
+
+- **Headset → Display**:
+  - **Refresh rate (`PIMAX_REFRESH_HZ`)**: `90 Hz` (default), `72 Hz`, or `120 Hz` where supported by your headset EDID.
+  - **Render resolution (`XRT_COMPOSITOR_SCALE_PERCENTAGE`)**: set to **`100`% (native)** first — Envision's upstream default (`140`%) is very heavy on 7680×3744 panels.
+  - **Smart Smoothing (`XRT_SMART_SMOOTHING`)**: choose `Off`, `Auto` (locks heavy games to half refresh rate with hysteresis and ATW reprojection), or `Always On (Half-Rate)` (`45→90 Hz`, `36→72 Hz`, `60→120 Hz`).
+  - **GPU (`PIMAX_GPU`)**: `Default (NVIDIA)` or `AMD`.
+  - **Brightness (`PIMAX_BRIGHTNESS`)** & **Local dimming (`PIMAX_LOCAL_DIMMING`)**: both **apply live** while VR is running.
+- **Environment (Passthrough & Room Map)**:
+  - **Monochrome passthrough**: launches `xrpassthrough` for head-tracked, 4-camera parallax-compensated stereo passthrough.
+  - **Double-tap passthrough (`PIMAX_DOUBLE_TAP_PASSTHROUGH`)**: enabled by default — double-tap the side of the headset to toggle passthrough on/off (**applies live**).
+  - **Room map & relocalization (`PIMAX_ROOMMAP`)**: enabled by default (`~/.local/bin/p3c-roommap`). On first launch, look around the room for ~60 seconds so it builds `~/.local/share/pimax-roommap/room`; every later launch automatically restores your room origin across restarts.
+- **IPD & Eye Tracking**:
+  - Use **Auto-IPD** for one-click motorized lens IPD alignment (58–72 mm), or adjust manually (**applies live**).
+  - Run in-headset eye-tracking calibration (`pimax-et-calibrate`) to save `PIMAX_EYE_CALIB` for accurate `XR_EXT_eye_gaze_interaction` and gaze-steered quad-view foveated rendering (`PIMAX_FOVEATION`, defaults to `25°` inset / `40%` periphery).
+- **Audio**:
+  - Audio endpoints (such as `Pimax Crystal Super DMAS Speakers` via `pro-audio`) appear only while `monado-service` is running and the headset is awake. Automatic audio switching in Envision requires `pactl`.
+
+---
+
+## 5. Running Games
+
+- **Native OpenXR games**: work directly when Monado is active (`Envision` sets `~/.config/openxr/1/active_runtime.json`).
+- **SteamVR / OpenVR games**: enable **xrizer** in Envision's profile/plugins to translate OpenVR titles onto Monado's OpenXR runtime.
+- **Standalone sanity test** (without Envision): stop Envision first, then run `scripts/pimax-headset-test` (~45 s automated check of views, tracking, and controller alignment).
+
+---
+
+## 6. Updating After `git pull`
+
+Updates pull cleanly and re-run the installer (incremental builds reuse existing checkouts, including `p3c-roommap`):
+
+```sh
+git pull
+scripts/install.sh --udev --system
+```
+
+---
+
+## 7. Troubleshooting
+
+- **Black screen on NVIDIA (`VK_ERROR_UNKNOWN`)**: desktop monitors are occupying non-adjacent CRTCs, leaving no adjacent pair for `2Heads1OR`. Disable one desktop monitor, start Envision, then re-enable it.
+- **Tracking won't settle / drifts in dark rooms**: inside-out optical tracking needs visible features — turn on room lighting or an 850 nm IR illuminator. If SLAM ever diverges, the runaway watchdog recovers automatically while keeping floor/heading.
+- **No sound on headset**: confirm the XR session is started and the headset proximity/awake state is active; verify `~/.config/wireplumber/wireplumber.conf.d/51-pimax-crystal-audio.conf` is installed and restart WirePlumber (`systemctl --user restart wireplumber`).
+- **Two VR runners fighting**: never run Envision and `scripts/run-vr.sh` at the same time. If an app complains about a missing runtime after stopping Envision, run `scripts/run-vr.sh` or `scripts/pimax-headset-test` (both recreate `active_runtime.json` and clean stale `$XDG_RUNTIME_DIR/monado_comp_ipc`).

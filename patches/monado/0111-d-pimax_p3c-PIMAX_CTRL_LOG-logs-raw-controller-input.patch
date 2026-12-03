@@ -1,6 +1,38 @@
+From 7108e0c6e76589a1b9ef9fb76eaa9e4a17689c66 Mon Sep 17 00:00:00 2001
+From: Lian-Hu-Agent <318825373+Lian-Hu-Agent@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 10:18:13 +0100
+Subject: [PATCH 111/112] d pimax_p3c PIMAX_CTRL_LOG logs raw controller input
+
+---
+ .../pimax_p3c/src/device/controller/mod.rs    |  9 +++++
+ .../pimax_p3c/src/device/session/status.rs    | 34 +++++++++++++++++++
+ 2 files changed, 43 insertions(+)
+
+diff --git a/src/xrt/drivers/pimax_p3c/src/device/controller/mod.rs b/src/xrt/drivers/pimax_p3c/src/device/controller/mod.rs
+index 51e76b772..ce5701ce3 100644
+--- a/src/xrt/drivers/pimax_p3c/src/device/controller/mod.rs
++++ b/src/xrt/drivers/pimax_p3c/src/device/controller/mod.rs
+@@ -156,6 +156,15 @@ unsafe extern "C" fn set_output(
+         amplitude: vibration.amplitude,
+         duration_ms: (vibration.duration_ns / 1_000_000) as u16,
+     };
++    if crate::device::session::status::input_log() {
++        info!(
++            "{} controller haptic: amplitude {:.3} duration {} ms ({} ns)",
++            if me.hand == Hand::Left { "left" } else { "right" },
++            vibration.amplitude,
++            controller_frame.duration_ms,
++            vibration.duration_ns
++        );
++    }
+     me.tracking.queue_haptic_frame(controller_frame);
+     xrt_result::XRT_SUCCESS
+ }
+diff --git a/src/xrt/drivers/pimax_p3c/src/device/session/status.rs b/src/xrt/drivers/pimax_p3c/src/device/session/status.rs
+index 8b335915b..6fd77c54f 100644
 --- a/src/xrt/drivers/pimax_p3c/src/device/session/status.rs
 +++ b/src/xrt/drivers/pimax_p3c/src/device/session/status.rs
-@@ -23,6 +23,15 @@
+@@ -23,6 +23,15 @@ pub(super) struct ControllerReport {
  
  pub(super) struct ControllerReportStream(pub(super) ControllerStatusStream);
  
@@ -16,7 +48,7 @@
  impl StatusStream<ControllerReport> for ControllerReportStream {
      fn hid(&self) -> &dyn HidTransport {
          self.0.hid()
-@@ -31,6 +40,31 @@
+@@ -31,6 +40,31 @@ impl StatusStream<ControllerReport> for ControllerReportStream {
      fn parse(&self, report: &[u8]) -> Option<ControllerReport> {
          let status = self.0.parse(report)?;
          let battery_percent = report.get(46).copied().filter(|&b| b <= 100);
@@ -48,21 +80,6 @@
          Some(ControllerReport { status, battery_percent })
      }
  }
---- a/src/xrt/drivers/pimax_p3c/src/device/controller/mod.rs
-+++ b/src/xrt/drivers/pimax_p3c/src/device/controller/mod.rs
-@@ -156,6 +156,15 @@
-         amplitude: vibration.amplitude,
-         duration_ms: (vibration.duration_ns / 1_000_000) as u16,
-     };
-+    if crate::device::session::status::input_log() {
-+        info!(
-+            "{} controller haptic: amplitude {:.3} duration {} ms ({} ns)",
-+            if me.hand == Hand::Left { "left" } else { "right" },
-+            vibration.amplitude,
-+            controller_frame.duration_ms,
-+            vibration.duration_ns
-+        );
-+    }
-     me.tracking.queue_haptic_frame(controller_frame);
-     xrt_result::XRT_SUCCESS
- }
+-- 
+2.56.0
+

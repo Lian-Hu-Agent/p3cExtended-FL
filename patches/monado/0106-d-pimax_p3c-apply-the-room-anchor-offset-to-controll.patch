@@ -1,0 +1,130 @@
+From 615dfcfdafa5d099047c29968bdfe8a00ff8b093 Mon Sep 17 00:00:00 2001
+From: Lian-Hu-Agent <318825373+Lian-Hu-Agent@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 10:18:13 +0100
+Subject: [PATCH 106/112] d pimax_p3c apply the room anchor offset to
+ controller
+
+---
+ .../drivers/pimax_p3c/src/device/controller/mod.rs | 14 +++++++++++++-
+ src/xrt/drivers/pimax_p3c/src/device/hmd/mod.rs    |  7 ++++---
+ .../drivers/pimax_p3c/src/device/hmd/startup.rs    |  4 +++-
+ 3 files changed, 20 insertions(+), 5 deletions(-)
+
+diff --git a/src/xrt/drivers/pimax_p3c/src/device/controller/mod.rs b/src/xrt/drivers/pimax_p3c/src/device/controller/mod.rs
+index dd4b00957..6880f3a95 100644
+--- a/src/xrt/drivers/pimax_p3c/src/device/controller/mod.rs
++++ b/src/xrt/drivers/pimax_p3c/src/device/controller/mod.rs
+@@ -1,5 +1,6 @@
+ mod inputs;
+ 
++use crate::device::anchor::Anchor;
+ use crate::device::constellation::Hand;
+ use crate::device::tracking::{ControllerHapticFrame, Tracking};
+ use crate::util::set_str;
+@@ -14,16 +15,24 @@ pub struct PimaxController {
+     outputs: Box<[xrt_output; 1]>,
+     hand: Hand,
+     tracking: Arc<Tracking>,
++    anchor: Option<Arc<Anchor>>,
+ }
+ 
+ impl PimaxController {
+-    pub fn create(tracking_origin: *mut xrt_tracking_origin, hand: Hand, tracking: Arc<Tracking>, serial: &str) -> *mut xrt_device {
++    pub fn create(
++        tracking_origin: *mut xrt_tracking_origin,
++        hand: Hand,
++        tracking: Arc<Tracking>,
++        serial: &str,
++        anchor: Option<Arc<Anchor>>,
++    ) -> *mut xrt_device {
+         let mut me = Box::new(PimaxController {
+             base: unsafe { std::mem::zeroed() },
+             inputs: Box::new(unsafe { std::mem::zeroed() }),
+             outputs: Box::new(unsafe { std::mem::zeroed() }),
+             hand,
+             tracking,
++            anchor,
+         });
+ 
+         for (input, name) in me.inputs.iter_mut().zip(inputs::names(hand)) {
+@@ -206,6 +215,9 @@ unsafe extern "C" fn get_tracked_pose(
+         let r = mul(q, if grip { offsets.grip } else { offsets.aim });
+         let o = &mut relation.pose.orientation;
+         (o.x, o.y, o.z, o.w) = (r[0], r[1], r[2], r[3]);
++        if let Some(anchor) = &me.anchor {
++            anchor.apply(&mut relation);
++        }
+     }
+     unsafe { *out = relation };
+     xrt_result::XRT_SUCCESS
+diff --git a/src/xrt/drivers/pimax_p3c/src/device/hmd/mod.rs b/src/xrt/drivers/pimax_p3c/src/device/hmd/mod.rs
+index b521543f3..20bdc7b47 100644
+--- a/src/xrt/drivers/pimax_p3c/src/device/hmd/mod.rs
++++ b/src/xrt/drivers/pimax_p3c/src/device/hmd/mod.rs
+@@ -85,7 +85,7 @@ pub struct PimaxHmd {
+     cameras: Option<Cameras>,
+     usb_threads: UsbThreads,
+     eye: Option<Arc<crate::device::eye::EyeTracker>>,
+-    anchor: Option<Anchor>,
++    anchor: Option<Arc<Anchor>>,
+ }
+ 
+ pub fn create(
+@@ -97,6 +97,7 @@ pub fn create(
+     calibration: Option<&SlamCalibration>,
+     lighthouse_plate: bool,
+ ) -> (*mut xrt_device, Vec<*mut xrt_device>) {
++    let anchor = Anchor::new().map(Arc::new);
+     let mut me = Box::new(PimaxHmd {
+         base: unsafe { std::mem::zeroed() },
+         hmd_parts: Box::new(unsafe { std::mem::zeroed() }),
+@@ -108,7 +109,7 @@ pub fn create(
+         cameras: None,
+         usb_threads,
+         eye: None,
+-        anchor: Anchor::new(),
++        anchor: anchor.clone(),
+     });
+     me.describe(identity);
+     unsafe { views::setup_views(&mut me) };
+@@ -125,7 +126,7 @@ pub fn create(
+     }
+     let controllers = match calibration {
+         Some(doc) if option_bool("PIMAX_CONSTELLATION", !lighthouse_plate) => {
+-            startup::start_controllers(me.base.tracking_origin, &tracking, doc, &identity.serial)
++            startup::start_controllers(me.base.tracking_origin, &tracking, doc, &identity.serial, anchor.clone())
+         }
+         _ => vec![],
+     };
+diff --git a/src/xrt/drivers/pimax_p3c/src/device/hmd/startup.rs b/src/xrt/drivers/pimax_p3c/src/device/hmd/startup.rs
+index a77bd5035..a32454346 100644
+--- a/src/xrt/drivers/pimax_p3c/src/device/hmd/startup.rs
++++ b/src/xrt/drivers/pimax_p3c/src/device/hmd/startup.rs
+@@ -1,6 +1,7 @@
+ use crate::device::camera::Cameras;
+ use crate::device::constellation::led_model::LedModel;
+ use crate::device::constellation::{BLOB_DUMP_ENV, Constellation, Hand};
++use crate::device::anchor::Anchor;
+ use crate::device::controller::PimaxController;
+ use crate::device::slam::Slam;
+ use crate::device::slam::calibration;
+@@ -36,6 +37,7 @@ pub fn start_controllers(
+     tracking: &Arc<Tracking>,
+     doc: &SlamCalibration,
+     serial: &str,
++    anchor: Option<Arc<Anchor>>,
+ ) -> Vec<*mut xrt_device> {
+     let Some(constellation) = start_constellation(tracking, doc) else {
+         return Vec::new();
+@@ -43,7 +45,7 @@ pub fn start_controllers(
+     let controllers = Hand::BOTH
+         .into_iter()
+         .filter(|&hand| constellation.has_controller(hand))
+-        .map(|hand| PimaxController::create(tracking_origin, hand, tracking.clone(), serial))
++        .map(|hand| PimaxController::create(tracking_origin, hand, tracking.clone(), serial, anchor.clone()))
+         .collect();
+     let _ = tracking.constellation.set(constellation);
+     controllers
+-- 
+2.56.0
+

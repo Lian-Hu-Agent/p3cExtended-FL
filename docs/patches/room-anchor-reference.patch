@@ -5,7 +5,6 @@ Subject: [PATCH] pimax: room anchor hook (PIMAX_ANCHOR=1): raw head pose ring
  + world offset file from pimax-anchor applied to the head pose (header
  pimax_anchor.h, local only)
 
-Co-Authored-By: Claude Opus 5.5 (1M context) <noreply@anthropic.com>
 ---
  src/xrt/drivers/pimax/pimax_anchor.h | 221 +++++++++++++++++++++++++++
  src/xrt/drivers/pimax/pimax_hmd.c    |   4 +

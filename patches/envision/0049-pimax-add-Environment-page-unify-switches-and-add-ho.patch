@@ -1,0 +1,1014 @@
+From 84b4f814040ce0de5ad846ac7a51e988225994d9 Mon Sep 17 00:00:00 2001
+From: DByte308 <69403407+DByte308@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 14:04:44 +0100
+Subject: [PATCH] pimax: add Environment page, unify switches, and add hover
+ tooltips
+
+---
+ src/ui/app.rs          |   1 +
+ src/ui/main_view.rs    |  30 ++-
+ src/ui/pimax_common.rs |   5 +
+ src/ui/pimax_eye.rs    | 111 +++++----
+ src/ui/pimax_pages.rs  | 511 +++++++++++++++++++++++++----------------
+ src/ui/shell.rs        |  11 +-
+ 6 files changed, 426 insertions(+), 243 deletions(-)
+
+diff --git a/src/ui/app.rs b/src/ui/app.rs
+index 06ac542..a1dec63 100644
+--- a/src/ui/app.rs
++++ b/src/ui/app.rs
+@@ -1687,6 +1687,7 @@ impl AsyncComponent for App {
+                     root_win: root.clone().into(),
+                     devices_slot: shell.devices_slot.clone(),
+                     headset_slot: shell.headset_slot.clone(),
++                    environment_slot: shell.environment_slot.clone(),
+                     eyetracking_slot: shell.eyetracking_slot.clone(),
+                     controllers_slot: shell.controllers_slot.clone(),
+                     has_nvidia: vkinfo.as_ref().is_some_and(|i| i.has_nvidia),
+diff --git a/src/ui/main_view.rs b/src/ui/main_view.rs
+index 465730f..3c118e9 100644
+--- a/src/ui/main_view.rs
++++ b/src/ui/main_view.rs
+@@ -7,7 +7,7 @@ use super::{
+     steam_launch_options_box::{SteamLaunchOptionsBox, SteamLaunchOptionsBoxMsg},
+     pimax_common::{PimaxOutMsg, PimaxPageInit},
+     pimax_pages::{
+-        ControllersPage, EyeTrackingMsg, EyeTrackingPage, HeadsetPage, PimaxSummary,
++        ControllersPage, EnvironmentPage, EyeTrackingMsg, EyeTrackingPage, HeadsetPage, PimaxSummary,
+     },
+     steamvr_calibration_box::{SteamVrCalibrationBox, SteamVrCalibrationBoxMsg},
+ };
+@@ -61,13 +61,15 @@ pub struct MainView {
+     #[tracker::do_not_track]
+     pimax_init: PimaxPageInit,
+     #[tracker::do_not_track]
+-    pimax_slots: [adw::Bin; 3],
++    pimax_slots: [adw::Bin; 4],
+     /// The eye page was kept during a reload because a tool was running; rebuild it when the tool finishes.
+     #[tracker::do_not_track]
+     eye_reload_pending: bool,
+     #[tracker::do_not_track]
+     _headset_page: Controller<HeadsetPage>,
+     #[tracker::do_not_track]
++    environment_page: Controller<EnvironmentPage>,
++    #[tracker::do_not_track]
+     eyetracking_page: Controller<EyeTrackingPage>,
+     #[tracker::do_not_track]
+     _controllers_page: Controller<ControllersPage>,
+@@ -123,6 +125,7 @@ pub struct MainViewInit {
+     /// slot (owned by the shell) that receives the "Devices & Apps" page
+     pub devices_slot: adw::Bin,
+     pub headset_slot: adw::Bin,
++    pub environment_slot: adw::Bin,
+     pub eyetracking_slot: adw::Bin,
+     pub controllers_slot: adw::Bin,
+ }
+@@ -151,7 +154,7 @@ impl MainView {
+             .forward(sender.input_sender(), MainViewMsg::FromPimax);
+         eye.emit(EyeTrackingMsg::XRServiceActiveChanged(self.xrservice_active && self.xrservice_ready));
+         eye.emit(EyeTrackingMsg::Restore(result, calib_error));
+-        self.pimax_slots[1].set_child(Some(eye.widget()));
++        self.pimax_slots[2].set_child(Some(eye.widget()));
+         self.eyetracking_page = eye;
+     }
+ 
+@@ -161,10 +164,17 @@ impl MainView {
+             .forward(sender.input_sender(), MainViewMsg::FromPimax);
+         self.pimax_slots[0].set_child(Some(headset.widget()));
+         self._headset_page = headset;
++        if !self.environment_page.model().is_passthrough_running() {
++            let environment = EnvironmentPage::builder()
++                .launch(self.pimax_init.clone())
++                .forward(sender.input_sender(), MainViewMsg::FromPimax);
++            self.pimax_slots[1].set_child(Some(environment.widget()));
++            self.environment_page = environment;
++        }
+         let controllers = ControllersPage::builder()
+             .launch(self.pimax_init.clone())
+             .forward(sender.input_sender(), MainViewMsg::FromPimax);
+-        self.pimax_slots[2].set_child(Some(controllers.widget()));
++        self.pimax_slots[3].set_child(Some(controllers.widget()));
+         self._controllers_page = controllers;
+         // Keep a running eye tool alive (rebuilding would stop it): rebuild when it finishes.
+         self.rebuild_eye_page(sender);
+@@ -608,6 +618,9 @@ impl AsyncComponent for MainView {
+         let headset_page = HeadsetPage::builder()
+             .launch(pimax_init.clone())
+             .forward(sender.input_sender(), MainViewMsg::FromPimax);
++        let environment_page = EnvironmentPage::builder()
++            .launch(pimax_init.clone())
++            .forward(sender.input_sender(), MainViewMsg::FromPimax);
+         let eyetracking_page = EyeTrackingPage::builder()
+             .launch(pimax_init.clone())
+             .forward(sender.input_sender(), MainViewMsg::FromPimax);
+@@ -615,6 +628,7 @@ impl AsyncComponent for MainView {
+             .launch(pimax_init.clone())
+             .forward(sender.input_sender(), MainViewMsg::FromPimax);
+         init.headset_slot.set_child(Some(headset_page.widget()));
++        init.environment_slot.set_child(Some(environment_page.widget()));
+         init.eyetracking_slot.set_child(Some(eyetracking_page.widget()));
+         init.controllers_slot.set_child(Some(controllers_page.widget()));
+ 
+@@ -645,9 +659,15 @@ impl AsyncComponent for MainView {
+         let model = Self {
+             pimax_summary,
+             pimax_init: pimax_init.clone(),
+-            pimax_slots: [init.headset_slot.clone(), init.eyetracking_slot.clone(), init.controllers_slot.clone()],
++            pimax_slots: [
++                init.headset_slot.clone(),
++                init.environment_slot.clone(),
++                init.eyetracking_slot.clone(),
++                init.controllers_slot.clone(),
++            ],
+             eye_reload_pending: false,
+             _headset_page: headset_page,
++            environment_page,
+             eyetracking_page,
+             _controllers_page: controllers_page,
+             xrservice_active: false,
+diff --git a/src/ui/pimax_common.rs b/src/ui/pimax_common.rs
+index 13707bf..00091d9 100644
+--- a/src/ui/pimax_common.rs
++++ b/src/ui/pimax_common.rs
+@@ -532,6 +532,11 @@ impl Ctx {
+     }
+ }
+ 
++pub fn with_tooltip<W: gtk::prelude::WidgetExt>(w: W, tip: &str) -> W {
++    w.set_tooltip_text(Some(tip));
++    w
++}
++
+ pub fn group(title: &str, desc: Option<&str>) -> adw::PreferencesGroup {
+     let g = adw::PreferencesGroup::builder().title(title).build();
+     if let Some(d) = desc {
+diff --git a/src/ui/pimax_eye.rs b/src/ui/pimax_eye.rs
+index 7e29472..2d9ad5f 100644
+--- a/src/ui/pimax_eye.rs
++++ b/src/ui/pimax_eye.rs
+@@ -3,7 +3,7 @@
+ 
+ use super::{
+     job_worker::{JobWorker, internal_worker::JobWorkerOut, job::WorkerJob},
+-    pimax_common::{Ctx, PimaxOutMsg, PimaxPageInit, PimaxStatus, group, info_row, page_shell, read_status, spawn_poll},
++    pimax_common::{Ctx, PimaxOutMsg, PimaxPageInit, PimaxStatus, group, info_row, page_shell, read_status, spawn_poll, with_tooltip},
+ };
+ use adw::prelude::*;
+ use relm4::{ComponentParts, ComponentSender, SimpleComponent, gtk};
+@@ -244,18 +244,21 @@ impl SimpleComponent for EyeTrackingPage {
+             "Recalibrate",
+             true,
+         );
++        let r_cal = with_tooltip(r_cal, "Keep your head still and follow each target with your eyes only. Under 1\u{b0} fit error is great; you can run it again on top of an existing fit.");
+         let (r_gaze, b_gaze) = tool_row(
+             "Gaze test",
+             "A white dot follows your gaze: it should sit on the grey dot you look at.",
+             "Gaze Test",
+             false,
+         );
++        let r_gaze = with_tooltip(r_gaze, "Shows live gaze dots inside the headset so you can check tracking accuracy across your field of view.");
+         let (r_fov, b_fov) = tool_row(
+             "Foveation test",
+             "Shows the sharp inset where you look, to check quad views and calibration.",
+             "Foveation Test",
+             false,
+         );
++        let r_fov = with_tooltip(r_fov, "Displays a sharp square inset following your gaze inside a lower-resolution periphery to verify foveated rendering.");
+         b_cal.connect_clicked({
+             let s = sender.input_sender().clone();
+             move |_| {
+@@ -302,6 +305,10 @@ impl SimpleComponent for EyeTrackingPage {
+         let (r_ipd, ipd) = info_row("Current lens IPD");
+         ipd_group.add(&r_ipd);
+         let (auto_ipd_row, auto_ipd_btn) = tool_row("Auto-IPD", AUTO_IPD_DESC, "Auto-IPD", true);
++        let auto_ipd_row = with_tooltip(
++            auto_ipd_row,
++            "Wakes the eye tracker, measures your pupil spacing once, and moves the motorized lenses into position (requires VR running while worn).",
++        );
+         auto_ipd_btn.connect_clicked({
+             let s = sender.input_sender().clone();
+             move |_| {
+@@ -342,57 +349,72 @@ impl SimpleComponent for EyeTrackingPage {
+         };
+         ipd_group.add(&ipd_sw);
+         ipd_group.add(&ipd_spin);
+-        ipd_group.add(&ctx.num_row(
+-            "PIMAX_IPD_OFFSET_MM",
+-            "Render IPD offset (mm)",
+-            "Fine-tunes world scale without moving the lenses (0 = none). Applies live",
+-            0.0,
+-            -5.0,
+-            5.0,
+-            0.5,
++        ipd_group.add(&with_tooltip(
++            ctx.num_row(
++                "PIMAX_IPD_OFFSET_MM",
++                "Render IPD offset (mm)",
++                "Fine-tunes world scale without moving the lenses (0 = none). Applies live",
++                0.0,
++                -5.0,
++                5.0,
++                0.5,
++            ),
++            "Adjusts virtual eye spacing in software (making objects feel slightly bigger or smaller) without physically moving the lenses.",
+         ));
+         content.append(&ipd_group);
+ 
+         // Settings
+         let settings = group("Settings", Some("Changes take effect on next start unless marked \u{201c}Applies live\u{201d}."));
+         settings.add(&ctx.bool_row("PIMAX_EYE_TRACKING", "Eye tracking", "Enables gaze tracking and dynamic foveation", true));
+-        settings.add(&ctx.bool_row(
+-            "PIMAX_FOVEATION",
+-            "Foveated rendering (quad views)",
+-            "Renders sharper where you look in supported games",
+-            true,
++        settings.add(&with_tooltip(
++            ctx.bool_row(
++                "PIMAX_FOVEATION",
++                "Foveated rendering (quad views)",
++                "Renders sharper where you look in supported games",
++                true,
++            ),
++            "Exposes OpenXR quad views + gaze focus (XR_VARJO_quad_views / foveated rendering) so supported games (e.g. Pavlov, DCS, MSFS) save GPU on peripheral vision.",
+         ));
+         // Foveation detail: fine-tune the sharp center zone and outer resolution.
+         let fov_detail = adw::ExpanderRow::builder()
+             .title("Foveation detail")
+             .subtitle("Fine-tune the sharp center zone and outer resolution")
+             .build();
+-        fov_detail.add_row(&ctx.num_row(
+-            "XRT_FOVEATION_INSET_DEG",
+-            "Sharp area size (\u{b0})",
+-            "Size of the high-detail zone that follows your gaze",
+-            25.0,
+-            20.0,
+-            80.0,
+-            5.0,
++        fov_detail.add_row(&with_tooltip(
++            ctx.num_row(
++                "XRT_FOVEATION_INSET_DEG",
++                "Sharp area size (\u{b0})",
++                "Size of the high-detail zone that follows your gaze",
++                25.0,
++                20.0,
++                80.0,
++                5.0,
++            ),
++            "Angular width of the full-resolution spot following your eyes (default 25\u{b0}). Larger values look seamless with less gaze speed needed, at higher GPU cost.",
+         ));
+-        fov_detail.add_row(&ctx.num_row(
+-            "XRT_FOVEATION_INSET_DENSITY_PERCENT",
+-            "Sharp area resolution (%)",
+-            "Detail where you look (100% = native, higher = sharper)",
+-            100.0,
+-            50.0,
+-            200.0,
+-            10.0,
++        fov_detail.add_row(&with_tooltip(
++            ctx.num_row(
++                "XRT_FOVEATION_INSET_DENSITY_PERCENT",
++                "Sharp area resolution (%)",
++                "Detail where you look (100% = native, higher = sharper)",
++                100.0,
++                50.0,
++                200.0,
++                10.0,
++            ),
++            "Pixel density inside your sharp gaze window (default 100%). Can be pushed above 100% to supersample only where you look.",
+         ));
+-        fov_detail.add_row(&ctx.num_row(
+-            "XRT_FOVEATION_CONTEXT_PERCENT",
+-            "Periphery resolution (%)",
+-            "Detail outside your gaze (lower saves the most GPU)",
+-            40.0,
+-            25.0,
+-            100.0,
+-            5.0,
++        fov_detail.add_row(&with_tooltip(
++            ctx.num_row(
++                "XRT_FOVEATION_CONTEXT_PERCENT",
++                "Periphery resolution (%)",
++                "Detail outside your gaze (lower saves the most GPU)",
++                40.0,
++                25.0,
++                100.0,
++                5.0,
++            ),
++            "Resolution of the wide outer view outside your sharp gaze area (default 40%). Lowering this gives the biggest GPU savings.",
+         ));
+         settings.add(&fov_detail);
+         let adv = adw::ExpanderRow::builder().title("Advanced").subtitle("Manual calibration values and axis flip").build();
+@@ -412,11 +434,14 @@ impl SimpleComponent for EyeTrackingPage {
+             e
+         };
+         adv.add_row(&calib_entry);
+-        adv.add_row(&ctx.choice_row(
+-            "PIMAX_EYE_FLIP",
+-            "Axis flip",
+-            "Mirrors raw eye tracking axes (leave on None unless needed). Applies live",
+-            &[("None", None), ("Horizontal (x)", Some("x")), ("Vertical (y)", Some("y")), ("Both (xy)", Some("xy"))],
++        adv.add_row(&with_tooltip(
++            ctx.choice_row(
++                "PIMAX_EYE_FLIP",
++                "Axis flip",
++                "Mirrors raw eye tracking axes (leave on None unless needed). Applies live",
++                &[("None", None), ("Horizontal (x)", Some("x")), ("Vertical (y)", Some("y")), ("Both (xy)", Some("xy"))],
++            ),
++            "Mirrors horizontal or vertical raw eye-tracker coordinates. Only change for hardware diagnostics or unusual sensor mounting.",
+         ));
+         settings.add(&adv);
+         content.append(&settings);
+diff --git a/src/ui/pimax_pages.rs b/src/ui/pimax_pages.rs
+index 9194833..c2155d3 100644
+--- a/src/ui/pimax_pages.rs
++++ b/src/ui/pimax_pages.rs
+@@ -3,7 +3,7 @@
+ 
+ use super::pimax_common::{
+     Ctx, PimaxOutMsg, PimaxPageInit, PimaxStatus, STALE_HINT, group, hint_label, info_row, page_shell, pimax_plugged_in,
+-    pretty_model, read_status, spawn_poll,
++    pretty_model, read_status, spawn_poll, with_tooltip,
+ };
+ pub use super::pimax_eye::{EyeTrackingMsg, EyeTrackingPage};
+ use adw::prelude::*;
+@@ -644,59 +644,13 @@ type PillList<T> = Rc<std::cell::RefCell<Option<Vec<(gtk::Button, T)>>>>;
+ 
+ // ---------------------------------------------------------------- Headset
+ 
+-const PASSTHROUGH_DESC: &str = "Shows the front tracking cameras in the headset while VR is running";
+-
+-fn passthrough_pid_path() -> Option<std::path::PathBuf> {
+-    let rt = std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty())?;
+-    Some(std::path::PathBuf::from(rt).join("pimax-p3c/passthrough.pid"))
+-}
+-
+-fn external_passthrough_pid() -> Option<u32> {
+-    let path = passthrough_pid_path()?;
+-    let pid: u32 = std::fs::read_to_string(path).ok()?.trim().parse().ok()?;
+-    if pid == 0 {
+-        return None;
+-    }
+-    let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
+-    comm.trim().starts_with("xrpassthrough").then_some(pid)
+-}
+-
+ pub struct HeadsetPage {
+     status: Option<PimaxStatus>,
+-    passthrough: Option<std::process::Child>,
+-    passthrough_err: Option<String>,
+-}
+-
+-impl HeadsetPage {
+-    fn stop_passthrough(&mut self) {
+-        if let Some(mut child) = self.passthrough.take() {
+-            let _ = std::process::Command::new("kill").args(["-TERM", &child.id().to_string()]).status();
+-            let mut exited = false;
+-            for _ in 0..5 {
+-                if matches!(child.try_wait(), Ok(Some(_))) {
+-                    exited = true;
+-                    break;
+-                }
+-                std::thread::sleep(std::time::Duration::from_millis(20));
+-            }
+-            if !exited {
+-                let _ = child.kill();
+-                let _ = child.wait();
+-            }
+-        }
+-        if let Some(pid) = external_passthrough_pid() {
+-            let _ = std::process::Command::new("kill").args(["-TERM", &pid.to_string()]).status();
+-        }
+-        if let Some(path) = passthrough_pid_path() {
+-            let _ = std::fs::remove_file(path);
+-        }
+-    }
+ }
+ 
+ #[derive(Debug)]
+ pub enum HeadsetMsg {
+     Poll,
+-    TogglePassthrough,
+ }
+ 
+ pub struct HeadsetWidgets {
+@@ -706,8 +660,6 @@ pub struct HeadsetWidgets {
+     firmware: gtk::Label,
+     selftest_row: adw::ActionRow,
+     selftest: gtk::Label,
+-    pt_row: adw::ActionRow,
+-    pt_btn: gtk::Button,
+ }
+ 
+ impl SimpleComponent for HeadsetPage {
+@@ -740,39 +692,54 @@ impl SimpleComponent for HeadsetPage {
+ 
+         // Display
+         let display = group("Display", Some("Applied when the session starts unless marked \u{201c}Applies live\u{201d}."));
+-        display.add(&ctx.refresh_rate_row(
+-            "PIMAX_REFRESH_HZ",
+-            &[("Headset default", None), ("72 Hz", Some(72)), ("90 Hz", Some(90)), ("120 Hz", Some(120))],
++        display.add(&with_tooltip(
++            ctx.refresh_rate_row(
++                "PIMAX_REFRESH_HZ",
++                &[("Headset default", None), ("72 Hz", Some(72)), ("90 Hz", Some(90)), ("120 Hz", Some(120))],
++            ),
++            "72 Hz is much easier on your GPU; 90 Hz and 120 Hz are smoother. Only rates listed in the headset's EDID can be selected.",
+         ));
+         // Same setting as Preferences → Render scale (stored there, not as a separate env var).
+         display.add(&{
+             let c = ctx.clone();
+-            render_resolution_row(f64::from(init.scale_percentage), move |pct| {
+-                c.set("XRT_COMPOSITOR_SCALE_PERCENTAGE", Some(format!("{pct:.0}")))
+-            })
++            with_tooltip(
++                render_resolution_row(f64::from(init.scale_percentage), move |pct| {
++                    c.set("XRT_COMPOSITOR_SCALE_PERCENTAGE", Some(format!("{pct:.0}")))
++                }),
++                "100% is the panel's native resolution. Upstream Envision's 140% default is very demanding on high-res headsets.",
++            )
+         });
+-        display.add(&ctx.choice_row(
+-            "PIMAX_FOV_PERCENT",
+-            "Field of view",
+-            "A smaller FOV renders fewer pixels at the same sharpness",
+-            &[
+-                ("Large (100 %)", None),
+-                ("Normal (90 %)", Some("90")),
+-                ("Small (80 %)", Some("80")),
+-                ("Potato (65 %)", Some("65")),
+-            ],
++        display.add(&with_tooltip(
++            ctx.choice_row(
++                "PIMAX_FOV_PERCENT",
++                "Field of view",
++                "A smaller FOV renders fewer pixels at the same sharpness",
++                &[
++                    ("Large (100 %)", None),
++                    ("Normal (90 %)", Some("90")),
++                    ("Small (80 %)", Some("80")),
++                    ("Potato (65 %)", Some("65")),
++                ],
++            ),
++            "Narrows the rendered view to boost frame rate without softening the centre image. Note: reduced FOV modes are experimental.",
+         ));
+-        display.add(&ctx.choice_row(
+-            "XRT_SMART_SMOOTHING",
+-            "Smart Smoothing",
+-            "Locks heavy games to half refresh rate (e.g. 45\u{2192}90 Hz) with ATW reprojection",
+-            &[("Off (default)", None), ("Auto", Some("auto")), ("Always On (Half-Rate)", Some("force"))],
++        display.add(&with_tooltip(
++            ctx.choice_row(
++                "XRT_SMART_SMOOTHING",
++                "Smart Smoothing",
++                "Locks heavy games to half refresh rate (e.g. 45\u{2192}90 Hz) with ATW reprojection",
++                &[("Off (default)", None), ("Auto", Some("auto")), ("Always On (Half-Rate)", Some("force"))],
++            ),
++            "When a game cannot keep up with full refresh rate, Auto smoothly drops it to half rate (e.g. 45\u{2192}90 Hz) and fills in head-turn frames so motion stays steady.",
+         ));
+-        display.add(&ctx.choice_row(
+-            "PIMAX_GPU",
+-            "GPU",
+-            "Which GPU vendor the driver should use",
+-            &[("Default (NVIDIA)", None), ("AMD", Some("amd"))],
++        display.add(&with_tooltip(
++            ctx.choice_row(
++                "PIMAX_GPU",
++                "GPU",
++                "Which GPU vendor the driver should use",
++                &[("Default (NVIDIA)", None), ("AMD", Some("amd"))],
++            ),
++            "NVIDIA uses the open kernel modules (with the stereo DKMS patch); select AMD on Radeon GPUs.",
+         ));
+         // Brightness: once touched it is always stored, so going back to 100 is sent too.
+         display.add(&{
+@@ -791,22 +758,28 @@ impl SimpleComponent for HeadsetPage {
+         display.add(&{
+             let c = ctx.clone();
+             let cur = ctx.get("PIMAX_LOCAL_DIMMING").and_then(|v| v.parse::<f64>().ok()).unwrap_or(50.0);
+-            super::preference_rows::spin_row(
+-                "Local dimming (%)",
+-                Some("Mini-LED local dimming strength (0 = off, 100 = strongest). Applies live"),
+-                cur.clamp(0.0, 100.0),
+-                0.0,
+-                100.0,
+-                5.0,
+-                move |adj| c.set("PIMAX_LOCAL_DIMMING", Some(format!("{:.0}", adj.value()))),
++            with_tooltip(
++                super::preference_rows::spin_row(
++                    "Local dimming (%)",
++                    Some("Mini-LED local dimming strength (0 = off, 100 = strongest). Applies live"),
++                    cur.clamp(0.0, 100.0),
++                    0.0,
++                    100.0,
++                    5.0,
++                    move |adj| c.set("PIMAX_LOCAL_DIMMING", Some(format!("{:.0}", adj.value()))),
++                ),
++                "0% gives a uniform backlight; 100% dims dark zones the most (deepest blacks, slightly more haloing); 50% is balanced.",
+             )
+         });
+         display.add(&{
+             const DESC: &str = "Headset-side upscaling (starts off). Applies live";
+-            let row = ctx.choice_row("PIMAX_UPSCALE", "Display upscaling", DESC, &[("Off (default)", None), ("On", Some("1"))]);
++            let row = with_tooltip(
++                ctx.bool_row("PIMAX_UPSCALE", "Display upscaling", DESC, false),
++                "Hardware display-bridge upscaling on supported Pimax headsets. Ignored on Crystal Super (fixed native resolution).",
++            );
+             // No effect on the Crystal Super series, and the driver ignores the setting there. Re-checked every
+             // 2 s while the row is shown, so plugging in or unplugging a headset updates it.
+-            let update = |row: &adw::ComboRow| {
++            let update = |row: &adw::SwitchRow| {
+                 let sup = super::pimax_common::crystal_super_connected();
+                 row.set_sensitive(!sup);
+                 row.set_subtitle(if sup { "Not supported on Crystal Super" } else { DESC });
+@@ -841,49 +814,24 @@ impl SimpleComponent for HeadsetPage {
+ 
+         // Headset controls
+         let controls = group("Headset controls", None);
+-        let pt_row = adw::ActionRow::builder()
+-            .title("Monochrome passthrough")
+-            .subtitle(PASSTHROUGH_DESC)
+-            .subtitle_lines(0)
+-            .build();
+-        let pt_btn = gtk::Button::builder()
+-            .label("Start")
+-            .width_request(110)
+-            .valign(gtk::Align::Center)
+-            .css_classes(["pill", "suggested-action"])
+-            .build();
+-        pt_btn.connect_clicked({
+-            let s = sender.input_sender().clone();
+-            move |_| {
+-                let _ = s.send(HeadsetMsg::TogglePassthrough);
+-            }
+-        });
+-        pt_row.add_suffix(&pt_btn);
+-        controls.add(&pt_row);
+-        controls.add(&ctx.choice_row(
+-            "PIMAX_DOUBLE_TAP_PASSTHROUGH",
+-            "Double-tap passthrough",
+-            "Tap the side of the headset twice to toggle passthrough. Applies live",
+-            &[("On", None), ("Off", Some("0"))],
+-        ));
+-        controls.add(&ctx.choice_row(
+-            "PIMAX_ROOMMAP",
+-            "Room map & relocalization",
+-            "Automatically builds and restores your room origin across sessions (requires Monado restart)",
+-            &[("On (default)", None), ("Off", Some("0"))],
+-        ));
+-        controls.add(&ctx.choice_row(
+-            "PIMAX_VOLUME_KEYS",
+-            "Volume keys",
+-            "Use the headset's volume buttons for system volume. Applies live",
+-            &[("On", None), ("Off", Some("0"))],
++        controls.add(&with_tooltip(
++            ctx.bool_row(
++                "PIMAX_VOLUME_KEYS",
++                "Volume keys",
++                "Use the headset's volume buttons for system volume. Applies live",
++                true,
++            ),
++            "Controls your Linux desktop volume when pressing the physical volume buttons on the headset.",
+         ));
+         controls.add(&{
+-            let row = adw::ActionRow::builder()
+-                .title("Restart headset")
+-                .subtitle("Reboots the headset while VR is running (start the session again once it reconnects)")
+-                .subtitle_lines(0)
+-                .build();
++            let row = with_tooltip(
++                adw::ActionRow::builder()
++                    .title("Restart headset")
++                    .subtitle("Reboots the headset while VR is running (start the session again once it reconnects)")
++                    .subtitle_lines(0)
++                    .build(),
++                "Sends a hardware reboot to the headset. Useful if display or USB audio gets stuck; click Start in Envision again after it reconnects.",
++            );
+             let b = gtk::Button::builder()
+                 .label("Restart")
+                 .valign(gtk::Align::Center)
+@@ -907,23 +855,26 @@ impl SimpleComponent for HeadsetPage {
+             "Audio",
+             Some("Switches your speakers and mic when VR starts, and switches them back when you stop. Headset audio devices only appear while VR is running."),
+         );
+-        audio.add(&ctx.audio_row("PIMAX_AUDIO_OUTPUT", "Sound output", crate::audio_switch::Kind::Output));
+-        audio.add(&ctx.audio_row("PIMAX_AUDIO_INPUT", "Microphone", crate::audio_switch::Kind::Input));
+-        content.append(&audio);
+-
+-        // Tracking (controller tracking lives on the Controllers page; IPD lives on IPD & Eye Tracking)
+-        let trk = group("Tracking", None);
+-        trk.add(&ctx.explicit_bool_row(
+-            "PIMAX_SLAM",
+-            "Inside-out tracking (SLAM)",
+-            "Uses the headset cameras (turns off automatically if a lighthouse faceplate is attached)",
+-            true,
++        audio.add(&with_tooltip(
++            ctx.audio_row("PIMAX_AUDIO_OUTPUT", "Sound output", crate::audio_switch::Kind::Output),
++            "Set to 'Headset (automatic)' to switch speakers to the headset while VR is running (requires headset awake and pactl).",
++        ));
++        audio.add(&with_tooltip(
++            ctx.audio_row("PIMAX_AUDIO_INPUT", "Microphone", crate::audio_switch::Kind::Input),
++            "Selects which microphone becomes the system default while VR is running.",
+         ));
+-        content.append(&trk);
++        content.append(&audio);
+ 
+         // Advanced
+-        let adv_group = group("Advanced", Some("Expert settings; the defaults are tuned for the Crystal Super."));
++        let adv_group = group("Advanced", Some("Expert optical settings; leave untouched unless troubleshooting."));
+         {
++            let exp = with_tooltip(
++                adw::ExpanderRow::builder()
++                    .title("Optical distortion override")
++                    .subtitle("Custom lens-centre spacing (leave off unless images fail to fuse)")
++                    .build(),
++                "Overrides the headset's factory lens-centre distance used in the distortion shader. Changing this unnecessarily can cause eye strain.",
++            );
+             let stored = ctx.get("PIMAX_LENS_SEP_MM").and_then(|v| v.parse::<f64>().ok());
+             let spin = {
+                 let c = ctx.clone();
+@@ -955,27 +906,221 @@ impl SimpleComponent for HeadsetPage {
+                     },
+                 )
+             };
+-            adv_group.add(&sw);
+-            adv_group.add(&spin);
++            exp.add_row(&sw);
++            exp.add_row(&spin);
++            adv_group.add(&exp);
+         }
+-        adv_group.add(&ctx.bool_row(
+-            "PIMAX_LIGHTHOUSE",
+-            "Lighthouse faceplate",
+-            "Use SteamVR base stations when a lighthouse faceplate is attached",
+-            true,
+-        ));
+         content.append(&adv_group);
+ 
+         spawn_poll(sender.input_sender(), || HeadsetMsg::Poll);
++        ComponentParts {
++            model: Self { status: read_status() },
++            widgets: HeadsetWidgets { device_group, model, serial, firmware, selftest_row, selftest },
++        }
++    }
++
++    fn update(&mut self, msg: Self::Input, _sender: ComponentSender<Self>) {
++        match msg {
++            HeadsetMsg::Poll => self.status = read_status(),
++        }
++    }
++
++    fn update_view(&self, w: &mut Self::Widgets, _sender: ComponentSender<Self>) {
++        let st = self.status.as_ref();
++        let s = |o: Option<&Option<String>>| {
++            o.and_then(|v| v.clone()).filter(|v| !v.is_empty()).unwrap_or_else(|| DASH.into())
++        };
++        w.device_group.set_description(if st.is_none() { Some(STALE_HINT) } else { None });
++        w.model.set_label(&st.and_then(|s| s.model.as_deref()).map(pretty_model).unwrap_or_else(|| DASH.into()));
++        w.serial.set_label(&s(st.map(|s| &s.serial)));
++        w.firmware.set_label(&s(st.map(|s| &s.firmware)));
++        for c in ["success", "warning", "dim-label"] {
++            w.selftest.remove_css_class(c);
++        }
++        match st.and_then(|s| s.self_test()) {
++            Some((n, failing)) if failing.is_empty() => {
++                w.selftest.set_label(&format!("All {n} subsystems OK"));
++                w.selftest.add_css_class("success");
++                w.selftest_row.set_subtitle("");
++            }
++            Some((n, failing)) => {
++                w.selftest.set_label(&format!("{} of {n} failed", failing.len()));
++                w.selftest.add_css_class("warning");
++                w.selftest_row.set_subtitle(&failing.join(", "));
++            }
++            None => {
++                w.selftest.set_label(DASH);
++                w.selftest.add_css_class("dim-label");
++                w.selftest_row.set_subtitle("");
++            }
++        }
++    }
++}
++
++// ---------------------------------------------------------------- Environment
++
++const PASSTHROUGH_DESC: &str = "Shows the front tracking cameras in the headset while VR is running";
++
++fn passthrough_pid_path() -> Option<std::path::PathBuf> {
++    let rt = std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty())?;
++    Some(std::path::PathBuf::from(rt).join("pimax-p3c/passthrough.pid"))
++}
++
++fn external_passthrough_pid() -> Option<u32> {
++    let path = passthrough_pid_path()?;
++    let pid: u32 = std::fs::read_to_string(path).ok()?.trim().parse().ok()?;
++    if pid == 0 {
++        return None;
++    }
++    let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
++    comm.trim().starts_with("xrpassthrough").then_some(pid)
++}
++
++pub struct EnvironmentPage {
++    status: Option<PimaxStatus>,
++    passthrough: Option<std::process::Child>,
++    passthrough_err: Option<String>,
++}
++
++impl EnvironmentPage {
++    pub fn is_passthrough_running(&self) -> bool {
++        self.passthrough.is_some() || external_passthrough_pid().is_some()
++    }
++
++    fn stop_passthrough(&mut self) {
++        if let Some(mut child) = self.passthrough.take() {
++            let _ = std::process::Command::new("kill").args(["-TERM", &child.id().to_string()]).status();
++            let mut exited = false;
++            for _ in 0..5 {
++                if matches!(child.try_wait(), Ok(Some(_))) {
++                    exited = true;
++                    break;
++                }
++                std::thread::sleep(std::time::Duration::from_millis(20));
++            }
++            if !exited {
++                let _ = child.kill();
++                let _ = child.wait();
++            }
++        }
++        if let Some(pid) = external_passthrough_pid() {
++            let _ = std::process::Command::new("kill").args(["-TERM", &pid.to_string()]).status();
++        }
++        if let Some(path) = passthrough_pid_path() {
++            let _ = std::fs::remove_file(path);
++        }
++    }
++}
++
++#[derive(Debug)]
++pub enum EnvironmentMsg {
++    Poll,
++    TogglePassthrough,
++}
++
++pub struct EnvironmentWidgets {
++    pt_row: adw::ActionRow,
++    pt_btn: gtk::Button,
++}
++
++impl SimpleComponent for EnvironmentPage {
++    type Init = PimaxPageInit;
++    type Input = EnvironmentMsg;
++    type Output = PimaxOutMsg;
++    type Root = gtk::Box;
++    type Widgets = EnvironmentWidgets;
++
++    fn init_root() -> Self::Root {
++        page_root()
++    }
++
++    fn init(init: Self::Init, root: Self::Root, sender: ComponentSender<Self>) -> ComponentParts<Self> {
++        let ctx = Ctx::new(&init, sender.output_sender());
++        let (scroll, content) = page_shell();
++        root.append(&scroll);
++
++        // Passthrough
++        let pt_group = group(
++            "Passthrough",
++            Some("See your physical surroundings using the headset's monochrome tracking cameras."),
++        );
++        let pt_row = with_tooltip(
++            adw::ActionRow::builder()
++                .title("Monochrome passthrough")
++                .subtitle(PASSTHROUGH_DESC)
++                .subtitle_lines(0)
++                .build(),
++            "Opens a head-tracked stereo black-and-white camera overlay over any running VR app so you can see your keyboard or room without removing the headset.",
++        );
++        let pt_btn = gtk::Button::builder()
++            .label("Start")
++            .width_request(110)
++            .valign(gtk::Align::Center)
++            .css_classes(["pill", "suggested-action"])
++            .build();
++        pt_btn.connect_clicked({
++            let s = sender.input_sender().clone();
++            move |_| {
++                let _ = s.send(EnvironmentMsg::TogglePassthrough);
++            }
++        });
++        pt_row.add_suffix(&pt_btn);
++        pt_group.add(&pt_row);
++        pt_group.add(&with_tooltip(
++            ctx.bool_row(
++                "PIMAX_DOUBLE_TAP_PASSTHROUGH",
++                "Double-tap passthrough",
++                "Tap the side of the headset twice to toggle passthrough. Applies live",
++                true,
++            ),
++            "Uses the headset's IMU to detect two firm taps (about 0.15\u{2013}0.5 s apart) on the side of the shell to toggle passthrough anytime.",
++        ));
++        content.append(&pt_group);
++
++        // Room & Tracking
++        let room_group = group(
++            "Room & Tracking",
++            Some("How the headset remembers your room center and tracks movement. Changes take effect on next start."),
++        );
++        room_group.add(&with_tooltip(
++            ctx.bool_row(
++                "PIMAX_ROOMMAP",
++                "Room map & relocalization",
++                "Remember your floor height and room center across VR restarts",
++                true,
++            ),
++            "First launch: put the headset on and look around the room for ~60 seconds while the map builds automatically. Every later launch recognizes your room and keeps your floor/center in the same spot.",
++        ));
++        room_group.add(&with_tooltip(
++            ctx.explicit_bool_row(
++                "PIMAX_SLAM",
++                "Inside-out tracking (SLAM)",
++                "Uses the headset cameras (turns off automatically if a lighthouse faceplate is attached)",
++                true,
++            ),
++            "Tracks head position visually using the 4 cameras. Requires normal room lighting or an IR illuminator so the cameras can see room features.",
++        ));
++        room_group.add(&with_tooltip(
++            ctx.bool_row(
++                "PIMAX_LIGHTHOUSE",
++                "Lighthouse faceplate",
++                "Use SteamVR base stations when a lighthouse faceplate is attached",
++                true,
++            ),
++            "Enables SteamVR Watchman tracking when using a Lighthouse faceplate instead of inside-out camera tracking.",
++        ));
++        content.append(&room_group);
++
++        spawn_poll(sender.input_sender(), || EnvironmentMsg::Poll);
+         ComponentParts {
+             model: Self { status: read_status(), passthrough: None, passthrough_err: None },
+-            widgets: HeadsetWidgets { device_group, model, serial, firmware, selftest_row, selftest, pt_row, pt_btn },
++            widgets: EnvironmentWidgets { pt_row, pt_btn },
+         }
+     }
+ 
+     fn update(&mut self, msg: Self::Input, _sender: ComponentSender<Self>) {
+         match msg {
+-            HeadsetMsg::Poll => {
++            EnvironmentMsg::Poll => {
+                 self.status = read_status();
+                 if self.status.is_none() {
+                     self.stop_passthrough();
+@@ -995,8 +1140,8 @@ impl SimpleComponent for HeadsetPage {
+                     }
+                 }
+             }
+-            HeadsetMsg::TogglePassthrough => {
+-                if self.passthrough.is_some() || external_passthrough_pid().is_some() {
++            EnvironmentMsg::TogglePassthrough => {
++                if self.is_passthrough_running() {
+                     self.stop_passthrough();
+                     self.passthrough_err = None;
+                 } else if self.status.is_some() {
+@@ -1020,7 +1165,7 @@ impl SimpleComponent for HeadsetPage {
+     }
+ 
+     fn update_view(&self, w: &mut Self::Widgets, _sender: ComponentSender<Self>) {
+-        let pt_running = self.passthrough.is_some() || external_passthrough_pid().is_some();
++        let pt_running = self.is_passthrough_running();
+         w.pt_btn.set_sensitive(self.status.is_some() || pt_running);
+         if pt_running {
+             w.pt_btn.set_label("Stop");
+@@ -1036,38 +1181,10 @@ impl SimpleComponent for HeadsetPage {
+         } else {
+             self.passthrough_err.as_deref().unwrap_or(PASSTHROUGH_DESC)
+         });
+-        let st = self.status.as_ref();
+-        let s = |o: Option<&Option<String>>| {
+-            o.and_then(|v| v.clone()).filter(|v| !v.is_empty()).unwrap_or_else(|| DASH.into())
+-        };
+-        w.device_group.set_description(if st.is_none() { Some(STALE_HINT) } else { None });
+-        w.model.set_label(&st.and_then(|s| s.model.as_deref()).map(pretty_model).unwrap_or_else(|| DASH.into()));
+-        w.serial.set_label(&s(st.map(|s| &s.serial)));
+-        w.firmware.set_label(&s(st.map(|s| &s.firmware)));
+-        for c in ["success", "warning", "dim-label"] {
+-            w.selftest.remove_css_class(c);
+-        }
+-        match st.and_then(|s| s.self_test()) {
+-            Some((n, failing)) if failing.is_empty() => {
+-                w.selftest.set_label(&format!("All {n} subsystems OK"));
+-                w.selftest.add_css_class("success");
+-                w.selftest_row.set_subtitle("");
+-            }
+-            Some((n, failing)) => {
+-                w.selftest.set_label(&format!("{} of {n} failed", failing.len()));
+-                w.selftest.add_css_class("warning");
+-                w.selftest_row.set_subtitle(&failing.join(", "));
+-            }
+-            None => {
+-                w.selftest.set_label(DASH);
+-                w.selftest.add_css_class("dim-label");
+-                w.selftest_row.set_subtitle("");
+-            }
+-        }
+     }
+ }
+ 
+-impl Drop for HeadsetPage {
++impl Drop for EnvironmentPage {
+     fn drop(&mut self) {
+         self.stop_passthrough();
+     }
+@@ -1172,20 +1289,26 @@ impl SimpleComponent for ControllersPage {
+         content.append(&cards);
+ 
+         let g = group("Settings", Some("Changes take effect on next start unless marked \u{201c}Applies live\u{201d}."));
+-        g.add(&ctx.num_row(
+-            "PIMAX_STICK_DEADZONE",
+-            "Thumbstick dead zone (%)",
+-            "Ignores tiny stick drift near center (0 = off). Applies live",
+-            0.0,
+-            0.0,
+-            50.0,
+-            1.0,
++        g.add(&with_tooltip(
++            ctx.num_row(
++                "PIMAX_STICK_DEADZONE",
++                "Thumbstick dead zone (%)",
++                "Ignores tiny stick drift near center (0 = off). Applies live",
++                0.0,
++                0.0,
++                50.0,
++                1.0,
++            ),
++            "Raise this slightly (e.g. 5\u{2013}15%) if your character or menu cursor drifts when the thumbsticks are untouched.",
+         ));
+-        g.add(&ctx.explicit_bool_row(
+-            "PIMAX_CONSTELLATION",
+-            "Controller tracking",
+-            "Tracks controller LEDs with the headset cameras",
+-            true,
++        g.add(&with_tooltip(
++            ctx.explicit_bool_row(
++                "PIMAX_CONSTELLATION",
++                "Controller tracking",
++                "Tracks controller LEDs with the headset cameras",
++                true,
++            ),
++            "Inside-out controller ring LED tracking using the headset cameras. Turn off if you use SteamVR / Lighthouse controllers.",
+         ));
+         content.append(&g);
+ 
+diff --git a/src/ui/shell.rs b/src/ui/shell.rs
+index 67c4ac5..22c8a7a 100644
+--- a/src/ui/shell.rs
++++ b/src/ui/shell.rs
+@@ -25,6 +25,11 @@ pub const PAGES: &[PageDef] = &[
+         title: "Headset",
+         icon: "video-display-symbolic",
+     },
++    PageDef {
++        id: "environment",
++        title: "Environment",
++        icon: "find-location-symbolic",
++    },
+     PageDef {
+         id: "eyetracking",
+         title: "IPD & Eye Tracking",
+@@ -53,6 +58,7 @@ pub struct Shell {
+     pub banner: adw::Banner,
+     pub home_slot: adw::Bin,
+     pub headset_slot: adw::Bin,
++    pub environment_slot: adw::Bin,
+     pub eyetracking_slot: adw::Bin,
+     pub controllers_slot: adw::Bin,
+     pub devices_slot: adw::Bin,
+@@ -109,15 +115,17 @@ impl Shell {
+         let devices_slot = adw::Bin::new();
+         let logs_slot = adw::Bin::new();
+         let headset_slot = adw::Bin::new();
++        let environment_slot = adw::Bin::new();
+         let eyetracking_slot = adw::Bin::new();
+         let controllers_slot = adw::Bin::new();
+ 
+         // ---- content ----
+         let stack = adw::ViewStack::new();
+         stack.set_vexpand(true);
+-        let page_widgets: [(&str, gtk::Widget); 6] = [
++        let page_widgets: [(&str, gtk::Widget); 7] = [
+             ("home", scrolled_clamp(&home_slot)),
+             ("headset", headset_slot.clone().upcast()),
++            ("environment", environment_slot.clone().upcast()),
+             ("eyetracking", eyetracking_slot.clone().upcast()),
+             ("controllers", controllers_slot.clone().upcast()),
+             ("devices", scrolled_clamp(&devices_slot)),
+@@ -225,6 +233,7 @@ impl Shell {
+             banner,
+             home_slot,
+             headset_slot,
++            environment_slot,
+             eyetracking_slot,
+             controllers_slot,
+             devices_slot,
+-- 
+2.56.0
+

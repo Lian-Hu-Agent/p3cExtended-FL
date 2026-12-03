@@ -1,0 +1,171 @@
+From a98522c8adde2a8990ae2bc72fcdb0c0a6223986 Mon Sep 17 00:00:00 2001
+From: DByte308 <69403407+DByte308@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 13:47:18 +0100
+Subject: [PATCH] pimax: enable room map hook by default with auto paths and
+ toggle
+
+---
+ src/ui/app.rs         | 98 ++++++++++++++++++++++++++++++++++++++-----
+ src/ui/pimax_pages.rs |  6 +++
+ 2 files changed, 93 insertions(+), 11 deletions(-)
+
+diff --git a/src/ui/app.rs b/src/ui/app.rs
+index 2aeff98..06ac542 100644
+--- a/src/ui/app.rs
++++ b/src/ui/app.rs
+@@ -232,9 +232,9 @@ impl App {
+         }
+     }
+ 
+-    /// Optional room-map hook: after the XR service is up, run `p3c-roommap live-apply` to restore
+-    /// the saved room origin. Enabled by `PIMAX_ROOMMAP_BIN`, `PIMAX_ROOMMAP_MAP` and
+-    /// `PIMAX_ROOMMAP_CALIB` in the profile environment.
++    /// Room-map hook: enabled by default when `p3c-roommap` is installed (`PIMAX_ROOMMAP=0` disables).
++    /// After the XR service is up, builds a map on first run (unless `PIMAX_ROOMMAP_BUILD=0`) and runs
++    /// `p3c-roommap live-apply` to restore the saved room origin.
+     fn spawn_room_apply(&self, prof: &Profile) {
+         let env = prof.environment_with_fallback(&self.config.global_preferences);
+         let profile_name = prof.name.clone();
+@@ -243,6 +243,7 @@ impl App {
+             log.note(format!("hook called by profile {profile_name}"));
+             log.note(format!("runtime={}", runtime_dir().display()));
+             for key in [
++                "PIMAX_ROOMMAP",
+                 "PIMAX_ROOMMAP_BIN",
+                 "PIMAX_ROOMMAP_MAP",
+                 "PIMAX_ROOMMAP_CALIB",
+@@ -255,14 +256,80 @@ impl App {
+                     env.get(key).cloned().unwrap_or_else(|| "<unset>".into())
+                 ));
+             }
+-            let (Some(bin), Some(map), Some(calib)) = (
+-                env.get("PIMAX_ROOMMAP_BIN").cloned(),
+-                env.get("PIMAX_ROOMMAP_MAP").cloned(),
+-                env.get("PIMAX_ROOMMAP_CALIB").cloned(),
+-            ) else {
+-                log.note("FAIL: disabled; PIMAX_ROOMMAP_BIN, _MAP and _CALIB must all be set");
++            let is_falsy = |v: &str| {
++                matches!(
++                    v.trim().to_ascii_lowercase().as_str(),
++                    "0" | "false" | "off" | "no" | "n" | "f"
++                )
++            };
++            if !super::pimax_common::pimax_plugged_in() {
++                log.note("skipped: no Pimax USB headset detected");
++                return;
++            }
++            let roommap_on = env.get("PIMAX_ROOMMAP").map(|v| !is_falsy(v)).unwrap_or(true);
++            let anchor_off = env.get("PIMAX_ANCHOR").is_some_and(|v| !v.is_empty() && is_falsy(v));
++            let frames_off = env.get("PIMAX_ROOMMAP_FRAMES").is_some_and(|v| !v.is_empty() && is_falsy(v));
++            if !roommap_on || anchor_off || frames_off {
++                log.note("disabled by configuration");
+                 return;
++            }
++            let home = std::env::var("HOME").unwrap_or_default();
++            let bin = if let Some(b) = env.get("PIMAX_ROOMMAP_BIN").filter(|v| !v.is_empty()) {
++                let resolved = if std::path::Path::new(b).is_file() {
++                    Some(b.clone())
++                } else if !b.contains('/') {
++                    std::env::var_os("PATH").and_then(|paths| {
++                        std::env::split_paths(&paths)
++                            .map(|d| d.join(b))
++                            .find(|p| p.is_file())
++                            .map(|p| p.to_string_lossy().into_owned())
++                    })
++                } else {
++                    None
++                };
++                match resolved {
++                    Some(p) => p,
++                    None => {
++                        log.note(format!("FAIL: configured PIMAX_ROOMMAP_BIN not found: {b}"));
++                        return;
++                    }
++                }
++            } else {
++                let local_bin = format!("{home}/.local/bin/p3c-roommap");
++                if !home.is_empty() && std::path::Path::new(&local_bin).is_file() {
++                    local_bin
++                } else if let Some(found) = std::env::var_os("PATH").and_then(|paths| {
++                    std::env::split_paths(&paths)
++                        .map(|d| d.join("p3c-roommap"))
++                        .find(|p| p.is_file())
++                }) {
++                    found.to_string_lossy().into_owned()
++                } else {
++                    log.note("disabled; p3c-roommap binary not found");
++                    return;
++                }
+             };
++            let map = env
++                .get("PIMAX_ROOMMAP_MAP")
++                .filter(|v| !v.is_empty())
++                .cloned()
++                .unwrap_or_else(|| {
++                    let data_home = std::env::var("XDG_DATA_HOME")
++                        .ok()
++                        .filter(|v| !v.is_empty())
++                        .unwrap_or_else(|| format!("{home}/.local/share"));
++                    format!("{data_home}/pimax-roommap/room")
++                });
++            let calib = env
++                .get("PIMAX_ROOMMAP_CALIB")
++                .filter(|v| !v.is_empty())
++                .cloned()
++                .unwrap_or_else(|| {
++                    runtime_dir()
++                        .join("pimax-p3c/calibration.json")
++                        .to_string_lossy()
++                        .into_owned()
++                });
+             // PIMAX_ROOMMAP_BUILD=0 disables the automatic first-run build; the hook then only
+             // restores an existing map. Without a map there is nothing to apply, so it stops.
+             let allow_build = env
+@@ -271,9 +338,8 @@ impl App {
+                 .unwrap_or(true);
+             let map_bin = std::path::Path::new(&map).join("map.bin");
+             log.note(format!(
+-                "map={map} map.bin={} calib={} calib.exists={} bin.exists={}",
++                "bin={bin} map={map} map.bin={} calib={calib} calib.exists={} bin.exists={}",
+                 map_bin.exists(),
+-                calib,
+                 std::path::Path::new(&calib).exists(),
+                 std::path::Path::new(&bin).exists()
+             ));
+@@ -312,6 +378,16 @@ impl App {
+                 }
+                 std::thread::sleep(Duration::from_millis(250));
+             }
++            for _ in 0..20 {
++                if std::path::Path::new(&calib).exists() {
++                    break;
++                }
++                std::thread::sleep(Duration::from_millis(250));
++            }
++            if !std::path::Path::new(&calib).exists() {
++                log.note(format!("FAIL: calibration file missing: {calib}"));
++                return;
++            }
+             if !map_bin.exists() {
+                 if !allow_build {
+                     log.note("FAIL: no map.bin and PIMAX_ROOMMAP_BUILD=0; nothing to apply");
+diff --git a/src/ui/pimax_pages.rs b/src/ui/pimax_pages.rs
+index dfe2552..9194833 100644
+--- a/src/ui/pimax_pages.rs
++++ b/src/ui/pimax_pages.rs
+@@ -866,6 +866,12 @@ impl SimpleComponent for HeadsetPage {
+             "Tap the side of the headset twice to toggle passthrough. Applies live",
+             &[("On", None), ("Off", Some("0"))],
+         ));
++        controls.add(&ctx.choice_row(
++            "PIMAX_ROOMMAP",
++            "Room map & relocalization",
++            "Automatically builds and restores your room origin across sessions (requires Monado restart)",
++            &[("On (default)", None), ("Off", Some("0"))],
++        ));
+         controls.add(&ctx.choice_row(
+             "PIMAX_VOLUME_KEYS",
+             "Volume keys",
+-- 
+2.56.0
+

@@ -6,7 +6,7 @@ Subject: [PATCH] ipc: STAGE bounds from the Pimax room setup
  size, written by pimax-roommap once the room is in place) answers
  xrGetReferenceSpaceBoundsRect(STAGE); otherwise unchanged
 
-Co-Authored-By: Claude Opus 5.5 (1M context) <noreply@anthropic.com>
+Signed-off-by: DByte308
 ---
  src/xrt/ipc/server/ipc_server_handler.c | 65 +++++++++++++++++++++++++
  1 file changed, 65 insertions(+)

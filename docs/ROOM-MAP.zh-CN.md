@@ -130,8 +130,8 @@ p3c-roommap setup capture --map ~/.local/share/p3c/room \
   --calib ~/.config/p3c/calibration.json --apply
 ```
 
-- 用实时帧环重定位（和 `live-apply` 相同的 3 帧一致性检查），最多重试 `--seconds` 秒（默认 20），
-  期间慢慢环顾房间
+- 用实时帧环连续采集并重定位，采集 `--seconds` 秒（默认 20），期间慢慢环顾房间；
+  至少 `--min-frames` 帧（默认 3）一致
 - 识别成功后站到游玩区中间别动；等 `--stand-seconds` 秒（默认 5）后读当前头部位置作为
   游玩区中心（x/z），头部朝向作为 forward（yaw）
 - 地板取地图点里最低的、支撑足够的水平层（低于头 0.4–2.1 m）；`--floor Y` 可覆盖
@@ -149,6 +149,9 @@ p3c-roommap setup clear ~/.local/share/p3c/room
 
 `live-apply` 会自动读取 `room-setup.toml`，所以每次 Play/Work 都会恢复同一套地板、中心和朝向，
 并刷新 STAGE bounds。没有这个文件时保持旧行为：只用地图原点和 yaw。
+
+`live-apply` 现在会连续轮询两个 ring，默认采集 `--seconds 6` 秒，而不是只读一次 8 槽快照；
+拿到 `--min-frames 3` 帧一致、且时间跨度至少 0.5 秒就提前结束。
 
 ## 查看和导出
 

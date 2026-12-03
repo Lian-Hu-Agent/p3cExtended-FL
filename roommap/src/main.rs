@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 
 fn usage() -> ! {
     eprintln!(
-        "usage:\n  p3c-roommap build --frames DIR --tracking CSV --calib JSON --out DIR [--min-dist M] [--min-angle DEG]\n  p3c-roommap relocalize --frames DIR --tracking CSV --calib JSON --map DIR --out FILE\n  p3c-roommap apply --result FILE [--pid N] [--dry-run]\n  p3c-roommap stage-bounds --width W --depth D [--pid N] [--file PATH]\n  p3c-roommap setup capture --map DIR --calib JSON [--apply] [--floor Y] [--width W --depth D] [--seconds 20] [--stand-seconds 5]\n  p3c-roommap setup show|clear --map DIR\n  p3c-roommap live-apply --map DIR --calib JSON [--frames shm:PATH] [--ring PATH] [--apply]\n  p3c-roommap live-build --out DIR --calib JSON [--seconds 60]\n  p3c-roommap info <map.bin|dir>\n  p3c-roommap export <map.bin|dir> [out.json]"
+        "usage:\n  p3c-roommap build --frames DIR --tracking CSV --calib JSON --out DIR [--min-dist M] [--min-angle DEG]\n  p3c-roommap relocalize --frames DIR --tracking CSV --calib JSON --map DIR --out FILE\n  p3c-roommap apply --result FILE [--pid N] [--dry-run]\n  p3c-roommap stage-bounds --width W --depth D [--pid N] [--file PATH]\n  p3c-roommap setup capture --map DIR --calib JSON [--apply] [--floor Y] [--width W --depth D] [--seconds 20] [--min-frames 3] [--stand-seconds 5]\n  p3c-roommap setup show|clear --map DIR\n  p3c-roommap live-apply --map DIR --calib JSON [--frames shm:PATH] [--ring PATH] [--apply] [--seconds 6] [--min-frames 3]\n  p3c-roommap live-build --out DIR --calib JSON [--seconds 60]\n  p3c-roommap info <map.bin|dir>\n  p3c-roommap export <map.bin|dir> [out.json]"
     );
     std::process::exit(2);
 }
@@ -146,6 +146,7 @@ fn main() {
                         width: f.get("width").and_then(|v| v.parse().ok()),
                         depth: f.get("depth").and_then(|v| v.parse().ok()),
                         seconds: num(&f, "seconds", 20.0),
+                        min_frames: num(&f, "min-frames", 3.0) as usize,
                         stand_seconds: num(&f, "stand-seconds", 5.0),
                         pid: f.get("pid").and_then(|v| v.parse().ok()),
                     };
@@ -195,6 +196,8 @@ fn main() {
                 frames: f.get("frames").map(PathBuf::from),
                 ring: f.get("ring").map(PathBuf::from),
                 apply: f.contains_key("apply"),
+                seconds: num(&f, "seconds", 6.0),
+                min_frames: num(&f, "min-frames", 3.0) as usize,
                 pid: f.get("pid").and_then(|v| v.parse().ok()),
             };
             if let Err(e) = livecmd::run(&a) {

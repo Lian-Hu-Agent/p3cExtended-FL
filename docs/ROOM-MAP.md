@@ -119,8 +119,8 @@ should face, or where the floor is. `setup capture` measures those and stores th
 p3c-roommap setup capture --map room/ --calib calib.json --apply
 ```
 
-- The room is relocalized from the live frame ring (the same 3-frame consistency check as
-  `live-apply`), retrying for `--seconds` (default 20) while you look around.
+- The room is relocalized from the live frame ring, collected continuously for `--seconds`
+  (default 20) while you look around; `--min-frames` (default 3) frames must agree.
 - After it recognizes the room, stand still at the centre; the head pose is read after
   `--stand-seconds` (default 5) and becomes the play-area centre (x/z) and forward (yaw).
 - The floor is the lowest supported horizontal layer in the map points (0.4-2.1 m below the head);
@@ -140,6 +140,10 @@ p3c-roommap setup clear room/
 `live-apply` loads `room-setup.toml` automatically, so every Play/Work start restores the same
 floor, centre and forward, and refreshes the STAGE bounds. Without the file it keeps the old
 behaviour: map origin and yaw only.
+
+`live-apply` also polls both rings continuously for `--seconds` (default 6) instead of reading one
+8-slot snapshot; it stops early once `--min-frames` (default 3) agreeing frames span at least
+0.5 s.
 
 ## Layers to port
 

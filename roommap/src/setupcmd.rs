@@ -13,7 +13,7 @@ use crate::livecmd;
 use crate::map;
 use crate::setup::{self, RoomSetup};
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Capture arguments.
 pub struct CaptureArgs {
@@ -35,6 +35,8 @@ pub struct CaptureArgs {
     pub depth: Option<f64>,
     /// Seconds to keep trying to relocalize (default 20).
     pub seconds: f64,
+    /// Consistent frames needed (default 3).
+    pub min_frames: usize,
     /// Seconds to stand still at the centre before the head pose is read (default 5).
     pub stand_seconds: f64,
     /// Monado pid (default: the writer of the head ring).
@@ -59,23 +61,18 @@ pub fn capture(a: &CaptureArgs) -> Result<(), String> {
         .ring
         .clone()
         .unwrap_or_else(|| runtime_dir().join("pimax-anchor.head"));
-    println!("Relocalizing against the map; look around the room...");
-    let t0 = Instant::now();
-    let fix = loop {
-        match livecmd::relocalize_live(&room, &rig, &frames_path, &ring_path) {
-            Ok(f) => break f,
-            Err(e) => {
-                if t0.elapsed().as_secs_f64() >= a.seconds {
-                    return Err(format!(
-                        "no relocalization in {:.0} s: {e}",
-                        a.seconds
-                    ));
-                }
-                eprintln!("retry: {e}");
-                std::thread::sleep(Duration::from_secs(1));
-            }
-        }
-    };
+    println!(
+        "Capturing and relocalizing for up to {:.0} s; look around the room...",
+        a.seconds
+    );
+    let fix = livecmd::relocalize_live(
+        &room,
+        &rig,
+        &frames_path,
+        &ring_path,
+        a.seconds,
+        a.min_frames.max(3),
+    )?;
     println!(
         "Room recognised. Stand in the middle of the play space and look straight ahead; reading the head pose in {:.0} s...",
         a.stand_seconds

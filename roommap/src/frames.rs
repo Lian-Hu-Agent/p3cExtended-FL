@@ -222,8 +222,15 @@ pub fn load_shm(path: &Path, cams: usize) -> Result<Vec<Frame>, String> {
     if b.len() < 32 + slots * slot_len {
         return Err(format!("{}: truncated ring", path.display()));
     }
+    // The writer makes the global sequence odd while it copies a slot and even when done.
+    // Skip the slot it is writing: its images may still be half old, half new.
+    let writing_seq = u32at(8);
+    let busy = (writing_seq & 1 == 1).then_some(writing_seq as usize % slots);
     let mut out = Vec::new();
     for s in 0..slots {
+        if busy == Some(s) {
+            continue;
+        }
         let base = 32 + s * slot_len;
         let ts = i64::from_le_bytes(b[base..base + 8].try_into().unwrap());
         let seq = u32::from_le_bytes(b[base + 8..base + 12].try_into().unwrap());

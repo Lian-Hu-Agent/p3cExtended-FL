@@ -1,32 +1,5 @@
-diff --git a/src/xrt/drivers/pimax_p3c/src/device/controller/mod.rs b/src/xrt/drivers/pimax_p3c/src/device/controller/mod.rs
-index 4c0a4826c..5aca690fa 100644
---- a/src/xrt/drivers/pimax_p3c/src/device/controller/mod.rs
-+++ b/src/xrt/drivers/pimax_p3c/src/device/controller/mod.rs
-@@ -346,6 +346,10 @@ fn guard_pose_at(state: &mut OutputGuard, relation: &mut xrt_space_relation, now
-             relation.pose = last.pose;
-             relation.linear_velocity = monado_sys::xrt_vec3 { x: 0.0, y: 0.0, z: 0.0 };
-             relation.angular_velocity = monado_sys::xrt_vec3 { x: 0.0, y: 0.0, z: 0.0 };
-+            // A held step means the position we have is not the one we believe: report the loss instead of freezing
-+            // the controller and moving it a few frames later, which reads as a hand that flies off on its own.
-+            relation.relation_flags.0 &=
-+                !monado_sys::xrt_space_relation_flags::XRT_SPACE_RELATION_POSITION_VALID_BIT.0;
-             state.last = Some((now, *relation));
-             return;
-         }
-@@ -369,6 +373,11 @@ fn guard_pose_at(state: &mut OutputGuard, relation: &mut xrt_space_relation, now
-         relation.pose.position.x = last.pose.position.x + (relation.pose.position.x - last.pose.position.x) * scale;
-         relation.pose.position.y = last.pose.position.y + (relation.pose.position.y - last.pose.position.y) * scale;
-         relation.pose.position.z = last.pose.position.z + (relation.pose.position.z - last.pose.position.z) * scale;
-+        // The interpolated pose on the way to a confirmed jump was never measured; do not call it valid either.
-+        if state.confirmed.is_some() {
-+            relation.relation_flags.0 &=
-+                !monado_sys::xrt_space_relation_flags::XRT_SPACE_RELATION_POSITION_VALID_BIT.0;
-+        }
-         // The velocity that matches the step actually reported, not the one the bad solve claimed.
-         let vel = monado_sys::xrt_space_relation_flags::XRT_SPACE_RELATION_LINEAR_VELOCITY_VALID_BIT.0;
-         if relation.relation_flags.0 & vel != 0 {
 diff --git a/src/xrt/tracking/constellation/t_constellation_tracker.cpp b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
-index d60fb651c..2dd7d7726 100644
+index d60fb651c..86e99a19a 100644
 --- a/src/xrt/tracking/constellation/t_constellation_tracker.cpp
 +++ b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
 @@ -99,6 +99,16 @@ DEBUG_GET_ONCE_NUM_OPTION(constellation_jump_confirm_deg, "CONSTELLATION_JUMP_CO
@@ -54,14 +27,15 @@ index d60fb651c..2dd7d7726 100644
                            const std::optional<xrt_pose> &Txr_world_origin,
                            bool reacquire)
  {
-@@ -1550,6 +1561,31 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
- 	std::unique_lock<os::Mutex> lock(device->data_lock);
- 	auto &pending = device->locked_data.pending_jump;
+@@ -1560,6 +1571,32 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
  
-+	// The gyro veto: self-consistent wrong solves are the one thing the exposure agreement below cannot catch.
+ 	const bool far_from_prior = jump_cm > 0.0f && ((moved_cm >= 0.0f && moved_cm > jump_cm) ||
+ 	                                               (moved_deg >= 0.0f && moved_deg > jump_deg));
++	// The gyro veto: a self-consistent wrong solve is the one thing the exposure agreement below cannot catch, and
++	// only a jump can be one - ordinary tracking is never second-guessed.
 +	const int64_t imu_deg = debug_get_num_option_constellation_jump_imu_deg();
 +	const int64_t imu_window_s = debug_get_num_option_constellation_jump_imu_window_s();
-+	if (imu_deg > 0 && imu_window_s > 0 && Txr_world_device_prior.has_value() &&
++	if ((reacquire || far_from_prior) && imu_deg > 0 && imu_window_s > 0 && Txr_world_device_prior.has_value() &&
 +	    device->locked_data.last_known_pose.has_value()) {
 +		const int64_t gap_ns = sample.timestamp_ns - device->locked_data.last_known_pose->timestamp_ns;
 +		if (gap_ns > 0 && gap_ns <= imu_window_s * U_TIME_1S_IN_NS) {
@@ -83,10 +57,10 @@ index d60fb651c..2dd7d7726 100644
 +		}
 +	}
 +
- 	float moved_cm = -1.0f;
- 	float moved_deg = -1.0f;
- 	if (device->locked_data.last_known_pose) {
-@@ -1667,7 +1703,13 @@ prior_gate_accepts(ConstellationTracker *tracker,
+ 	const bool far_from_head = head_max_cm > 0.0f && Txr_world_origin.has_value() &&
+ 	                           m_vec3_len(Txr_world_device.position - Txr_world_origin->position) * 100.0f > head_max_cm;
+ 	// Only a *new* far pose is suspicious: a controller resting across the room is far on every frame, and making it
+@@ -1667,7 +1704,13 @@ prior_gate_accepts(ConstellationTracker *tracker,
  	// The gate above is bypassed while re-acquiring, so a jump still has to survive confirmation before it may move
  	// the device (and become a keyframe). This also runs for an in-gate solve, where only the head distance can
  	// trigger it.

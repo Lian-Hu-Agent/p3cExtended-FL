@@ -1,5 +1,5 @@
 diff --git a/src/xrt/tracking/constellation/t_constellation_tracker.cpp b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
-index 8ec021b86..211c21944 100644
+index 8ec021b86..7ebee1d59 100644
 --- a/src/xrt/tracking/constellation/t_constellation_tracker.cpp
 +++ b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
 @@ -64,7 +64,7 @@ DEBUG_GET_ONCE_NUM_OPTION(constellation_prior_gate_gap_ms, "CONSTELLATION_PRIOR_
@@ -11,15 +11,16 @@ index 8ec021b86..211c21944 100644
  // Covariance-scaled prior gate (multiplier on 1-sigma prior uncertainty); 0 disables scaling and uses fixed DEG/CM.
  DEBUG_GET_ONCE_NUM_OPTION(constellation_prior_gate_cov_sigma, "CONSTELLATION_PRIOR_GATE_COV_SIGMA", 4)
  DEBUG_GET_ONCE_NUM_OPTION(constellation_prior_gate_min_deg, "CONSTELLATION_PRIOR_GATE_MIN_DEG", 25)
-@@ -99,6 +99,39 @@ DEBUG_GET_ONCE_NUM_OPTION(constellation_jump_confirm_deg, "CONSTELLATION_JUMP_CO
+@@ -99,6 +99,40 @@ DEBUG_GET_ONCE_NUM_OPTION(constellation_jump_confirm_deg, "CONSTELLATION_JUMP_CO
  // Two solves are the same candidate when they agree within this.
  DEBUG_GET_ONCE_NUM_OPTION(constellation_jump_agree_cm, "CONSTELLATION_JUMP_AGREE_CM", 5)
  DEBUG_GET_ONCE_NUM_OPTION(constellation_jump_agree_deg, "CONSTELLATION_JUMP_AGREE_DEG", 5)
 +/*
 + * A jump that lands within this of the other controller is a stolen ring, not a movement: the two LED models are exact
 + * mirrors, so the left ring solves as a displaced right one and vice versa. The re-acquisition path already refuses
-+ * that; the tracked path reaches jump confirmation instead, where the prior gate is bypassed. Only a re-orientation is
-+ * tested and only when it moves towards the other device, so two hands held close together still track. 0 disables.
++ * that; the tracked path reaches jump confirmation instead, where the prior gate is bypassed. Any jump is tested, not
++ * only a re-orientation: a stolen ring can arrive as pure translation (2026-12-05: 60 cm with 4 deg), and the "closer
++ * than its own prior" rule below is what keeps two hands held close together tracking. 0 disables.
 + */
 +DEBUG_GET_ONCE_NUM_OPTION(constellation_jump_exclude_cm, "CONSTELLATION_JUMP_EXCLUDE_CM", 6)
 +/*
@@ -38,7 +39,7 @@ index 8ec021b86..211c21944 100644
 + * with the gyro by 68-168 deg and the exposure agreement had confirmed some of them. 0 disables the check.
 + */
 +DEBUG_GET_ONCE_NUM_OPTION(constellation_jump_imu_deg, "CONSTELLATION_JUMP_IMU_DEG", 60)
-+DEBUG_GET_ONCE_NUM_OPTION(constellation_jump_imu_window_s, "CONSTELLATION_JUMP_IMU_WINDOW_S", 3)
++DEBUG_GET_ONCE_NUM_OPTION(constellation_jump_imu_window_s, "CONSTELLATION_JUMP_IMU_WINDOW_S", 1)
 +/*
 + * The 25 cm / 25 deg limits are a limit per unit time in disguise: after a stalled frame the last accepted pose can
 + * be a few hundred milliseconds old, and a real swing covers far more than 25 cm in that time. Holding those solves
@@ -51,7 +52,7 @@ index 8ec021b86..211c21944 100644
  /*
   * A held controller is about an arm's length from the head, so a solve farther than this from the tracking origin is
   * more likely a bad correspondence than a real move and needs three agreeing exposures. Set down and walked away
-@@ -115,6 +148,13 @@ DEBUG_GET_ONCE_NUM_OPTION(constellation_fast_shake_rad_s, "CONSTELLATION_FAST_SH
+@@ -115,6 +149,13 @@ DEBUG_GET_ONCE_NUM_OPTION(constellation_fast_shake_rad_s, "CONSTELLATION_FAST_SH
  DEBUG_GET_ONCE_BOOL_OPTION(constellation_multicam_seed, "CONSTELLATION_MULTICAM_SEED", true)
  DEBUG_GET_ONCE_NUM_OPTION(constellation_multicam_min_blobs, "CONSTELLATION_MULTICAM_MIN_BLOBS", 2)
  DEBUG_GET_ONCE_NUM_OPTION(constellation_multicam_max_reproj_px, "CONSTELLATION_MULTICAM_MAX_REPROJ_PX", 6)
@@ -65,7 +66,7 @@ index 8ec021b86..211c21944 100644
  
  // Unconditionally present to allow warning that the feature is not enabled.
  DEBUG_GET_ONCE_BOOL_OPTION(constellation_tracker_enable_rerun, "CONSTELLATION_TRACKER_RERUN_ENABLE", false)
-@@ -640,6 +680,16 @@ Camera::tryDeviceBlobRecovery(Device *device,
+@@ -640,6 +681,16 @@ Camera::tryDeviceBlobRecovery(Device *device,
  		return false;
  	}
  
@@ -82,7 +83,7 @@ index 8ec021b86..211c21944 100644
  	/*
  	 * @note I saw some cases where an otherwise valid solve was dropped because we didn't trust the RANSAC solve.
  	 *       I don't think this will make things *worse*, but it seems to at least get some more valid solves
-@@ -650,6 +700,24 @@ Camera::tryDeviceBlobRecovery(Device *device,
+@@ -650,6 +701,24 @@ Camera::tryDeviceBlobRecovery(Device *device,
  	 */
  	constexpr bool kAlwaysTrustRansac = true;
  
@@ -107,7 +108,7 @@ index 8ec021b86..211c21944 100644
  	if ((kAlwaysTrustRansac && score.matched_blobs > 4) || POSE_HAS_FLAGS(&score, POSE_MATCH_GOOD)) {
  		CT_DEBUG(tracker, "Camera %p RANSAC-PnP recovered pose was good enough for device %d from %u blobs",
  		         (void *)this, device->id, sample.blob_count);
-@@ -1535,7 +1603,9 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+@@ -1535,7 +1604,9 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
                            const CameraSample &sample,
                            Device *device,
                            const xrt_pose &Txr_world_device,
@@ -117,7 +118,7 @@ index 8ec021b86..211c21944 100644
                            bool reacquire)
  {
  	const float jump_cm = (float)debug_get_num_option_constellation_jump_confirm_cm();
-@@ -1543,35 +1613,137 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+@@ -1543,35 +1614,137 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
  	const float agree_cm = (float)debug_get_num_option_constellation_jump_agree_cm();
  	const float agree_deg = (float)debug_get_num_option_constellation_jump_agree_deg();
  	const float head_max_cm = (float)debug_get_num_option_constellation_head_max_cm();
@@ -170,9 +171,9 @@ index 8ec021b86..211c21944 100644
 +
 +	// A jump that lands on the other controller is a stolen ring, not a movement: the two LED models are exact
 +	// mirrors, so one hand's ring solves as the other's displaced pose. The tracked path reaches this confirmation
-+	// instead of the prior gate's anti-steal check, so repeat the proximity rule here. Only a re-orientation is
-+	// tested, and only when it moves towards the other device, so two hands held close together still track.
-+	if (jump_exclude_cm > 0 && jump_candidate && (reacquire || (moved_deg >= 0.0f && moved_deg > jump_deg))) {
++	// instead of the prior gate's anti-steal check, so repeat the proximity rule here. Every jump candidate is
++	// tested, including a pure translation; the "closer than its own prior" rule keeps nearby hands tracking.
++	if (jump_exclude_cm > 0 && jump_candidate) {
 +		const int64_t gap_ns = debug_get_num_option_constellation_prior_gate_gap_ms() * U_TIME_1MS_IN_NS;
 +		for (const std::unique_ptr<Device> &other : tracker->devices) {
 +			if (other.get() == device) {
@@ -265,7 +266,7 @@ index 8ec021b86..211c21944 100644
  	const bool same_exposure = pending.valid && std::abs(sample.timestamp_ns - pending.last_ns) <= kJumpSameExposureNs;
  	bool agrees = false;
  	if (pending.valid && !same_exposure) {
-@@ -1591,9 +1763,13 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+@@ -1591,9 +1764,13 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
  		if (n <= 5 || (n & (n - 1)) == 0) {
  			if (moved_cm >= 0.0f) {
  				CT_WARN(tracker,
@@ -281,7 +282,7 @@ index 8ec021b86..211c21944 100644
  			} else {
  				CT_WARN(tracker,
  				        "Held solve #%" PRIu64 " of device %d: first pose, %s; waiting for another exposure", n,
-@@ -1625,7 +1801,8 @@ prior_gate_accepts(ConstellationTracker *tracker,
+@@ -1625,7 +1802,8 @@ prior_gate_accepts(ConstellationTracker *tracker,
                     Device *device,
                     const xrt_pose &Tcv_cam_device,
                     struct camera_model *cam_model,
@@ -291,7 +292,7 @@ index 8ec021b86..211c21944 100644
  {
  	if (t_constellation_upstream_profile()) {
  		return true;
-@@ -1668,7 +1845,8 @@ prior_gate_accepts(ConstellationTracker *tracker,
+@@ -1668,7 +1846,8 @@ prior_gate_accepts(ConstellationTracker *tracker,
  	// The gate above is bypassed while re-acquiring, so a jump still has to survive confirmation before it may move
  	// the device (and become a keyframe). This also runs for an in-gate solve, where only the head distance can
  	// trigger it.
@@ -301,7 +302,7 @@ index 8ec021b86..211c21944 100644
  		return false;
  	}
  
-@@ -1973,7 +2151,7 @@ Camera::pushPose(CameraSample &camera_sample,
+@@ -1973,7 +2152,7 @@ Camera::pushPose(CameraSample &camera_sample,
  	}
  
  	if (!prior_gate_accepts(tracker, camera_sample, device_state, device, Tcv_cam_device, &this->model,

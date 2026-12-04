@@ -1,5 +1,5 @@
 diff --git a/src/xrt/tracking/constellation/t_constellation_tracker.cpp b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
-index d60fb651c..86e99a19a 100644
+index d60fb651c..727a93c1a 100644
 --- a/src/xrt/tracking/constellation/t_constellation_tracker.cpp
 +++ b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
 @@ -99,6 +99,16 @@ DEBUG_GET_ONCE_NUM_OPTION(constellation_jump_confirm_deg, "CONSTELLATION_JUMP_CO
@@ -14,7 +14,7 @@ index d60fb651c..86e99a19a 100644
 + * still be trusted. Past the window the solve is accepted as before, so a diverged fusion or a long occlusion cannot
 + * lock a controller out forever. 0 disables the check.
 + */
-+DEBUG_GET_ONCE_NUM_OPTION(constellation_jump_imu_deg, "CONSTELLATION_JUMP_IMU_DEG", 60)
++DEBUG_GET_ONCE_NUM_OPTION(constellation_jump_imu_deg, "CONSTELLATION_JUMP_IMU_DEG", 0)
 +DEBUG_GET_ONCE_NUM_OPTION(constellation_jump_imu_window_s, "CONSTELLATION_JUMP_IMU_WINDOW_S", 3)
  /*
   * A held controller is about an arm's length from the head, so a solve farther than this from the tracking origin is
@@ -27,32 +27,40 @@ index d60fb651c..86e99a19a 100644
                            const std::optional<xrt_pose> &Txr_world_origin,
                            bool reacquire)
  {
-@@ -1560,6 +1571,32 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+@@ -1560,6 +1571,40 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
  
  	const bool far_from_prior = jump_cm > 0.0f && ((moved_cm >= 0.0f && moved_cm > jump_cm) ||
  	                                               (moved_deg >= 0.0f && moved_deg > jump_deg));
 +	// The gyro veto: a self-consistent wrong solve is the one thing the exposure agreement below cannot catch, and
-+	// only a jump can be one - ordinary tracking is never second-guessed.
++	// only a jump can be one - ordinary tracking is never second-guessed. Off by default: with it enforcing, a stale
++	// IMU prediction during an occlusion refused the real re-acquisition and the controllers blinked out. It still
++	// reports what it would have refused, so the angle distribution can be measured before enabling it.
 +	const int64_t imu_deg = debug_get_num_option_constellation_jump_imu_deg();
 +	const int64_t imu_window_s = debug_get_num_option_constellation_jump_imu_window_s();
-+	if ((reacquire || far_from_prior) && imu_deg > 0 && imu_window_s > 0 && Txr_world_device_prior.has_value() &&
++	const bool imu_enforced = imu_deg > 0;
++	const int64_t imu_limit = imu_enforced ? imu_deg : 60;
++	if ((reacquire || far_from_prior) && imu_window_s > 0 && Txr_world_device_prior.has_value() &&
 +	    device->locked_data.last_known_pose.has_value()) {
 +		const int64_t gap_ns = sample.timestamp_ns - device->locked_data.last_known_pose->timestamp_ns;
 +		if (gap_ns > 0 && gap_ns <= imu_window_s * U_TIME_1S_IN_NS) {
 +			const float imu_moved_deg =
 +			    quat_angle_deg(Txr_world_device_prior->orientation, Txr_world_device.orientation);
-+			if (imu_moved_deg > (float)imu_deg) {
++			if (imu_moved_deg > (float)imu_limit) {
 +				static std::atomic<uint64_t> imu_refused[8];
 +				const size_t imu_slot = std::min<size_t>((size_t)device->id, 7);
 +				const uint64_t n = ++imu_refused[imu_slot];
 +				if (n <= 5 || (n & (n - 1)) == 0) {
 +					CT_WARN(tracker,
-+					        "Refused solve #%" PRIu64
++					        "%s solve #%" PRIu64
 +					        " of device %d: %.0f deg from the IMU prediction after %.0f ms (limit %" PRId64
-+					        " deg); the exposures agree with each other but not with the gyro",
-+					        n, (int)device->id, imu_moved_deg, (double)gap_ns * 1e-6, imu_deg);
++					        " deg)%s",
++					        imu_enforced ? "Refused" : "Would refuse", n, (int)device->id, imu_moved_deg,
++					        (double)gap_ns * 1e-6, imu_limit,
++					        imu_enforced ? "; the exposures agree with each other but not with the gyro" : "");
 +				}
-+				return false;
++				if (imu_enforced) {
++					return false;
++				}
 +			}
 +		}
 +	}
@@ -60,7 +68,7 @@ index d60fb651c..86e99a19a 100644
  	const bool far_from_head = head_max_cm > 0.0f && Txr_world_origin.has_value() &&
  	                           m_vec3_len(Txr_world_device.position - Txr_world_origin->position) * 100.0f > head_max_cm;
  	// Only a *new* far pose is suspicious: a controller resting across the room is far on every frame, and making it
-@@ -1667,7 +1704,13 @@ prior_gate_accepts(ConstellationTracker *tracker,
+@@ -1667,7 +1712,13 @@ prior_gate_accepts(ConstellationTracker *tracker,
  	// The gate above is bypassed while re-acquiring, so a jump still has to survive confirmation before it may move
  	// the device (and become a keyframe). This also runs for an in-gate solve, where only the head distance can
  	// trigger it.

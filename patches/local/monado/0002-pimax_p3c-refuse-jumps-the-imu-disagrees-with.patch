@@ -1,5 +1,5 @@
 diff --git a/src/xrt/tracking/constellation/t_constellation_tracker.cpp b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
-index 8ec021b86..fa8785386 100644
+index 8ec021b86..211c21944 100644
 --- a/src/xrt/tracking/constellation/t_constellation_tracker.cpp
 +++ b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
 @@ -64,7 +64,7 @@ DEBUG_GET_ONCE_NUM_OPTION(constellation_prior_gate_gap_ms, "CONSTELLATION_PRIOR_
@@ -11,7 +11,7 @@ index 8ec021b86..fa8785386 100644
  // Covariance-scaled prior gate (multiplier on 1-sigma prior uncertainty); 0 disables scaling and uses fixed DEG/CM.
  DEBUG_GET_ONCE_NUM_OPTION(constellation_prior_gate_cov_sigma, "CONSTELLATION_PRIOR_GATE_COV_SIGMA", 4)
  DEBUG_GET_ONCE_NUM_OPTION(constellation_prior_gate_min_deg, "CONSTELLATION_PRIOR_GATE_MIN_DEG", 25)
-@@ -99,6 +99,29 @@ DEBUG_GET_ONCE_NUM_OPTION(constellation_jump_confirm_deg, "CONSTELLATION_JUMP_CO
+@@ -99,6 +99,39 @@ DEBUG_GET_ONCE_NUM_OPTION(constellation_jump_confirm_deg, "CONSTELLATION_JUMP_CO
  // Two solves are the same candidate when they agree within this.
  DEBUG_GET_ONCE_NUM_OPTION(constellation_jump_agree_cm, "CONSTELLATION_JUMP_AGREE_CM", 5)
  DEBUG_GET_ONCE_NUM_OPTION(constellation_jump_agree_deg, "CONSTELLATION_JUMP_AGREE_DEG", 5)
@@ -34,14 +34,24 @@ index 8ec021b86..fa8785386 100644
 + * 2300 deg/s, and was accepted). The IMU integrates the wrist rotation through the gap, so a candidate that disagrees
 + * with the fused prediction by more than this is refused while the last optical fix is recent enough for the gyro to
 + * still be trusted. Past the window the solve is accepted as before, so a diverged fusion or a long occlusion cannot
-+ * lock a controller out forever. 0 disables the check.
++ * lock a controller out forever. Enforced at 60 deg by default since 2026-12-05: 22 solves in one session disagreed
++ * with the gyro by 68-168 deg and the exposure agreement had confirmed some of them. 0 disables the check.
 + */
-+DEBUG_GET_ONCE_NUM_OPTION(constellation_jump_imu_deg, "CONSTELLATION_JUMP_IMU_DEG", 0)
++DEBUG_GET_ONCE_NUM_OPTION(constellation_jump_imu_deg, "CONSTELLATION_JUMP_IMU_DEG", 60)
 +DEBUG_GET_ONCE_NUM_OPTION(constellation_jump_imu_window_s, "CONSTELLATION_JUMP_IMU_WINDOW_S", 3)
++/*
++ * The 25 cm / 25 deg limits are a limit per unit time in disguise: after a stalled frame the last accepted pose can
++ * be a few hundred milliseconds old, and a real swing covers far more than 25 cm in that time. Holding those solves
++ * makes a controller feel disconnected exactly when the tracker is behind. Scale both limits by the elapsed time,
++ * with a generous hand speed and wrist rate, so a fast move passes and a physically impossible one still does not.
++ * Set either to 0 to fall back to the fixed limits.
++ */
++DEBUG_GET_ONCE_NUM_OPTION(constellation_jump_scale_speed_cm_s, "CONSTELLATION_JUMP_SCALE_SPEED_CM_S", 800)
++DEBUG_GET_ONCE_NUM_OPTION(constellation_jump_scale_rate_deg_s, "CONSTELLATION_JUMP_SCALE_RATE_DEG_S", 2000)
  /*
   * A held controller is about an arm's length from the head, so a solve farther than this from the tracking origin is
   * more likely a bad correspondence than a real move and needs three agreeing exposures. Set down and walked away
-@@ -115,6 +138,13 @@ DEBUG_GET_ONCE_NUM_OPTION(constellation_fast_shake_rad_s, "CONSTELLATION_FAST_SH
+@@ -115,6 +148,13 @@ DEBUG_GET_ONCE_NUM_OPTION(constellation_fast_shake_rad_s, "CONSTELLATION_FAST_SH
  DEBUG_GET_ONCE_BOOL_OPTION(constellation_multicam_seed, "CONSTELLATION_MULTICAM_SEED", true)
  DEBUG_GET_ONCE_NUM_OPTION(constellation_multicam_min_blobs, "CONSTELLATION_MULTICAM_MIN_BLOBS", 2)
  DEBUG_GET_ONCE_NUM_OPTION(constellation_multicam_max_reproj_px, "CONSTELLATION_MULTICAM_MAX_REPROJ_PX", 6)
@@ -55,7 +65,24 @@ index 8ec021b86..fa8785386 100644
  
  // Unconditionally present to allow warning that the feature is not enabled.
  DEBUG_GET_ONCE_BOOL_OPTION(constellation_tracker_enable_rerun, "CONSTELLATION_TRACKER_RERUN_ENABLE", false)
-@@ -650,6 +680,24 @@ Camera::tryDeviceBlobRecovery(Device *device,
+@@ -640,6 +680,16 @@ Camera::tryDeviceBlobRecovery(Device *device,
+ 		return false;
+ 	}
+ 
++	/*
++	 * One or two matched LEDs do not constrain a 6-DOF pose: the optimiser returns the seed nudged to fit a
++	 * single blob and the reprojection error is meaningless. The 2026-12-05 log shows the recovery path
++	 * retrying these (6-17 px over one blob) whenever a controller is out of view, which only burns the slow
++	 * thread's time. Require the minimum a PnP needs to be over-determined.
++	 */
++	if (score.matched_blobs < 3) {
++		return false;
++	}
++
+ 	/*
+ 	 * @note I saw some cases where an otherwise valid solve was dropped because we didn't trust the RANSAC solve.
+ 	 *       I don't think this will make things *worse*, but it seems to at least get some more valid solves
+@@ -650,6 +700,24 @@ Camera::tryDeviceBlobRecovery(Device *device,
  	 */
  	constexpr bool kAlwaysTrustRansac = true;
  
@@ -80,7 +107,7 @@ index 8ec021b86..fa8785386 100644
  	if ((kAlwaysTrustRansac && score.matched_blobs > 4) || POSE_HAS_FLAGS(&score, POSE_MATCH_GOOD)) {
  		CT_DEBUG(tracker, "Camera %p RANSAC-PnP recovered pose was good enough for device %d from %u blobs",
  		         (void *)this, device->id, sample.blob_count);
-@@ -1535,7 +1583,9 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+@@ -1535,7 +1603,9 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
                            const CameraSample &sample,
                            Device *device,
                            const xrt_pose &Txr_world_device,
@@ -90,7 +117,7 @@ index 8ec021b86..fa8785386 100644
                            bool reacquire)
  {
  	const float jump_cm = (float)debug_get_num_option_constellation_jump_confirm_cm();
-@@ -1543,35 +1593,126 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+@@ -1543,35 +1613,137 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
  	const float agree_cm = (float)debug_get_num_option_constellation_jump_agree_cm();
  	const float agree_deg = (float)debug_get_num_option_constellation_jump_agree_deg();
  	const float head_max_cm = (float)debug_get_num_option_constellation_head_max_cm();
@@ -126,8 +153,18 @@ index 8ec021b86..fa8785386 100644
 +	// Upstream only treats a far pose as suspicious when re-acquiring: a fast wrist flick during continuous
 +	// tracking is a real move, not a jump. The anti-steal and IMU checks below still have to see tracked jumps, so
 +	// keep the raw "moved far" test for them and gate the exposure agreement on upstream's condition.
-+	const bool moved_far =
-+	    jump_cm > 0.0f && ((moved_cm >= 0.0f && moved_cm > jump_cm) || (moved_deg >= 0.0f && moved_deg > jump_deg));
++	const float max_speed_cm_s = (float)debug_get_num_option_constellation_jump_scale_speed_cm_s();
++	const float max_rate_deg_s = (float)debug_get_num_option_constellation_jump_scale_rate_deg_s();
++	float jump_cm_limit = jump_cm;
++	float jump_deg_limit = jump_deg;
++	if (self_last.has_value() && max_speed_cm_s > 0.0f && max_rate_deg_s > 0.0f) {
++		const double gap_s =
++		    std::max<double>(0.0, (double)(sample.timestamp_ns - self_last->timestamp_ns) * 1e-9);
++		jump_cm_limit = std::max(jump_cm, max_speed_cm_s * (float)gap_s + 10.0f);
++		jump_deg_limit = std::max(jump_deg, max_rate_deg_s * (float)gap_s + 10.0f);
++	}
++	const bool moved_far = jump_cm > 0.0f && ((moved_cm >= 0.0f && moved_cm > jump_cm_limit) ||
++	                                          (moved_deg >= 0.0f && moved_deg > jump_deg_limit));
 +	const bool far_from_prior = reacquire && moved_far;
 +	const bool jump_candidate = reacquire || moved_far;
 +
@@ -169,9 +206,10 @@ index 8ec021b86..fa8785386 100644
 +	}
 +
 +	// The gyro veto: a self-consistent wrong solve is the one thing the exposure agreement below cannot catch, and
-+	// only a jump can be one - ordinary tracking is never second-guessed. Off by default: with it enforcing, a
-+	// stale IMU prediction during an occlusion refused the real re-acquisition and the controllers blinked out. It
-+	// still reports what it would have refused, so the angle distribution can be measured before enabling it.
++	// only a jump can be one - ordinary tracking is never second-guessed. The 2026-12-05 log has the agreement
++	// confirming 175 cm / 178 deg in 33 ms: a mirrored ring repeating the same wrong answer, which only the gyro
++	// can contradict. Enforcing it while the last optical fix is recent enough to trust is what keeps a diverged
++	// fusion from locking a controller out; past the window the solve is accepted as before.
 +	const int64_t imu_deg = debug_get_num_option_constellation_jump_imu_deg();
 +	const int64_t imu_window_s = debug_get_num_option_constellation_jump_imu_window_s();
 +	const bool imu_enforced = imu_deg > 0;
@@ -227,7 +265,7 @@ index 8ec021b86..fa8785386 100644
  	const bool same_exposure = pending.valid && std::abs(sample.timestamp_ns - pending.last_ns) <= kJumpSameExposureNs;
  	bool agrees = false;
  	if (pending.valid && !same_exposure) {
-@@ -1591,9 +1732,13 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+@@ -1591,9 +1763,13 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
  		if (n <= 5 || (n & (n - 1)) == 0) {
  			if (moved_cm >= 0.0f) {
  				CT_WARN(tracker,
@@ -243,7 +281,7 @@ index 8ec021b86..fa8785386 100644
  			} else {
  				CT_WARN(tracker,
  				        "Held solve #%" PRIu64 " of device %d: first pose, %s; waiting for another exposure", n,
-@@ -1625,7 +1770,8 @@ prior_gate_accepts(ConstellationTracker *tracker,
+@@ -1625,7 +1801,8 @@ prior_gate_accepts(ConstellationTracker *tracker,
                     Device *device,
                     const xrt_pose &Tcv_cam_device,
                     struct camera_model *cam_model,
@@ -253,7 +291,7 @@ index 8ec021b86..fa8785386 100644
  {
  	if (t_constellation_upstream_profile()) {
  		return true;
-@@ -1668,7 +1814,8 @@ prior_gate_accepts(ConstellationTracker *tracker,
+@@ -1668,7 +1845,8 @@ prior_gate_accepts(ConstellationTracker *tracker,
  	// The gate above is bypassed while re-acquiring, so a jump still has to survive confirmation before it may move
  	// the device (and become a keyframe). This also runs for an in-gate solve, where only the head distance can
  	// trigger it.
@@ -263,7 +301,7 @@ index 8ec021b86..fa8785386 100644
  		return false;
  	}
  
-@@ -1973,7 +2120,7 @@ Camera::pushPose(CameraSample &camera_sample,
+@@ -1973,7 +2151,7 @@ Camera::pushPose(CameraSample &camera_sample,
  	}
  
  	if (!prior_gate_accepts(tracker, camera_sample, device_state, device, Tcv_cam_device, &this->model,

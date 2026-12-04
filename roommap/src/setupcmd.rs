@@ -89,11 +89,32 @@ pub fn capture(a: &CaptureArgs) -> Result<(), String> {
     let yaw = map::yaw_of_mat(&room_from_body.r);
     let head_y = room_from_body.t[1];
     let floor_y = match a.floor {
-        Some(y) => y,
-        None => setup::detect_floor(&room, head_y).ok_or(
-            "no floor found in the map points: look at the floor while mapping, or pass --floor Y",
-        )?,
+        Some(y) => {
+            println!("floor {:+.3} m (from --floor)", y);
+            y
+        }
+        None => {
+            let layers = setup::floor_layers(&room, head_y);
+            let pick = layers.first().copied().ok_or(
+                "no floor found in the map points: look at the floor while mapping, or pass --floor Y",
+            )?;
+            println!(
+                "floor {:+.3} m (support {} points, {:.1} x {:.1} m)",
+                pick.y, pick.support, pick.width, pick.depth
+            );
+            for l in layers.iter().skip(1) {
+                println!(
+                    "  other layer {:+.3} m: support {} points, {:.1} x {:.1} m (higher, not used)",
+                    l.y, l.support, l.width, l.depth
+                );
+            }
+            pick.y
+        }
     };
+    println!(
+        "head {:.3} m above the floor; check this against your real height",
+        head_y - floor_y
+    );
     if !floor_y.is_finite() {
         return Err("floor is not a finite number".into());
     }

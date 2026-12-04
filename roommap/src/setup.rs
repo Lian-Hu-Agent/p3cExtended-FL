@@ -225,9 +225,31 @@ pub fn final_offset(room_from_slam: &Pose, floor_y: Option<f64>, setup: Option<&
     }
 }
 
-/// The floor from the map points: the lowest horizontal layer with enough support, horizontal extent
-/// and a plausible head height above it (0.4-2.1 m below `head_y`).
-pub fn detect_floor(map: &RoomMap, head_y: f64) -> Option<f64> {
+/// One horizontal layer of map points, in the room frame.
+#[derive(Clone, Copy, Debug)]
+pub struct FloorLayer {
+    /// Height of the layer (median of the thin slice), metres.
+    pub y: f64,
+    /// Points within the 14 cm band around the layer.
+    pub support: usize,
+    /// p10-p90 width along x, metres.
+    pub width: f64,
+    /// p10-p90 depth along z, metres.
+    pub depth: f64,
+}
+
+impl FloorLayer {
+    pub fn area(&self) -> f64 {
+        self.width * self.depth
+    }
+}
+
+/// Horizontal layers in the map, lowest first, with the plausibility filter applied.
+///
+/// The band is 14 cm wide, not 4: a sparse SLAM floor scatters over 10 cm or more, and a narrow band
+/// splits it below the support threshold, which let furniture win as "the lowest layer". The height
+/// of a layer is still the median of a thin 5 cm slice, so the band width does not bias it.
+pub fn floor_layers(map: &RoomMap, head_y: f64) -> Vec<FloorLayer> {
     let pts: Vec<[f64; 3]> = map
         .keyframes
         .iter()
@@ -235,78 +257,94 @@ pub fn detect_floor(map: &RoomMap, head_y: f64) -> Option<f64> {
         .filter(|p| p.iter().all(|v| v.is_finite()))
         .collect();
     if pts.is_empty() {
-        return None;
+        return Vec::new();
     }
     const BIN: f64 = 0.02;
+    const BAND_BINS: i64 = 3;
+    const SLICE: f64 = 0.05;
     let bin_of = |y: f64| (y / BIN).floor() as i64;
     let mut counts = std::collections::BTreeMap::<i64, usize>::new();
     for p in &pts {
         *counts.entry(bin_of(p[1])).or_default() += 1;
     }
-    let strongest = counts.values().copied().max().unwrap_or(0);
-    if strongest < 30 {
-        return None;
-    }
-    // Candidates: a bin plus its neighbours hold enough points (a 4 cm band around the bin).
-    let mut candidates: Vec<(f64, usize)> = Vec::new();
+    // Every bin that could be the centre of a layer, with the support of its band.
+    let mut bands: Vec<(i64, usize)> = Vec::new();
     for (&b, _n) in &counts {
-        let band: usize = [(b - 1), b, (b + 1)]
-            .iter()
-            .filter_map(|k| counts.get(k))
+        let support: usize = (-BAND_BINS..=BAND_BINS)
+            .filter_map(|d| counts.get(&(b + d)))
             .sum();
-        if band >= 60 && (band as f64) >= 0.08 * strongest as f64 {
-            candidates.push((b as f64 * BIN, band));
+        if support >= 60 {
+            bands.push((b, support));
         }
     }
-    // Lowest plausible layer wins (tables and desks are higher).
-    candidates.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-    for (y0, _) in candidates {
-        let lo = y0 - 0.03;
-        let hi = y0 + 0.05;
-        let mut layer: Vec<&[f64; 3]> = pts.iter().filter(|p| p[1] >= lo && p[1] <= hi).collect();
-        if layer.len() < 60 {
+    bands.sort_by_key(|&(b, _)| b);
+    let mut layers: Vec<FloorLayer> = Vec::new();
+    for (b, support) in bands {
+        let centre = b as f64 * BIN;
+        let lo = centre - SLICE;
+        let hi = centre + SLICE;
+        let mut slice: Vec<&[f64; 3]> = pts.iter().filter(|p| p[1] >= lo && p[1] <= hi).collect();
+        if slice.len() < 40 {
             continue;
         }
-        // Robust height: median of the inliers.
-        let mut ys: Vec<f64> = layer.iter().map(|p| p[1]).collect();
-        ys.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-        let y = ys[ys.len() / 2];
-        if !(0.4..=2.1).contains(&(head_y - y)) {
+        slice.sort_by(|a, b| a[1].partial_cmp(&b[1]).unwrap_or(std::cmp::Ordering::Equal));
+        let y = slice[slice.len() / 2][1];
+        // A floor is under the head by roughly a person's height, not by a shelf's.
+        if !(0.7..=2.2).contains(&(head_y - y)) {
             continue;
         }
-        // Horizontal extent: p10-p90 box area.
-        let mut xs: Vec<f64> = layer.iter().map(|p| p[0]).collect();
-        let mut zs: Vec<f64> = layer.iter().map(|p| p[2]).collect();
+        let mut xs: Vec<f64> = slice.iter().map(|p| p[0]).collect();
+        let mut zs: Vec<f64> = slice.iter().map(|p| p[2]).collect();
         xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         zs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         let p10 = |v: &[f64]| v[(v.len() as f64 * 0.1) as usize];
         let p90 = |v: &[f64]| v[((v.len() - 1) as f64 * 0.9) as usize];
-        let area = (p90(&xs) - p10(&xs)).max(0.0) * (p90(&zs) - p10(&zs)).max(0.0);
-        if area < 0.4 {
+        let width = (p90(&xs) - p10(&xs)).max(0.0);
+        let depth = (p90(&zs) - p10(&zs)).max(0.0);
+        let layer = FloorLayer {
+            y,
+            support,
+            width,
+            depth,
+        };
+        if layer.area() < 0.7 {
             continue;
         }
-        layer.clear();
-        return Some(y);
+        // Neighbouring bins describe the same surface: keep the one with the most support.
+        if let Some(prev) = layers.last_mut() {
+            if (y - prev.y).abs() < 0.06 {
+                if support > prev.support {
+                    *prev = layer;
+                }
+                continue;
+            }
+        }
+        layers.push(layer);
     }
-    None
+    layers
+}
+
+/// The floor: the lowest horizontal layer that is a plausible distance below the head and covers a
+/// real area. Returns every candidate in `floor_layers` order, so a caller can show the alternatives.
+pub fn detect_floor(map: &RoomMap, head_y: f64) -> Option<FloorLayer> {
+    floor_layers(map, head_y).into_iter().next()
 }
 
 /// Free play area from the map points (Fast setup): a rectangle along the setup axes, each side
 /// grown from 0.4 m in 5 cm steps up to 2.5 m while the strip it adds holds fewer than 3 obstacle
 /// points between `floor_y + 0.15` and `floor_y + 2.0` m and within 4 m of the centre.
-pub fn free_area(
-    map: &RoomMap,
-    centre: [f64; 2],
-    yaw: f64,
-    floor_y: f64,
-) -> [f64; 2] {
+pub fn free_area(map: &RoomMap, centre: [f64; 2], yaw: f64, floor_y: f64) -> [f64; 2] {
     let (s, c) = yaw.sin_cos();
     let to_setup = |p: [f64; 3]| -> [f64; 2] {
         let (dx, dz) = (p[0] - centre[0], p[2] - centre[1]);
         [c * dx - s * dz, s * dx + c * dz]
     };
     let mut obs: Vec<[f64; 2]> = Vec::new();
-    for p in map.keyframes.iter().flat_map(|k| k.points.iter().map(|p| p.p)) {
+    for p in map
+        .keyframes
+        .iter()
+        .flat_map(|k| k.points.iter().map(|p| p.p))
+    {
         if p[1] < floor_y + 0.15 || p[1] > floor_y + 2.0 {
             continue;
         }
@@ -335,7 +373,9 @@ pub fn free_area(
             };
             let n = obs
                 .iter()
-                .filter(|p| p[0] >= strip.0 && p[0] <= strip.1 && p[1] >= strip.2 && p[1] <= strip.3)
+                .filter(|p| {
+                    p[0] >= strip.0 && p[0] <= strip.1 && p[1] >= strip.2 && p[1] <= strip.3
+                })
                 .count();
             if n >= 3 || nh > 2.5 + 1e-9 {
                 open[side] = false;
@@ -388,6 +428,56 @@ mod tests {
         // A room point up the y axis stays up.
         let u = offset.apply([2.0, 0.0, 3.0]);
         assert!(close(u[1], 1.6, 1e-12));
+    }
+
+    #[test]
+    fn floor_beats_a_denser_table() {
+        // Head 1.7 m above a floor at y = 0. The floor is sparse and noisy (it spreads over 10 cm,
+        // which the old 4 cm band split below the support threshold); a desk at 0.75 m is denser.
+        let mut m = RoomMap::default();
+        let mut points = Vec::new();
+        let mut n = 0u32;
+        for i in 0..40 {
+            for j in 0..25 {
+                let x = -1.5 + 3.0 * (i as f64 / 39.0);
+                let z = -1.5 + 3.0 * (j as f64 / 24.0);
+                // Deterministic pseudo-noise across 12 cm, centred on the floor.
+                let y = -0.06 + 0.12 * (((i * 7 + j * 13) % 17) as f64 / 16.0);
+                points.push(crate::map::MapPoint {
+                    p: [x, y, z],
+                    desc: [0u8; 32],
+                });
+                n += 1;
+            }
+        }
+        for i in 0..20 {
+            for j in 0..10 {
+                let x = 0.2 + 1.6 * (i as f64 / 19.0);
+                let z = -0.5 + 1.0 * (j as f64 / 9.0);
+                points.push(crate::map::MapPoint {
+                    p: [x, 0.75, z],
+                    desc: [0u8; 32],
+                });
+                n += 1;
+            }
+        }
+        assert_eq!(n as usize, points.len());
+        m.keyframes.push(crate::map::Keyframe {
+            id: 0,
+            ts_ns: 0,
+            session: 0,
+            pose: Pose::IDENTITY,
+            points,
+        });
+        let layers = floor_layers(&m, 1.7);
+        assert!(!layers.is_empty(), "no layers found");
+        assert!(
+            close(layers[0].y, 0.0, 0.05),
+            "floor picked {:.3}",
+            layers[0].y
+        );
+        // The desk is still reported, as an alternative.
+        assert!(layers.iter().any(|l| close(l.y, 0.75, 0.03)));
     }
 
     #[test]
@@ -449,14 +539,24 @@ mod tests {
         }
         m.keyframes.push(kf);
         let a = free_area(&m, [0.0, 0.0], 0.0, -1.6);
-        assert!(a[0] < 2.2 && a[0] > 1.8, "width {a:?} should stop at the walls");
-        assert!(a[1] < 2.2 && a[1] > 1.8, "depth {a:?} should stop at the walls");
+        assert!(
+            a[0] < 2.2 && a[0] > 1.8,
+            "width {a:?} should stop at the walls"
+        );
+        assert!(
+            a[1] < 2.2 && a[1] > 1.8,
+            "depth {a:?} should stop at the walls"
+        );
     }
 
     #[test]
     fn heading_matches_forward() {
         // Looking along -X (yaw 90 deg).
-        assert!(close(heading(-1.0, 0.0), std::f64::consts::FRAC_PI_2, 1e-12));
+        assert!(close(
+            heading(-1.0, 0.0),
+            std::f64::consts::FRAC_PI_2,
+            1e-12
+        ));
         let q = mat_of(qyaw(heading(-1.0, 0.0)));
         let d = qrot(crate::quat::quat_of(&q), [0.0, 0.0, -1.0]);
         assert!(close(d[0], -1.0, 1e-12) && close(d[2], 0.0, 1e-12));

@@ -1,5 +1,5 @@
 diff --git a/src/xrt/tracking/constellation/t_constellation_tracker.cpp b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
-index d60fb651c..f7b4c5f56 100644
+index d60fb651c..9e1b192c8 100644
 --- a/src/xrt/tracking/constellation/t_constellation_tracker.cpp
 +++ b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
 @@ -64,7 +64,7 @@ DEBUG_GET_ONCE_NUM_OPTION(constellation_prior_gate_gap_ms, "CONSTELLATION_PRIOR_
@@ -41,7 +41,46 @@ index d60fb651c..f7b4c5f56 100644
  /*
   * A held controller is about an arm's length from the head, so a solve farther than this from the tracking origin is
   * more likely a bad correspondence than a real move and needs three agreeing exposures. Set down and walked away
-@@ -1535,7 +1558,9 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+@@ -115,6 +138,13 @@ DEBUG_GET_ONCE_NUM_OPTION(constellation_fast_shake_rad_s, "CONSTELLATION_FAST_SH
+ DEBUG_GET_ONCE_BOOL_OPTION(constellation_multicam_seed, "CONSTELLATION_MULTICAM_SEED", true)
+ DEBUG_GET_ONCE_NUM_OPTION(constellation_multicam_min_blobs, "CONSTELLATION_MULTICAM_MIN_BLOBS", 2)
+ DEBUG_GET_ONCE_NUM_OPTION(constellation_multicam_max_reproj_px, "CONSTELLATION_MULTICAM_MAX_REPROJ_PX", 6)
++/*
++ * RANSAC-PnP accepts any solve that matched more than four blobs, without looking at how well those blobs actually
++ * reproject (see kAlwaysTrustRansac). When the fusion prior drags the search into the wrong part of the image, the
++ * solver can latch onto unrelated blobs there and still be accepted. Reject a solve whose RMS reprojection error is
++ * worse than this, however many blobs it matched. 0 disables the check.
++ */
++DEBUG_GET_ONCE_NUM_OPTION(constellation_max_reproj_px, "CONSTELLATION_MAX_REPROJ_PX", 6)
+ 
+ // Unconditionally present to allow warning that the feature is not enabled.
+ DEBUG_GET_ONCE_BOOL_OPTION(constellation_tracker_enable_rerun, "CONSTELLATION_TRACKER_RERUN_ENABLE", false)
+@@ -650,6 +680,24 @@ Camera::tryDeviceBlobRecovery(Device *device,
+ 	 */
+ 	constexpr bool kAlwaysTrustRansac = true;
+ 
++	const double max_reproj_px = (double)debug_get_num_option_constellation_max_reproj_px();
++	double rms_reproj_px = 0.0;
++	if (score.matched_blobs > 0) {
++		rms_reproj_px = std::sqrt(score.reprojection_error / score.matched_blobs);
++	}
++	const bool reproj_ok = max_reproj_px <= 0.0 ||
++	                       (std::isfinite(rms_reproj_px) && rms_reproj_px <= max_reproj_px);
++	if (!reproj_ok) {
++		static std::atomic<uint64_t> bad_reproj[8];
++		const uint64_t n = ++bad_reproj[std::min<size_t>((size_t)device->id, 7)];
++		if (n <= 5 || (n & (n - 1)) == 0) {
++			CT_WARN(tracker,
++			        "Rejected solve #%" PRIu64 " of device %d: %.1f px RMS reprojection over %u blobs (limit %.1f px)",
++			        n, (int)device->id, rms_reproj_px, score.matched_blobs, max_reproj_px);
++		}
++		return false;
++	}
++
+ 	if ((kAlwaysTrustRansac && score.matched_blobs > 4) || POSE_HAS_FLAGS(&score, POSE_MATCH_GOOD)) {
+ 		CT_DEBUG(tracker, "Camera %p RANSAC-PnP recovered pose was good enough for device %d from %u blobs",
+ 		         (void *)this, device->id, sample.blob_count);
+@@ -1535,7 +1583,9 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
                            const CameraSample &sample,
                            Device *device,
                            const xrt_pose &Txr_world_device,
@@ -51,7 +90,7 @@ index d60fb651c..f7b4c5f56 100644
                            bool reacquire)
  {
  	const float jump_cm = (float)debug_get_num_option_constellation_jump_confirm_cm();
-@@ -1543,34 +1568,119 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+@@ -1543,34 +1593,119 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
  	const float agree_cm = (float)debug_get_num_option_constellation_jump_agree_cm();
  	const float agree_deg = (float)debug_get_num_option_constellation_jump_agree_deg();
  	const float head_max_cm = (float)debug_get_num_option_constellation_head_max_cm();
@@ -178,7 +217,7 @@ index d60fb651c..f7b4c5f56 100644
  	const bool same_exposure = pending.valid && std::abs(sample.timestamp_ns - pending.last_ns) <= kJumpSameExposureNs;
  	bool agrees = false;
  	if (pending.valid && !same_exposure) {
-@@ -1592,7 +1702,8 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+@@ -1592,7 +1727,8 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
  				CT_WARN(tracker,
  				        "Held solve #%" PRIu64 " of device %d: %.0f cm / %.0f deg from its last pose%s; waiting "
  				        "for another exposure",
@@ -188,7 +227,7 @@ index d60fb651c..f7b4c5f56 100644
  			} else {
  				CT_WARN(tracker,
  				        "Held solve #%" PRIu64 " of device %d: first pose, %s; waiting for another exposure", n,
-@@ -1624,7 +1735,8 @@ prior_gate_accepts(ConstellationTracker *tracker,
+@@ -1624,7 +1760,8 @@ prior_gate_accepts(ConstellationTracker *tracker,
                     Device *device,
                     const xrt_pose &Tcv_cam_device,
                     struct camera_model *cam_model,
@@ -198,7 +237,7 @@ index d60fb651c..f7b4c5f56 100644
  {
  	if (t_constellation_upstream_profile()) {
  		return true;
-@@ -1667,7 +1779,14 @@ prior_gate_accepts(ConstellationTracker *tracker,
+@@ -1667,7 +1804,14 @@ prior_gate_accepts(ConstellationTracker *tracker,
  	// The gate above is bypassed while re-acquiring, so a jump still has to survive confirmation before it may move
  	// the device (and become a keyframe). This also runs for an in-gate solve, where only the head distance can
  	// trigger it.
@@ -214,7 +253,7 @@ index d60fb651c..f7b4c5f56 100644
  		return false;
  	}
  
-@@ -1972,7 +2091,7 @@ Camera::pushPose(CameraSample &camera_sample,
+@@ -1972,7 +2116,7 @@ Camera::pushPose(CameraSample &camera_sample,
  	}
  
  	if (!prior_gate_accepts(tracker, camera_sample, device_state, device, Tcv_cam_device, &this->model,

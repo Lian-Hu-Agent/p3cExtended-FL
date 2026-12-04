@@ -32,7 +32,11 @@ Current patches:
     at the old limit until the prior-gate escape fired;
   - require a third exposure for a solve beyond `CONSTELLATION_HEAD_MAX_CM` that
     matched fewer than `CONSTELLATION_JUMP_FAR_MIN_LEDS` (6) LEDs, since those
-    depth-ambiguous answers produced the 1.2-1.5 m jumps in the logs.
+    depth-ambiguous answers produced the 1.2-1.5 m jumps in the logs;
+  - reject a solve whose RMS reprojection error exceeds
+    `CONSTELLATION_MAX_REPROJ_PX` (6). RANSAC-PnP otherwise accepts anything that
+    matched more than four blobs, so a prior that drags the blob search to the
+    wrong part of the image can produce a confident-looking wrong pose.
 
 After a sync, `git diff --stat upstream/main` should show only this directory and
 the local commits. A patch that upstream accepts is deleted from here.

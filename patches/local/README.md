@@ -37,6 +37,11 @@ Current patches:
     `CONSTELLATION_MAX_REPROJ_PX` (6). RANSAC-PnP otherwise accepts anything that
     matched more than four blobs, so a prior that drags the blob search to the
     wrong part of the image can produce a confident-looking wrong pose.
+  - upstream's wrist-flick fix now only calls a far pose a jump when re-acquiring
+    (`far_from_prior = reacquire && …`). The patch keeps the raw "moved far" test
+    for the anti-steal and IMU checks — a stolen ring shows up during continuous
+    tracking too — and uses upstream's condition for the exposure agreement, so a
+    real flick is still accepted without a third frame.
 
 After a sync, `git diff --stat upstream/main` should show only this directory and
 the local commits. A patch that upstream accepts is deleted from here.

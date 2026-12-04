@@ -1,5 +1,5 @@
 diff --git a/src/xrt/tracking/constellation/t_constellation_tracker.cpp b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
-index d60fb651c..9e1b192c8 100644
+index 8ec021b86..3f2eaf74d 100644
 --- a/src/xrt/tracking/constellation/t_constellation_tracker.cpp
 +++ b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
 @@ -64,7 +64,7 @@ DEBUG_GET_ONCE_NUM_OPTION(constellation_prior_gate_gap_ms, "CONSTELLATION_PRIOR_
@@ -90,7 +90,7 @@ index d60fb651c..9e1b192c8 100644
                            bool reacquire)
  {
  	const float jump_cm = (float)debug_get_num_option_constellation_jump_confirm_cm();
-@@ -1543,34 +1593,119 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+@@ -1543,35 +1593,123 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
  	const float agree_cm = (float)debug_get_num_option_constellation_jump_agree_cm();
  	const float agree_deg = (float)debug_get_num_option_constellation_jump_agree_deg();
  	const float head_max_cm = (float)debug_get_num_option_constellation_head_max_cm();
@@ -120,9 +120,16 @@ index d60fb651c..9e1b192c8 100644
  		moved_deg = quat_angle_deg(last.orientation, Txr_world_device.orientation);
  	}
  
- 	const bool far_from_prior = jump_cm > 0.0f && ((moved_cm >= 0.0f && moved_cm > jump_cm) ||
- 	                                               (moved_deg >= 0.0f && moved_deg > jump_deg));
-+	const bool jump_candidate = reacquire || far_from_prior;
+-	const bool far_from_prior = reacquire && jump_cm > 0.0f &&
+-	                            ((moved_cm >= 0.0f && moved_cm > jump_cm) ||
+-	                             (moved_deg >= 0.0f && moved_deg > jump_deg));
++	// Upstream only treats a far pose as suspicious when re-acquiring: a fast wrist flick during continuous tracking is a
++	// real move, not a jump. The anti-steal and IMU checks below still have to see tracked jumps, so keep the raw "moved
++	// far" test for them and gate the exposure agreement on upstream's condition.
++	const bool moved_far = jump_cm > 0.0f && ((moved_cm >= 0.0f && moved_cm > jump_cm) ||
++	                                          (moved_deg >= 0.0f && moved_deg > jump_deg));
++	const bool far_from_prior = reacquire && moved_far;
++	const bool jump_candidate = reacquire || moved_far;
 +
 +	// A jump that lands on the other controller is a stolen ring, not a movement: the two LED models are exact
 +	// mirrors, so one hand's ring solves as the other's displaced pose. The tracked path reaches this confirmation
@@ -217,7 +224,7 @@ index d60fb651c..9e1b192c8 100644
  	const bool same_exposure = pending.valid && std::abs(sample.timestamp_ns - pending.last_ns) <= kJumpSameExposureNs;
  	bool agrees = false;
  	if (pending.valid && !same_exposure) {
-@@ -1592,7 +1727,8 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+@@ -1593,7 +1731,8 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
  				CT_WARN(tracker,
  				        "Held solve #%" PRIu64 " of device %d: %.0f cm / %.0f deg from its last pose%s; waiting "
  				        "for another exposure",
@@ -227,7 +234,7 @@ index d60fb651c..9e1b192c8 100644
  			} else {
  				CT_WARN(tracker,
  				        "Held solve #%" PRIu64 " of device %d: first pose, %s; waiting for another exposure", n,
-@@ -1624,7 +1760,8 @@ prior_gate_accepts(ConstellationTracker *tracker,
+@@ -1625,7 +1764,8 @@ prior_gate_accepts(ConstellationTracker *tracker,
                     Device *device,
                     const xrt_pose &Tcv_cam_device,
                     struct camera_model *cam_model,
@@ -237,7 +244,7 @@ index d60fb651c..9e1b192c8 100644
  {
  	if (t_constellation_upstream_profile()) {
  		return true;
-@@ -1667,7 +1804,14 @@ prior_gate_accepts(ConstellationTracker *tracker,
+@@ -1668,7 +1808,14 @@ prior_gate_accepts(ConstellationTracker *tracker,
  	// The gate above is bypassed while re-acquiring, so a jump still has to survive confirmation before it may move
  	// the device (and become a keyframe). This also runs for an in-gate solve, where only the head distance can
  	// trigger it.
@@ -253,7 +260,7 @@ index d60fb651c..9e1b192c8 100644
  		return false;
  	}
  
-@@ -1972,7 +2116,7 @@ Camera::pushPose(CameraSample &camera_sample,
+@@ -1973,7 +2120,7 @@ Camera::pushPose(CameraSample &camera_sample,
  	}
  
  	if (!prior_gate_accepts(tracker, camera_sample, device_state, device, Tcv_cam_device, &this->model,

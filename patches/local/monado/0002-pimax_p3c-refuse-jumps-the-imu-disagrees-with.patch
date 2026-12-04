@@ -1,5 +1,5 @@
 diff --git a/src/xrt/tracking/constellation/t_constellation_tracker.cpp b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
-index 8ec021b86..734f79a35 100644
+index 8ec021b86..2a67626f0 100644
 --- a/src/xrt/tracking/constellation/t_constellation_tracker.cpp
 +++ b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
 @@ -64,7 +64,7 @@ DEBUG_GET_ONCE_NUM_OPTION(constellation_prior_gate_gap_ms, "CONSTELLATION_PRIOR_
@@ -428,7 +428,7 @@ index 8ec021b86..734f79a35 100644
  		return true;
  	}
  	const int64_t startup_ns = debug_get_num_option_constellation_prior_gate_startup_s() * U_TIME_1S_IN_NS;
-@@ -1786,6 +2018,26 @@ prior_gate_accepts(ConstellationTracker *tracker,
+@@ -1786,6 +2018,31 @@ prior_gate_accepts(ConstellationTracker *tracker,
  			}
  		}
  	}
@@ -439,6 +439,9 @@ index 8ec021b86..734f79a35 100644
 +	 * bound it by time as well and let the same reset path recover the device.
 +	 */
 +	bool escaped_by_time = false;
++	// Report what actually happened: the count and the span, not the threshold that was crossed.
++	uint32_t streak_count = 0;
++	int64_t streak_span_ms = 0;
 +	{
 +		std::lock_guard<std::mutex> lock(streak_mutex);
 +		RejectStreak &st = streaks[slot];
@@ -446,6 +449,8 @@ index 8ec021b86..734f79a35 100644
 +			st.first_reject_ns = sample.timestamp_ns;
 +		}
 +		st.rejects++;
++		streak_count = st.rejects;
++		streak_span_ms = (sample.timestamp_ns - st.first_reject_ns) / U_TIME_1MS_IN_NS;
 +		escaped_by_time =
 +		    st.rejects >= kRejectEscapeCount && sample.timestamp_ns - st.first_reject_ns >= kRejectEscapeNs;
 +	}
@@ -455,7 +460,7 @@ index 8ec021b86..734f79a35 100644
  	if (escaped) {
  		if (reacquire_lands_on_other_device(tracker, sample, device_state, device, Txr_world_device, cam_model, gap_ns,
  		                                    true)) {
-@@ -1795,10 +2047,23 @@ prior_gate_accepts(ConstellationTracker *tracker,
+@@ -1795,10 +2052,23 @@ prior_gate_accepts(ConstellationTracker *tracker,
  		static std::atomic<uint64_t> escapes[8];
  		const uint64_t e = ++escapes[slot];
  		if (e <= 5 || (e & (e - 1)) == 0) {
@@ -466,9 +471,9 @@ index 8ec021b86..734f79a35 100644
 +			if (escaped_by_time) {
 +				CT_WARN(tracker,
 +				        "Prior of device %d lost (#%" PRIu64
-+				        "): %u solves rejected over more than a second "
-+				        "without agreeing (last %.0f deg / %.0f cm away); resetting its fusion",
-+				        (int)device->id, e, kRejectEscapeCount, angle_deg, dist_cm);
++				        "): %u solves rejected over %" PRIi64
++				        " ms without agreeing (last %.0f deg / %.0f cm away); resetting its fusion",
++				        (int)device->id, e, streak_count, streak_span_ms, angle_deg, dist_cm);
 +			} else {
 +				CT_WARN(tracker,
 +				        "Prior of device %d lost (#%" PRIu64 "): %" PRIi64
@@ -483,7 +488,7 @@ index 8ec021b86..734f79a35 100644
  		}
  		prior_lost[lost_slot].store(true);
  		if (device->sensor_fusion) {
-@@ -1973,7 +2238,7 @@ Camera::pushPose(CameraSample &camera_sample,
+@@ -1973,7 +2243,7 @@ Camera::pushPose(CameraSample &camera_sample,
  	}
  
  	if (!prior_gate_accepts(tracker, camera_sample, device_state, device, Tcv_cam_device, &this->model,

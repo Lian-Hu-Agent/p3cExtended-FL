@@ -123,8 +123,11 @@ p3c-roommap setup capture --map room/ --calib calib.json --apply
   (default 20) while you look around; `--min-frames` (default 3) frames must agree.
 - After it recognizes the room, stand still at the centre; the head pose is read after
   `--stand-seconds` (default 5) and becomes the play-area centre (x/z) and forward (yaw).
-- The floor is the lowest supported horizontal layer in the map points (0.4-2.1 m below the head);
-  `--floor Y` overrides it.
+- The floor is the lowest supported horizontal layer in the map points (0.7-2.2 m below the head,
+  at least 0.7 m² of extent); `--floor Y` overrides it. `setup capture` prints the layer it picked
+  (support, extent), any higher layers it passed over, and the resulting head height — check that
+  height against your own, because the error in the floor is exactly that difference. To correct it
+  without re-capturing: `--floor <old floor> + (<your height> - <printed head height>)`.
 - The play area is the free rectangle around the centre from the map points (0.4 m growing in 5 cm
   steps up to 2.5 m per side, stopping at walls/furniture); `--width`/`--depth` override it.
 - `--apply` writes `$XDG_RUNTIME_DIR/pimax-anchor.offset` with

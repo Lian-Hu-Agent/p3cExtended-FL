@@ -29,7 +29,10 @@ Current patches:
     stopped the 130-170 deg flips seen in the 2026-12-04 logs;
   - raise `CONSTELLATION_PRIOR_GATE_TILT_DEG` from 20 to 30, because the left
     controller's fused tilt sat at 21-26 deg and every optical solve was rejected
-    at the old limit until the prior-gate escape fired.
+    at the old limit until the prior-gate escape fired;
+  - require a third exposure for a solve beyond `CONSTELLATION_HEAD_MAX_CM` that
+    matched fewer than `CONSTELLATION_JUMP_FAR_MIN_LEDS` (6) LEDs, since those
+    depth-ambiguous answers produced the 1.2-1.5 m jumps in the logs.
 
 After a sync, `git diff --stat upstream/main` should show only this directory and
 the local commits. A patch that upstream accepts is deleted from here.

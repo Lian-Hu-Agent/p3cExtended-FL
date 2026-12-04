@@ -1,5 +1,5 @@
 diff --git a/src/xrt/tracking/constellation/t_constellation_tracker.cpp b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
-index d60fb651c..32f7f5001 100644
+index d60fb651c..f7b4c5f56 100644
 --- a/src/xrt/tracking/constellation/t_constellation_tracker.cpp
 +++ b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
 @@ -64,7 +64,7 @@ DEBUG_GET_ONCE_NUM_OPTION(constellation_prior_gate_gap_ms, "CONSTELLATION_PRIOR_
@@ -11,7 +11,7 @@ index d60fb651c..32f7f5001 100644
  // Covariance-scaled prior gate (multiplier on 1-sigma prior uncertainty); 0 disables scaling and uses fixed DEG/CM.
  DEBUG_GET_ONCE_NUM_OPTION(constellation_prior_gate_cov_sigma, "CONSTELLATION_PRIOR_GATE_COV_SIGMA", 4)
  DEBUG_GET_ONCE_NUM_OPTION(constellation_prior_gate_min_deg, "CONSTELLATION_PRIOR_GATE_MIN_DEG", 25)
-@@ -99,6 +99,23 @@ DEBUG_GET_ONCE_NUM_OPTION(constellation_jump_confirm_deg, "CONSTELLATION_JUMP_CO
+@@ -99,6 +99,29 @@ DEBUG_GET_ONCE_NUM_OPTION(constellation_jump_confirm_deg, "CONSTELLATION_JUMP_CO
  // Two solves are the same candidate when they agree within this.
  DEBUG_GET_ONCE_NUM_OPTION(constellation_jump_agree_cm, "CONSTELLATION_JUMP_AGREE_CM", 5)
  DEBUG_GET_ONCE_NUM_OPTION(constellation_jump_agree_deg, "CONSTELLATION_JUMP_AGREE_DEG", 5)
@@ -22,6 +22,12 @@ index d60fb651c..32f7f5001 100644
 + * tested and only when it moves towards the other device, so two hands held close together still track. 0 disables.
 + */
 +DEBUG_GET_ONCE_NUM_OPTION(constellation_jump_exclude_cm, "CONSTELLATION_JUMP_EXCLUDE_CM", 6)
++/*
++ * A solve that lands beyond CONSTELLATION_HEAD_MAX_CM with fewer than this many LEDs is a depth-ambiguous answer, not a
++ * hand: the 2026-12-04 logs show 1.2-1.5 m jumps confirmed by two exposures from 3-5 blobs. Those need a third,
++ * independent exposure. 0 disables.
++ */
++DEBUG_GET_ONCE_NUM_OPTION(constellation_jump_far_min_leds, "CONSTELLATION_JUMP_FAR_MIN_LEDS", 6)
 +/*
 + * Agreement between exposures is not enough: a mirrored ring or a depth-flipped solve lands on the same wrong pose in
 + * every exposure and is perfectly self-consistent (2026-12-04: device 0 moved 18 cm / 92 deg in 2 exposures, i.e.
@@ -35,15 +41,17 @@ index d60fb651c..32f7f5001 100644
  /*
   * A held controller is about an arm's length from the head, so a solve farther than this from the tracking origin is
   * more likely a bad correspondence than a real move and needs three agreeing exposures. Set down and walked away
-@@ -1535,6 +1552,7 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+@@ -1535,7 +1558,9 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
                            const CameraSample &sample,
                            Device *device,
                            const xrt_pose &Txr_world_device,
 +                          const std::optional<xrt_pose> &Txr_world_device_prior,
                            const std::optional<xrt_pose> &Txr_world_origin,
++                          uint32_t matched_blobs,
                            bool reacquire)
  {
-@@ -1543,28 +1561,109 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+ 	const float jump_cm = (float)debug_get_num_option_constellation_jump_confirm_cm();
+@@ -1543,34 +1568,119 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
  	const float agree_cm = (float)debug_get_num_option_constellation_jump_agree_cm();
  	const float agree_deg = (float)debug_get_num_option_constellation_jump_agree_deg();
  	const float head_max_cm = (float)debug_get_num_option_constellation_head_max_cm();
@@ -152,6 +160,10 @@ index d60fb651c..32f7f5001 100644
  	// confirm each of those would throw away two of every three solves.
 -	const bool head_suspicious = far_from_head && (reacquire || far_from_prior);
 +	const bool head_suspicious = far_from_head && jump_candidate;
++	// Beyond arm's reach with only a handful of LEDs is a depth-ambiguous solve; make it prove itself for longer.
++	const int64_t far_min_leds = debug_get_num_option_constellation_jump_far_min_leds();
++	const bool far_weak =
++	    far_min_leds > 0 && far_from_head && jump_candidate && matched_blobs < (uint32_t)far_min_leds;
 +
 +	std::unique_lock<os::Mutex> lock(device->data_lock);
 +	auto &pending = device->locked_data.pending_jump;
@@ -159,7 +171,34 @@ index d60fb651c..32f7f5001 100644
  	if (!far_from_prior && !head_suspicious) {
  		pending.valid = false;
  		return true;
-@@ -1667,7 +1766,13 @@ prior_gate_accepts(ConstellationTracker *tracker,
+ 	}
+ 
+-	const uint32_t needed = head_suspicious ? 3u : 2u;
++	const uint32_t needed = (head_suspicious || far_weak) ? 3u : 2u;
+ 	const bool same_exposure = pending.valid && std::abs(sample.timestamp_ns - pending.last_ns) <= kJumpSameExposureNs;
+ 	bool agrees = false;
+ 	if (pending.valid && !same_exposure) {
+@@ -1592,7 +1702,8 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+ 				CT_WARN(tracker,
+ 				        "Held solve #%" PRIu64 " of device %d: %.0f cm / %.0f deg from its last pose%s; waiting "
+ 				        "for another exposure",
+-				        n, (int)device->id, moved_cm, moved_deg, head_suspicious ? ", beyond arm's reach" : "");
++				        n, (int)device->id, moved_cm, moved_deg,
++				        head_suspicious ? (far_weak ? ", beyond arm's reach on few LEDs" : ", beyond arm's reach") : "");
+ 			} else {
+ 				CT_WARN(tracker,
+ 				        "Held solve #%" PRIu64 " of device %d: first pose, %s; waiting for another exposure", n,
+@@ -1624,7 +1735,8 @@ prior_gate_accepts(ConstellationTracker *tracker,
+                    Device *device,
+                    const xrt_pose &Tcv_cam_device,
+                    struct camera_model *cam_model,
+-                   const std::optional<xrt_pose> &Txr_world_origin)
++                   const std::optional<xrt_pose> &Txr_world_origin,
++                   uint32_t matched_blobs)
+ {
+ 	if (t_constellation_upstream_profile()) {
+ 		return true;
+@@ -1667,7 +1779,14 @@ prior_gate_accepts(ConstellationTracker *tracker,
  	// The gate above is bypassed while re-acquiring, so a jump still has to survive confirmation before it may move
  	// the device (and become a keyframe). This also runs for an in-gate solve, where only the head distance can
  	// trigger it.
@@ -170,7 +209,17 @@ index d60fb651c..32f7f5001 100644
 +	                               Txr_world_device,
 +	                               device_state.Txr_world_device_prior,
 +	                               Txr_world_origin,
++	                               matched_blobs,
 +	                               reacquire)) {
  		return false;
  	}
  
+@@ -1972,7 +2091,7 @@ Camera::pushPose(CameraSample &camera_sample,
+ 	}
+ 
+ 	if (!prior_gate_accepts(tracker, camera_sample, device_state, device, Tcv_cam_device, &this->model,
+-	                        Txr_world_origin)) {
++	                        Txr_world_origin, score.matched_blobs)) {
+ 		restore_rejected_blobs();
+ 		return false;
+ 	}

@@ -17,13 +17,19 @@ Current patches:
 - `0001-pimax_p3c-drain-the-haptic-queue-every-poll.patch` — send up to eight
   queued haptic frames per command poll instead of one, so a continuous effect
   does not arrive ~160 ms late behind a full 16-frame queue.
-- `0002-pimax_p3c-refuse-jumps-the-imu-disagrees-with.patch` — compare a jump
-  candidate with the fused IMU prediction and (when enabled) refuse it. Agreement
-  between exposures alone cannot reject a mirrored or depth-flipped solve, which
-  is what makes a controller fly across the room. Only jumps are checked, and the
-  veto is off by default (`CONSTELLATION_JUMP_IMU_DEG=0`): enforcing it refused
-  real re-acquisitions after an occlusion and made the controllers disappear. With
-  it off it only logs `Would refuse ...` so the angle distribution can be measured.
+- `0002-pimax_p3c-refuse-jumps-the-imu-disagrees-with.patch` — three related
+  guards on the tracked jump path:
+  - refuse a jump whose orientation disagrees with the fused IMU prediction
+    (`CONSTELLATION_JUMP_IMU_DEG`, off by default; it only logs `Would refuse`
+    because enforcing it refused real re-acquisitions and the controllers
+    disappeared);
+  - refuse a jump that lands within `CONSTELLATION_JUMP_EXCLUDE_CM` (6) of the
+    other tracked controller — the two LED models are exact mirrors, so one
+    hand's ring solves as the other's displaced pose. This is the guard that
+    stopped the 130-170 deg flips seen in the 2026-12-04 logs;
+  - raise `CONSTELLATION_PRIOR_GATE_TILT_DEG` from 20 to 30, because the left
+    controller's fused tilt sat at 21-26 deg and every optical solve was rejected
+    at the old limit until the prior-gate escape fired.
 
 After a sync, `git diff --stat upstream/main` should show only this directory and
 the local commits. A patch that upstream accepts is deleted from here.

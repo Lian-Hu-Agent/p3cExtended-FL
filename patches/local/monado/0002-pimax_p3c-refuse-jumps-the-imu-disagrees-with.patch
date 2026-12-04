@@ -1,11 +1,27 @@
 diff --git a/src/xrt/tracking/constellation/t_constellation_tracker.cpp b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
-index d60fb651c..727a93c1a 100644
+index d60fb651c..32f7f5001 100644
 --- a/src/xrt/tracking/constellation/t_constellation_tracker.cpp
 +++ b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
-@@ -99,6 +99,16 @@ DEBUG_GET_ONCE_NUM_OPTION(constellation_jump_confirm_deg, "CONSTELLATION_JUMP_CO
+@@ -64,7 +64,7 @@ DEBUG_GET_ONCE_NUM_OPTION(constellation_prior_gate_gap_ms, "CONSTELLATION_PRIOR_
+ DEBUG_GET_ONCE_NUM_OPTION(constellation_deep_search_delay_ms, "CONSTELLATION_DEEP_SEARCH_DELAY_MS", 200)
+ DEBUG_GET_ONCE_NUM_OPTION(constellation_deep_search_min_fails, "CONSTELLATION_DEEP_SEARCH_MIN_FAILS", 2)
+ // Separate gravity-aligned tilt gate (deg) to reject near-planar LED ring flips tighter than yaw; 0 disables it.
+-DEBUG_GET_ONCE_NUM_OPTION(constellation_prior_gate_tilt_deg, "CONSTELLATION_PRIOR_GATE_TILT_DEG", 20)
++DEBUG_GET_ONCE_NUM_OPTION(constellation_prior_gate_tilt_deg, "CONSTELLATION_PRIOR_GATE_TILT_DEG", 30)
+ // Covariance-scaled prior gate (multiplier on 1-sigma prior uncertainty); 0 disables scaling and uses fixed DEG/CM.
+ DEBUG_GET_ONCE_NUM_OPTION(constellation_prior_gate_cov_sigma, "CONSTELLATION_PRIOR_GATE_COV_SIGMA", 4)
+ DEBUG_GET_ONCE_NUM_OPTION(constellation_prior_gate_min_deg, "CONSTELLATION_PRIOR_GATE_MIN_DEG", 25)
+@@ -99,6 +99,23 @@ DEBUG_GET_ONCE_NUM_OPTION(constellation_jump_confirm_deg, "CONSTELLATION_JUMP_CO
  // Two solves are the same candidate when they agree within this.
  DEBUG_GET_ONCE_NUM_OPTION(constellation_jump_agree_cm, "CONSTELLATION_JUMP_AGREE_CM", 5)
  DEBUG_GET_ONCE_NUM_OPTION(constellation_jump_agree_deg, "CONSTELLATION_JUMP_AGREE_DEG", 5)
++/*
++ * A jump that lands within this of the other controller is a stolen ring, not a movement: the two LED models are exact
++ * mirrors, so the left ring solves as a displaced right one and vice versa. The re-acquisition path already refuses
++ * that; the tracked path reaches jump confirmation instead, where the prior gate is bypassed. Only a re-orientation is
++ * tested and only when it moves towards the other device, so two hands held close together still track. 0 disables.
++ */
++DEBUG_GET_ONCE_NUM_OPTION(constellation_jump_exclude_cm, "CONSTELLATION_JUMP_EXCLUDE_CM", 6)
 +/*
 + * Agreement between exposures is not enough: a mirrored ring or a depth-flipped solve lands on the same wrong pose in
 + * every exposure and is perfectly self-consistent (2026-12-04: device 0 moved 18 cm / 92 deg in 2 exposures, i.e.
@@ -19,7 +35,7 @@ index d60fb651c..727a93c1a 100644
  /*
   * A held controller is about an arm's length from the head, so a solve farther than this from the tracking origin is
   * more likely a bad correspondence than a real move and needs three agreeing exposures. Set down and walked away
-@@ -1535,6 +1545,7 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+@@ -1535,6 +1552,7 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
                            const CameraSample &sample,
                            Device *device,
                            const xrt_pose &Txr_world_device,
@@ -27,10 +43,76 @@ index d60fb651c..727a93c1a 100644
                            const std::optional<xrt_pose> &Txr_world_origin,
                            bool reacquire)
  {
-@@ -1560,6 +1571,40 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+@@ -1543,28 +1561,109 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+ 	const float agree_cm = (float)debug_get_num_option_constellation_jump_agree_cm();
+ 	const float agree_deg = (float)debug_get_num_option_constellation_jump_agree_deg();
+ 	const float head_max_cm = (float)debug_get_num_option_constellation_head_max_cm();
+-	if (jump_cm <= 0.0f && head_max_cm <= 0.0f) {
++	const int64_t jump_exclude_cm = debug_get_num_option_constellation_jump_exclude_cm();
++	if (jump_cm <= 0.0f && head_max_cm <= 0.0f && jump_exclude_cm <= 0) {
+ 		return true;
+ 	}
+ 
+-	std::unique_lock<os::Mutex> lock(device->data_lock);
+-	auto &pending = device->locked_data.pending_jump;
++	// Snapshot our own last pose and let the lock go: the cross-device check below takes another device's lock, and
++	// nesting the two would deadlock two cameras solving mirrored devices against each other.
++	std::optional<DeviceLastPose> self_last;
++	{
++		std::unique_lock<os::Mutex> lock(device->data_lock);
++		self_last = device->locked_data.last_known_pose;
++	}
+ 
+ 	float moved_cm = -1.0f;
+ 	float moved_deg = -1.0f;
+-	if (device->locked_data.last_known_pose) {
+-		const xrt_pose &last = device->locked_data.last_known_pose->Txr_world_device;
++	if (self_last.has_value()) {
++		const xrt_pose &last = self_last->Txr_world_device;
+ 		moved_cm = m_vec3_len(Txr_world_device.position - last.position) * 100.0f;
+ 		moved_deg = quat_angle_deg(last.orientation, Txr_world_device.orientation);
+ 	}
  
  	const bool far_from_prior = jump_cm > 0.0f && ((moved_cm >= 0.0f && moved_cm > jump_cm) ||
  	                                               (moved_deg >= 0.0f && moved_deg > jump_deg));
++	const bool jump_candidate = reacquire || far_from_prior;
++
++	// A jump that lands on the other controller is a stolen ring, not a movement: the two LED models are exact
++	// mirrors, so one hand's ring solves as the other's displaced pose. The tracked path reaches this confirmation
++	// instead of the prior gate's anti-steal check, so repeat the proximity rule here. Only a re-orientation is
++	// tested, and only when it moves towards the other device, so two hands held close together still track.
++	if (jump_exclude_cm > 0 && jump_candidate && (reacquire || (moved_deg >= 0.0f && moved_deg > jump_deg))) {
++		const int64_t gap_ns = debug_get_num_option_constellation_prior_gate_gap_ms() * U_TIME_1MS_IN_NS;
++		for (const std::unique_ptr<Device> &other : tracker->devices) {
++			if (other.get() == device) {
++				continue;
++			}
++			std::optional<DeviceLastPose> other_last;
++			{
++				std::unique_lock<os::Mutex> lock(other->data_lock);
++				other_last = other->locked_data.last_known_pose;
++			}
++			if (!other_last.has_value() || sample.timestamp_ns - other_last->timestamp_ns > gap_ns) {
++				continue;
++			}
++			const float dist_to_other_cm =
++			    m_vec3_len(Txr_world_device.position - other_last->Txr_world_device.position) * 100.0f;
++			const bool closer_than_prior = moved_cm < 0.0f || dist_to_other_cm < moved_cm;
++			if (dist_to_other_cm <= (float)jump_exclude_cm && closer_than_prior) {
++				static std::atomic<uint64_t> jump_refused[8];
++				const size_t jump_slot = std::min<size_t>((size_t)device->id, 7);
++				const uint64_t n = ++jump_refused[jump_slot];
++				if (n <= 5 || (n & (n - 1)) == 0) {
++					CT_WARN(tracker,
++					        "Refused jump #%" PRIu64 " of device %d: %.0f cm from tracked device %d (limit %" PRId64
++					        " cm); the ring belongs to the other controller",
++					        n, (int)device->id, dist_to_other_cm, (int)other->id, jump_exclude_cm);
++				}
++				return false;
++			}
++		}
++	}
++
 +	// The gyro veto: a self-consistent wrong solve is the one thing the exposure agreement below cannot catch, and
 +	// only a jump can be one - ordinary tracking is never second-guessed. Off by default: with it enforcing, a stale
 +	// IMU prediction during an occlusion refused the real re-acquisition and the controllers blinked out. It still
@@ -39,9 +121,8 @@ index d60fb651c..727a93c1a 100644
 +	const int64_t imu_window_s = debug_get_num_option_constellation_jump_imu_window_s();
 +	const bool imu_enforced = imu_deg > 0;
 +	const int64_t imu_limit = imu_enforced ? imu_deg : 60;
-+	if ((reacquire || far_from_prior) && imu_window_s > 0 && Txr_world_device_prior.has_value() &&
-+	    device->locked_data.last_known_pose.has_value()) {
-+		const int64_t gap_ns = sample.timestamp_ns - device->locked_data.last_known_pose->timestamp_ns;
++	if (jump_candidate && imu_window_s > 0 && Txr_world_device_prior.has_value() && self_last.has_value()) {
++		const int64_t gap_ns = sample.timestamp_ns - self_last->timestamp_ns;
 +		if (gap_ns > 0 && gap_ns <= imu_window_s * U_TIME_1S_IN_NS) {
 +			const float imu_moved_deg =
 +			    quat_angle_deg(Txr_world_device_prior->orientation, Txr_world_device.orientation);
@@ -68,7 +149,17 @@ index d60fb651c..727a93c1a 100644
  	const bool far_from_head = head_max_cm > 0.0f && Txr_world_origin.has_value() &&
  	                           m_vec3_len(Txr_world_device.position - Txr_world_origin->position) * 100.0f > head_max_cm;
  	// Only a *new* far pose is suspicious: a controller resting across the room is far on every frame, and making it
-@@ -1667,7 +1712,13 @@ prior_gate_accepts(ConstellationTracker *tracker,
+ 	// confirm each of those would throw away two of every three solves.
+-	const bool head_suspicious = far_from_head && (reacquire || far_from_prior);
++	const bool head_suspicious = far_from_head && jump_candidate;
++
++	std::unique_lock<os::Mutex> lock(device->data_lock);
++	auto &pending = device->locked_data.pending_jump;
++
+ 	if (!far_from_prior && !head_suspicious) {
+ 		pending.valid = false;
+ 		return true;
+@@ -1667,7 +1766,13 @@ prior_gate_accepts(ConstellationTracker *tracker,
  	// The gate above is bypassed while re-acquiring, so a jump still has to survive confirmation before it may move
  	// the device (and become a keyframe). This also runs for an in-gate solve, where only the head distance can
  	// trigger it.

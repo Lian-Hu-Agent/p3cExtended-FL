@@ -50,6 +50,13 @@ Current patches:
     for the anti-steal and IMU checks — a stolen ring shows up during continuous
     tracking too — and uses upstream's condition for the exposure agreement, so a
     real flick is still accepted without a third frame.
+  - the prior escape may only anchor on a solve worth trusting:
+    `CONSTELLATION_ESCAPE_MIN_BLOBS` (4), `CONSTELLATION_ESCAPE_MAX_REPROJ_PX`
+    (3), the gyro check and arm's reach. Refusing leaves the fusion alone, so
+    the coast/hold logic reports the device as untracked instead of placing it
+    somewhere wrong. `CONSTELLATION_ESCAPE_HOLD_S` (5) drops every test in this
+    block after that long without one qualifying solve, so a hard case still
+    recovers rather than staying frozen;
   - escaped solves are the *only* way a pose moves without a confirmed jump
     (`Accepted confirmed jump` was 0 in the 2026-12-05 session while six escapes
     fired), so the escape must not be able to reach a solve the gyro veto refused.

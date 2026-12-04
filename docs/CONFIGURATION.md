@@ -58,6 +58,7 @@ Do **not** set `XRT_COMPOSITOR_DESIRED_MODE`.
 | `PIMAX_ROOMMAP_MIN_POINTS` | Minimum triangulated 3D points required to save/keep a room map | `100` |
 | `PIMAX_ROOMMAP_BIN`, `_MAP`, `_CALIB` | Override `p3c-roommap` binary, map directory, or `calibration.json` path | Auto-resolved |
 | `PIMAX_SLAM` | Inside-out Basalt SLAM (`1` / `0`; auto-disabled with Lighthouse faceplate) | `1` |
+| `PIMAX_CAMERA_HZ` | Tracking camera sensor rate (`60` = 30 Hz SLAM + 30 Hz controller IR, `50` = 25 Hz each for 50 Hz mains anti-flicker) | `60` |
 | `PIMAX_LIGHTHOUSE` | Enable SteamVR Watchman tracking when a Lighthouse faceplate is attached (`1` / `0`) | `1` |
 
 ---

@@ -1,11 +1,11 @@
 # Sources this setup is built from. scripts/install.sh reads the monado, basalt, pimax-configs and envision
 # lines (columns: name, url, "branch <name>", full commit) and checks them out under src/ directly from our
 # GitLab forks; the rest are recorded for reference.
-monado        https://gitlab.freedesktop.org/DByte308/monado-p-3-c-extended.git   branch pimax-linux  ec5e2da8ddcefa116063e17410636eec55751b22  (BSL-1.0; fork of monado/monado via ultradev/monado pimax_p3c)
+monado        https://gitlab.freedesktop.org/DByte308/monado-p-3-c-extended.git   branch pimax-linux  c52f1203c2cad659a30aa9a016425cb9237e86fa  (BSL-1.0; fork of monado/monado via ultradev/monado pimax_p3c)
 basalt        https://gitlab.freedesktop.org/DByte308/basalt-p-3-c-extended.git   branch pimax        709631d77483dc402de5e7bc77f1b8dfed24c6d2  (BSD-3-Clause; fork of ultradev/basalt; VIT 2.1.0; with submodules)
 pimax-protocol https://gitlab.freedesktop.org/ultradev/pimax-protocol.git          rev 83274fa29a99ccddb1819da7415677a4b3589ede  (no licence file; fetched by cargo, pinned in the driver's Cargo.toml)
 pimax-configs https://gitlab.com/notfranko/pimax-configs.git                       branch main         0a0fdccc0cd69821dddf7d4a3e8fcc942e45328c  (headset display/controller configs)
-envision      https://gitlab.com/DByte308/envision-p-3-c-extended.git              branch pimax        8f06394fab86f2ddb6eb1a3626b7bafa23639291  (AGPL-3.0; fork of gabmus/envision; installed as envision-pimax)
+envision      https://gitlab.com/DByte308/envision-p-3-c-extended.git              branch pimax        40c76adf80313e1d6537936a7ec29064a86a3804  (AGPL-3.0; fork of gabmus/envision; installed as envision-pimax)
 linux         vanilla linux-7.3.1 + patches/kernel/0001  (GPL-2.0)  -> 7.3.1-pimaxq
-wayvr         GitHub release v26.8.0 AppImage
+wayvr         GitHub release v26.12.0 AppImage
 xrizer        GitHub release v0.6

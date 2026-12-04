@@ -93,7 +93,8 @@ Settings marked **Applies live** update immediately without restarting; others r
   - Use **Auto-IPD** for one-click motorized lens IPD alignment (58–72 mm), or adjust manually (**applies live**).
   - Run in-headset eye-tracking calibration (`pimax-et-calibrate`) to save `PIMAX_EYE_CALIB` for accurate `XR_EXT_eye_gaze_interaction` and gaze-steered quad-view foveated rendering (`PIMAX_FOVEATION`, defaults to `25°` inset / `40%` periphery).
 - **Audio**:
-  - Audio endpoints (such as `Pimax Crystal Super DMAS Speakers` via `pro-audio`) appear only while `monado-service` is running and the headset is awake. Automatic audio switching in Envision requires `pactl`.
+  - Audio endpoints (`Pimax Crystal Super DMAS Speakers`, `Pimax Dream Air Speakers`, `Pimax Dream Air SE Speakers`) appear only while `monado-service` is running and the headset is awake.
+  - On Crystal Super (`34a4:0040`), Dream Air (`34a4:0044`), and Dream Air SE (`34a4:0042`), PipeWire defaults to a mic-only profile that hides the speakers until unlocked via **`Pro Audio`**. `install.sh` installs `config/51-pimax-crystal-audio.conf` to `~/.config/wireplumber/wireplumber.conf.d/` to switch them automatically (run `systemctl --user restart wireplumber` after installing, or unlock manually as shown under Troubleshooting). Automatic audio switching in Envision requires `pactl`.
 
 ---
 
@@ -120,5 +121,8 @@ scripts/install.sh --udev --system
 
 - **Black screen on NVIDIA (`VK_ERROR_UNKNOWN`)**: desktop monitors are occupying non-adjacent CRTCs, leaving no adjacent pair for `2Heads1OR`. Disable one desktop monitor, start Envision, then re-enable it.
 - **Tracking won't settle / drifts in dark rooms**: inside-out optical tracking needs visible features — turn on room lighting or an 850 nm IR illuminator. If SLAM ever diverges, the runaway watchdog recovers automatically while keeping floor/heading.
-- **No sound on headset**: confirm the XR session is started and the headset proximity/awake state is active; verify `~/.config/wireplumber/wireplumber.conf.d/51-pimax-crystal-audio.conf` is installed and restart WirePlumber (`systemctl --user restart wireplumber`).
+- **No sound / headset missing in audio settings**:
+  1. Start VR in Envision first (`monado-service` running and headset awake — USB audio only exposes its endpoints once the headset wakes).
+  2. Ensure `~/.config/wireplumber/wireplumber.conf.d/51-pimax-crystal-audio.conf` is installed and restart WirePlumber (`systemctl --user restart wireplumber`) so Crystal Super (`34a4:0040`), Dream Air (`34a4:0044`), and Dream Air SE (`34a4:0042`) automatically unlock their `pro-audio` speaker sinks.
+  3. **Manual unlock (without waiting / on stock Envision)**: find the Pimax card ID with `pactl list cards short` and switch it to **Pro Audio** with `pactl set-card-profile <card-id> pro-audio` (or open your desktop Sound Settings / `pavucontrol` → **Configuration** tab and change the Pimax headset profile to **Pro Audio**).
 - **Two VR runners fighting**: never run Envision and `scripts/run-vr.sh` at the same time. If an app complains about a missing runtime after stopping Envision, run `scripts/run-vr.sh` or `scripts/pimax-headset-test` (both recreate `active_runtime.json` and clean stale `$XDG_RUNTIME_DIR/monado_comp_ipc`).

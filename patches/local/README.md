@@ -19,10 +19,18 @@ Current patches:
   does not arrive ~160 ms late behind a full 16-frame queue.
 - `0002-pimax_p3c-refuse-jumps-the-imu-disagrees-with.patch` — three related
   guards on the tracked jump path:
-  - refuse a jump whose orientation disagrees with the fused IMU prediction
-    (`CONSTELLATION_JUMP_IMU_DEG`, off by default; it only logs `Would refuse`
-    because enforcing it refused real re-acquisitions and the controllers
-    disappeared);
+  - refuse any solve whose orientation disagrees with the fused IMU prediction
+    by more than `CONSTELLATION_JUMP_IMU_DEG` (60). The prior is the fusion's
+    IMU relation history propagated to the sample timestamp, so the gyro rotation
+    is already in it and a real flick matches it: a disagreement is a flipped
+    ring, never a fast move. Enforced since 2026-12-05, when 22 solves in one
+    session disagreed with the gyro by 68-168 deg and the exposure agreement had
+    confirmed some of them. `CONSTELLATION_JUMP_IMU_WINDOW_S` (0 = always) and
+    `CONSTELLATION_JUMP_IMU_DEG=0` restore the old behaviour;
+  - refuse a re-anchor more than twice `CONSTELLATION_HEAD_MAX_CM` from the
+    head after a prior reset. With no prior to compare against, the escaped
+    solve used to be taken as it came: a 13 m mirror-ring answer became the new
+    anchor and the controller teleported across the room (2026-12-05);
   - refuse a jump that lands within `CONSTELLATION_JUMP_EXCLUDE_CM` (6) of the
     other tracked controller — the two LED models are exact mirrors, so one
     hand's ring solves as the other's displaced pose. This is the guard that
@@ -42,6 +50,12 @@ Current patches:
     for the anti-steal and IMU checks — a stolen ring shows up during continuous
     tracking too — and uses upstream's condition for the exposure agreement, so a
     real flick is still accepted without a third frame.
+  - escaped solves are the *only* way a pose moves without a confirmed jump
+    (`Accepted confirmed jump` was 0 in the 2026-12-05 session while six escapes
+    fired), so the escape must not be able to reach a solve the gyro veto refused.
+    It cannot: a refusal returns before the escape is evaluated. A prior that has
+    already piled up `CONSTELLATION_JUMP_IMU_DEG` rejections makes the veto stand
+    down instead, so an escape is still reachable and no device can lock out.
 
 After a sync, `git diff --stat upstream/main` should show only this directory and
 the local commits. A patch that upstream accepts is deleted from here.

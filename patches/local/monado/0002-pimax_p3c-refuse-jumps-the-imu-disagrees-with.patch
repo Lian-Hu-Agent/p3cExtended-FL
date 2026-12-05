@@ -1,5 +1,5 @@
 diff --git a/src/xrt/tracking/constellation/t_constellation_tracker.cpp b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
-index d6cbb52c8..343dd1d8a 100644
+index d6cbb52c8..b42633410 100644
 --- a/src/xrt/tracking/constellation/t_constellation_tracker.cpp
 +++ b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
 @@ -66,7 +66,7 @@ DEBUG_GET_ONCE_NUM_OPTION(constellation_prior_gate_gap_ms, "CONSTELLATION_PRIOR_
@@ -740,3 +740,50 @@ index d6cbb52c8..343dd1d8a 100644
  		restore_rejected_blobs();
  		return false;
  	}
+@@ -2806,11 +3269,46 @@ constellation_tracker_camera_fast_thread(void *ptr)
+ 	return NULL;
+ }
+ 
++/*
++ * Leftover debug settings are invisible: they are set in the desktop's profile, not in the command line, and one can
++ * quietly cancel another (JUMP_IMU_DEG=0 turns off the veto *and* the re-anchor angle bound, because the latter
++ * follows it). Print every option that differs from its default once, at start-up, so a log always says what the
++ * tracker is actually configured to do.
++ */
++static void
++log_option_overrides()
++{
++	struct
++	{
++		const char *name;
++		int64_t def;
++	} opts[] = {
++	    {"CONSTELLATION_JUMP_IMU_DEG", 60},     {"CONSTELLATION_JUMP_IMU_MAX_SIGMA_DEG", 10},
++	    {"CONSTELLATION_ESCAPE_MAX_DEG", 0},    {"CONSTELLATION_ESCAPE_MAX_CM", 60},
++	    {"CONSTELLATION_ESCAPE_MIN_BLOBS", 4},  {"CONSTELLATION_ESCAPE_MAX_REPROJ_PX", 3},
++	    {"CONSTELLATION_ESCAPE_HOLD_S", 5},     {"CONSTELLATION_ESCAPE_COOLDOWN_S", 3},
++	    {"CONSTELLATION_PRIOR_GATE_ESCAPE", 5}, {"CONSTELLATION_PRIOR_GATE_DEG", 25},
++	    {"CONSTELLATION_PRIOR_GATE_CM", 25},    {"CONSTELLATION_PRIOR_GATE_TILT_DEG", 30},
++	    {"CONSTELLATION_HEAD_MAX_CM", 130},     {"CONSTELLATION_MAX_REPROJ_PX", 6},
++	};
++	for (const auto &o : opts) {
++		const char *e = getenv(o.name);
++		if (e == nullptr || *e == '\0') {
++			continue;
++		}
++		const int64_t v = (int64_t)atoll(e);
++		if (v != o.def) {
++			U_LOG_I("option %s=%" PRId64 " (default %" PRId64 ")", o.name, v, o.def);
++		}
++	}
++}
++
+ int
+ t_constellation_tracker_create(xrt_frame_context *xfctx,
+                                t_constellation_tracker_params *params,
+                                t_constellation_tracker **out_tracker)
+ {
++	log_option_overrides();
+ 	try {
+ 		ConstellationTracker *tracker = new ConstellationTracker(params);
+ 

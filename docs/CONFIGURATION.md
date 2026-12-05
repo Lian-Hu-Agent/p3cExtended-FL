@@ -14,6 +14,9 @@ Most settings live in **Envision** (saved to `~/.config/envision/envision.json`)
 | `PIMAX_FOV_PERCENT` | Rendered field of view (`50`–`100`, uses `triangles-custom-fov` hidden-area mask when `< 100`) | `100` |
 | `PIMAX_FOV_H_PERCENT`, `PIMAX_FOV_V_PERCENT` | Override horizontal / vertical FOV independently (`50`–`100`, falls back to `PIMAX_FOV_PERCENT`) | Unset |
 | `XRT_COMPOSITOR_SHARPNESS` | Contrast-adaptive luma sharpening in compositor (`0.00`–`1.00`) — **Applies live** | `0.00` |
+| `XRT_COMPOSITOR_DYNAMIC_LENS` | Enable live eye-tracked Dynamic Lens Correction (`1` / `0`) — **Applies live** | `0` |
+| `XRT_COMPOSITOR_GAZE_CA` | Gaze-coupled red/blue CA correction (`-1.00`–`1.00`) — **Applies live** | `0.00` |
+| `XRT_COMPOSITOR_RADIAL_MTF` | Radial periphery CAS sharpening boost (`0.00`–`1.00`) — **Applies live** | `0.00` |
 | `XRT_COMPOSITOR_CONTRAST` | Compositor midpoint tonal contrast (`0.50`–`1.50`) — **Applies live** | `1.00` |
 | `XRT_COMPOSITOR_SATURATION` | Compositor colour saturation (`0.00`–`2.00`) — **Applies live** | `1.00` |
 | `XRT_COMPOSITOR_COLOR_R`, `_G`, `_B` | Linear RGB white-balance channel gains (`0.50`–`1.50`) — **Applies live** | `1.00` |
@@ -69,6 +72,7 @@ Do **not** set `XRT_COMPOSITOR_DESIRED_MODE`.
 | `PIMAX_CONSTELLATION` | Inside-out LED controller tracking (`1` / `0`) | `1` |
 | `CONSTELLATION_TRACKER_PROFILE` | Controller tracker mode (`pimax` = Pimax Extended tuning, `upstream` / `stock` / `beyley` = unmodified upstream Beyley constellation) | `pimax` |
 | `PIMAX_STICK_DEADZONE` | Thumbstick center dead zone (`0`–`50`%) — **Applies live** | `0` |
+| `PIMAX_HAPTIC_INTENSITY` | Controller vibration gain (`0.0` = muted, `1.0` = stock, up to `1.5` = 150%) — **Applies live** | `1.0` |
 | `PIMAX_VOLUME_KEYS` | Use headset volume buttons for system audio volume (`1` / `0`) — **Applies live** | `1` |
 | `PIMAX_AUDIO_OUTPUT`, `PIMAX_AUDIO_INPUT` | Auto-switch default audio sink/source while VR is running (`headset` or device name) | Unset |
 | `PIMAX_LENS_SEP_MM` | Override optical distortion lens-centre spacing (`60.0`–`76.0` mm; Crystal Super measured `68.81`) | Headset default |

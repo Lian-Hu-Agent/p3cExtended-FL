@@ -22,6 +22,11 @@ Current patches:
   *visual* bands that feed SLAM, so a measurement of "do the controller LEDs blink" was looking at the room, not at
   the LEDs: the LED stream is the IR one, pushed to the constellation tracker. Off by default because a band is
   1.2 MB and 60 Hz of that is ~74 MB/s into a tmpfs.
+- `0002` also seeds the first pose: a device with no prior is no longer gated on arm's reach and confirms over
+  three exposures with a 50 cm / 30 deg tolerance instead of 5 cm / 5 deg. Both it and the gate exist to protect a
+  pose that is already there; on a seed they only block, because the head origin is wherever SLAM started (often a
+  desk) and a hand being picked up moves more than 5 cm per exposure. The 2026-12-06 03:38 log holds five first
+  poses in a row and reaches its first gated solve 22.2 s after SLAM came up.
 - `0003-pimax_p3c-give-the-tracking-origin-an-id.patch` — set
   `xrt_tracking_origin.id` on the driver's origin. Monado 25.1.0-1446 (the
   ultradev merge at pin `69fb635c2`) added an ID requirement to the space

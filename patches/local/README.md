@@ -70,6 +70,11 @@ Current patches:
     somewhere wrong. `CONSTELLATION_ESCAPE_HOLD_S` (5) drops every test in this
     block after that long without one qualifying solve, so a hard case still
     recovers rather than staying frozen;
+  - the escape's 10-rejection threshold is counted per *solve*, so when the tracker drops samples it stretches in
+    wall-clock time: the 2026-12-06 log has bursts of 1251 dropped samples a minute, and three streaks of exactly 10
+    solves spread over 23.8 s, 17.9 s and 8.6 s. The trigger now also fires at 3 solves once 2 s have passed, which
+    keeps the 1 s floor when solves flow and caps the starved case at a few solve periods. The IMU veto still stands
+    down only at 10 rejections, so a flipped solve cannot anchor on three;
   - escaped solves are the *only* way a pose moves without a confirmed jump
     (`Accepted confirmed jump` was 0 in the 2026-12-05 session while six escapes
     fired), so the escape must not be able to reach a solve the gyro veto refused.

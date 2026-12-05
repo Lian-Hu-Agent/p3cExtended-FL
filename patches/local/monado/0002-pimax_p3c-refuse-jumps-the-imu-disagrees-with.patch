@@ -1,8 +1,8 @@
 diff --git a/src/xrt/tracking/constellation/t_constellation_tracker.cpp b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
-index 8ec021b86..ff9ea7bde 100644
+index d6cbb52c8..957d66ef8 100644
 --- a/src/xrt/tracking/constellation/t_constellation_tracker.cpp
 +++ b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
-@@ -64,7 +64,7 @@ DEBUG_GET_ONCE_NUM_OPTION(constellation_prior_gate_gap_ms, "CONSTELLATION_PRIOR_
+@@ -66,7 +66,7 @@ DEBUG_GET_ONCE_NUM_OPTION(constellation_prior_gate_gap_ms, "CONSTELLATION_PRIOR_
  DEBUG_GET_ONCE_NUM_OPTION(constellation_deep_search_delay_ms, "CONSTELLATION_DEEP_SEARCH_DELAY_MS", 200)
  DEBUG_GET_ONCE_NUM_OPTION(constellation_deep_search_min_fails, "CONSTELLATION_DEEP_SEARCH_MIN_FAILS", 2)
  // Separate gravity-aligned tilt gate (deg) to reject near-planar LED ring flips tighter than yaw; 0 disables it.
@@ -11,7 +11,7 @@ index 8ec021b86..ff9ea7bde 100644
  // Covariance-scaled prior gate (multiplier on 1-sigma prior uncertainty); 0 disables scaling and uses fixed DEG/CM.
  DEBUG_GET_ONCE_NUM_OPTION(constellation_prior_gate_cov_sigma, "CONSTELLATION_PRIOR_GATE_COV_SIGMA", 4)
  DEBUG_GET_ONCE_NUM_OPTION(constellation_prior_gate_min_deg, "CONSTELLATION_PRIOR_GATE_MIN_DEG", 25)
-@@ -99,6 +99,56 @@ DEBUG_GET_ONCE_NUM_OPTION(constellation_jump_confirm_deg, "CONSTELLATION_JUMP_CO
+@@ -101,6 +101,56 @@ DEBUG_GET_ONCE_NUM_OPTION(constellation_jump_confirm_deg, "CONSTELLATION_JUMP_CO
  // Two solves are the same candidate when they agree within this.
  DEBUG_GET_ONCE_NUM_OPTION(constellation_jump_agree_cm, "CONSTELLATION_JUMP_AGREE_CM", 5)
  DEBUG_GET_ONCE_NUM_OPTION(constellation_jump_agree_deg, "CONSTELLATION_JUMP_AGREE_DEG", 5)
@@ -68,7 +68,7 @@ index 8ec021b86..ff9ea7bde 100644
  /*
   * A held controller is about an arm's length from the head, so a solve farther than this from the tracking origin is
   * more likely a bad correspondence than a real move and needs three agreeing exposures. Set down and walked away
-@@ -115,6 +165,13 @@ DEBUG_GET_ONCE_NUM_OPTION(constellation_fast_shake_rad_s, "CONSTELLATION_FAST_SH
+@@ -117,6 +167,13 @@ DEBUG_GET_ONCE_NUM_OPTION(constellation_fast_shake_rad_s, "CONSTELLATION_FAST_SH
  DEBUG_GET_ONCE_BOOL_OPTION(constellation_multicam_seed, "CONSTELLATION_MULTICAM_SEED", true)
  DEBUG_GET_ONCE_NUM_OPTION(constellation_multicam_min_blobs, "CONSTELLATION_MULTICAM_MIN_BLOBS", 2)
  DEBUG_GET_ONCE_NUM_OPTION(constellation_multicam_max_reproj_px, "CONSTELLATION_MULTICAM_MAX_REPROJ_PX", 6)
@@ -82,7 +82,7 @@ index 8ec021b86..ff9ea7bde 100644
  
  // Unconditionally present to allow warning that the feature is not enabled.
  DEBUG_GET_ONCE_BOOL_OPTION(constellation_tracker_enable_rerun, "CONSTELLATION_TRACKER_RERUN_ENABLE", false)
-@@ -640,6 +697,16 @@ Camera::tryDeviceBlobRecovery(Device *device,
+@@ -753,6 +810,16 @@ Camera::tryDeviceBlobRecovery(Device *device,
  		return false;
  	}
  
@@ -99,7 +99,7 @@ index 8ec021b86..ff9ea7bde 100644
  	/*
  	 * @note I saw some cases where an otherwise valid solve was dropped because we didn't trust the RANSAC solve.
  	 *       I don't think this will make things *worse*, but it seems to at least get some more valid solves
-@@ -650,6 +717,24 @@ Camera::tryDeviceBlobRecovery(Device *device,
+@@ -763,6 +830,24 @@ Camera::tryDeviceBlobRecovery(Device *device,
  	 */
  	constexpr bool kAlwaysTrustRansac = true;
  
@@ -124,35 +124,36 @@ index 8ec021b86..ff9ea7bde 100644
  	if ((kAlwaysTrustRansac && score.matched_blobs > 4) || POSE_HAS_FLAGS(&score, POSE_MATCH_GOOD)) {
  		CT_DEBUG(tracker, "Camera %p RANSAC-PnP recovered pose was good enough for device %d from %u blobs",
  		         (void *)this, device->id, sample.blob_count);
-@@ -1460,7 +1545,15 @@ in_gate_steals_other_device(ConstellationTracker *tracker,
+@@ -1572,7 +1657,15 @@ in_gate_steals_other_device(ConstellationTracker *tracker,
  			}
  			return true;
  		}
 -		if (n_claimed > 0 && dist_to_other_cm < prior_dist_cm + 5.0f) {
 +		/*
-+		 * The 2D ownership test used to need the solve to land near the other device before it ran, so a steal that
-+		 * stopped short of it was invisible. Run it for every solve: when the pose is not near the other device only
-+		 * complete overlap counts (every blob we claimed lies inside the other device's projected LED footprint,
-+		 * which cannot happen to two physically separate rings), so a two-handed grip where the rings merely touch
-+		 * in one camera is not refused.
++		 * The 2D ownership test used to need the solve to land near the other device before it ran, so a steal
++		 * that stopped short of it was invisible. Run it for every solve: when the pose is not near the other
++		 * device only complete overlap counts (every blob we claimed lies inside the other device's projected
++		 * LED footprint, which cannot happen to two physically separate rings), so a two-handed grip where the
++		 * rings merely touch in one camera is not refused.
 +		 */
 +		if (n_claimed > 0) {
 +			const bool near_own_prior = dist_to_other_cm < prior_dist_cm + 5.0f;
  			xrt_pose Txr_cam_world, Txr_cam_other, Tcv_cam_other;
  			math_pose_invert(&sample.Txr_world_cam.value(), &Txr_cam_world);
  			math_pose_transform(&Txr_cam_world, &other_pose, &Txr_cam_other);
-@@ -1478,7 +1571,9 @@ in_gate_steals_other_device(ConstellationTracker *tracker,
+@@ -1590,7 +1683,10 @@ in_gate_steals_other_device(ConstellationTracker *tracker,
  						in_bounds++;
  					}
  				}
 -				if (other_match.matched_blobs >= 3 || in_bounds * 2 >= n_claimed) {
 +				const bool full_overlap = in_bounds >= n_claimed;
 +				const bool half_overlap = in_bounds * 2 >= n_claimed;
-+				if (full_overlap || (near_own_prior && (other_match.matched_blobs >= 3 || half_overlap))) {
++				if (full_overlap ||
++				    (near_own_prior && (other_match.matched_blobs >= 3 || half_overlap))) {
  					const uint64_t n = ++refused_steal[std::min<size_t>((size_t)device->id, 7)];
  					if (n <= 5 || (n & (n - 1)) == 0) {
  						CT_WARN(tracker,
-@@ -1528,6 +1623,9 @@ quat_angle_deg(const xrt_quat &q_a, const xrt_quat &q_b)
+@@ -1640,6 +1736,9 @@ quat_angle_deg(const xrt_quat &q_a, const xrt_quat &q_b)
   * agrees with it. A solve that is farther from the head than a held controller can be needs one more exposure, so a
   * controller set down across the room still re-acquires, just one frame later.
   *
@@ -162,7 +163,7 @@ index 8ec021b86..ff9ea7bde 100644
   * Returns true to accept the solve, false to leave the device on its prior for this frame.
   */
  static bool
-@@ -1535,43 +1633,148 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+@@ -1647,43 +1746,149 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
                            const CameraSample &sample,
                            Device *device,
                            const xrt_pose &Txr_world_device,
@@ -267,14 +268,15 @@ index 8ec021b86..ff9ea7bde 100644
 +	// wrong answer, which only the gyro can contradict.
 +	//
 +	// The prior is the fusion's IMU relation history propagated to this sample's timestamp, so a real rotation is
-+	// already inside it and the gap since the last optical fix must not widen the allowed disagreement. Testing every
-+	// solve - not only the ones that moved far enough to look like a jump - is what closes the 2026-12-05 hole: a
-+	// run of dropped samples raised the time-scaled jump limits above 178 deg, so a flipped solve stopped being a
-+	// "jump", the veto never ran, the prior gate rejected it ten times, and the escape then reset the fusion onto it.
-+	// A fast flick is still accepted because the gyro saw it too.
++	// already inside it and the gap since the last optical fix must not widen the allowed disagreement. Testing
++	// every solve - not only the ones that moved far enough to look like a jump - is what closes the 2026-12-05
++	// hole: a run of dropped samples raised the time-scaled jump limits above 178 deg, so a flipped solve stopped
++	// being a "jump", the veto never ran, the prior gate rejected it ten times, and the escape then reset the
++	// fusion onto it. A fast flick is still accepted because the gyro saw it too.
 +	//
 +	// `prior_untrusted` (set for one round after the escape reset the fusion) and a prior that has already piled up
-+	// rejections both skip the check, so a diverged fusion can still be recovered instead of locking the device out.
++	// rejections both skip the check, so a diverged fusion can still be recovered instead of locking the device
++	// out.
 +	const int64_t imu_deg = debug_get_num_option_constellation_jump_imu_deg();
 +	const int64_t imu_window_s = debug_get_num_option_constellation_jump_imu_window_s();
 +	if (imu_deg > 0 && !prior_untrusted && Txr_world_device_prior.has_value()) {
@@ -322,7 +324,7 @@ index 8ec021b86..ff9ea7bde 100644
  	const bool same_exposure = pending.valid && std::abs(sample.timestamp_ns - pending.last_ns) <= kJumpSameExposureNs;
  	bool agrees = false;
  	if (pending.valid && !same_exposure) {
-@@ -1591,9 +1794,13 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+@@ -1703,9 +1908,13 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
  		if (n <= 5 || (n & (n - 1)) == 0) {
  			if (moved_cm >= 0.0f) {
  				CT_WARN(tracker,
@@ -338,18 +340,18 @@ index 8ec021b86..ff9ea7bde 100644
  			} else {
  				CT_WARN(tracker,
  				        "Held solve #%" PRIu64 " of device %d: first pose, %s; waiting for another exposure", n,
-@@ -1625,7 +1832,9 @@ prior_gate_accepts(ConstellationTracker *tracker,
+@@ -1737,7 +1946,9 @@ prior_gate_accepts(ConstellationTracker *tracker,
                     Device *device,
                     const xrt_pose &Tcv_cam_device,
                     struct camera_model *cam_model,
 -                   const std::optional<xrt_pose> &Txr_world_origin)
 +                   const std::optional<xrt_pose> &Txr_world_origin,
-+				   uint32_t matched_blobs,
-+				   double rms_px)
++                   uint32_t matched_blobs,
++                   double rms_px)
  {
  	if (t_constellation_upstream_profile()) {
  		return true;
-@@ -1651,16 +1860,78 @@ prior_gate_accepts(ConstellationTracker *tracker,
+@@ -1763,16 +1974,88 @@ prior_gate_accepts(ConstellationTracker *tracker,
  	// the escape itself (wide radius, no orientation exemption).
  	static std::atomic<bool> prior_lost[8];
  	static std::atomic<int64_t> first_seen_ns[8];
@@ -364,10 +366,10 @@ index 8ec021b86..ff9ea7bde 100644
 +	// The fusion was reset by a previous escape and has not re-anchored yet: its prior is not evidence.
 +	const bool prior_untrusted = prior_lost[lost_slot].load();
 +	/*
-+	 * Rejected solves that agree with each other over several camera exposures while disagreeing with the prior mean
-+	 * the prior is what is wrong (the fusion diverged, e.g. at start-up). A few accepted stragglers keep the gap from
-+	 * ever expiring, so without this the device stays locked out and flies on its IMU. On escape the fusion is reset,
-+	 * so it restarts from the escaped solve instead of averaging it against the diverged window.
++	 * Rejected solves that agree with each other over several camera exposures while disagreeing with the prior
++	 * mean the prior is what is wrong (the fusion diverged, e.g. at start-up). A few accepted stragglers keep the
++	 * gap from ever expiring, so without this the device stays locked out and flies on its IMU. On escape the
++	 * fusion is reset, so it restarts from the escaped solve instead of averaging it against the diverged window.
 +	 *
 +	 * One exposure is counted once: several solve attempts per sample (fast candidates, slow passes) and several
 +	 * cameras of one exposure re-solve the same blobs and are not independent evidence.
@@ -388,9 +390,19 @@ index 8ec021b86..ff9ea7bde 100644
 +	constexpr int64_t kRejectEscapeNs = U_TIME_1S_IN_NS;
 +	constexpr uint32_t kRejectEscapeCount = 10;
 +	/*
++	 * The count above assumes a solve per frame. When the slow thread is dropping samples the solve rate collapses
++	 * - the 2026-12-06 log has bursts of 1251 dropped samples a minute and escape streaks of 10 solves spread over
++	 * 23.8 s - so the same evidence has to be reachable on a wall-clock bound with fewer solves. Only the escape
++	 * trigger moves: the IMU veto keeps standing down at kRejectEscapeCount, so a flipped solve still cannot anchor
++	 * on three rejections.
++	 */
++	constexpr uint32_t kRejectEscapeMinCount = 3;
++	constexpr int64_t kRejectEscapeRipeNs = 2 * U_TIME_1S_IN_NS;
++	/*
 +	 * Give the IMU veto a way out: once the rejections have piled up to the escape threshold the prior itself is
 +	 * suspect (its own attitude may be what drifted), so stop enforcing the veto and let the escape below reset the
-+	 * fusion. Without this an always-on veto could refuse every solve forever and the escape would never be reached.
++	 * fusion. Without this an always-on veto could refuse every solve forever and the escape would never be
++	 * reached.
 +	 */
 +	uint32_t streak_rejects = 0;
 +	{
@@ -416,21 +428,21 @@ index 8ec021b86..ff9ea7bde 100644
 +	 */
 +	const int64_t anchor_max_cm = debug_get_num_option_constellation_head_max_cm();
 +	if (prior_untrusted && anchor_max_cm > 0 && Txr_world_origin.has_value()) {
-+		const float from_head_cm =
-+		    m_vec3_len(Txr_world_device.position - Txr_world_origin->position) * 100.0f;
++		const float from_head_cm = m_vec3_len(Txr_world_device.position - Txr_world_origin->position) * 100.0f;
 +		if (from_head_cm > 2.0f * (float)anchor_max_cm) {
 +			static std::atomic<uint64_t> anchor_refused[8];
 +			const uint64_t n = ++anchor_refused[lost_slot];
 +			if (n <= 5 || (n & (n - 1)) == 0) {
 +				CT_WARN(tracker,
-+				        "Refused re-anchor #%" PRIu64 " of device %d: %.0f cm from the head (limit %.0f cm); "
++				        "Refused re-anchor #%" PRIu64
++				        " of device %d: %.0f cm from the head (limit %.0f cm); "
 +				        "waiting for a solve inside arm's reach",
 +				        n, (int)device->id, from_head_cm, 2.0f * (float)anchor_max_cm);
 +			}
  			return false;
  		}
  	}
-@@ -1668,15 +1939,19 @@ prior_gate_accepts(ConstellationTracker *tracker,
+@@ -1780,15 +2063,19 @@ prior_gate_accepts(ConstellationTracker *tracker,
  	// The gate above is bypassed while re-acquiring, so a jump still has to survive confirmation before it may move
  	// the device (and become a keyframe). This also runs for an in-gate solve, where only the head distance can
  	// trigger it.
@@ -451,7 +463,7 @@ index 8ec021b86..ff9ea7bde 100644
  
  	const xrt_pose &prior = device_state.Txr_world_device_prior.value();
  
-@@ -1716,25 +1991,6 @@ prior_gate_accepts(ConstellationTracker *tracker,
+@@ -1828,25 +2115,6 @@ prior_gate_accepts(ConstellationTracker *tracker,
  	const bool angle_ok = angle_deg <= eff_max_deg;
  	const bool tilt_ok = (tilt_cfg <= 0) || (tilt_deg <= eff_tilt_deg);
  	const bool dist_ok = dist_cm <= eff_max_cm;
@@ -477,7 +489,7 @@ index 8ec021b86..ff9ea7bde 100644
  	constexpr int64_t kMaxStepNs = 100 * U_TIME_1MS_IN_NS;
  	constexpr int64_t kMinSpanNs = 100 * U_TIME_1MS_IN_NS;
  	if (angle_ok && tilt_ok && dist_ok) {
-@@ -1745,6 +2001,8 @@ prior_gate_accepts(ConstellationTracker *tracker,
+@@ -1857,6 +2125,8 @@ prior_gate_accepts(ConstellationTracker *tracker,
  		}
  		std::lock_guard<std::mutex> lock(streak_mutex);
  		streaks[slot].exposures = 0;
@@ -486,7 +498,7 @@ index 8ec021b86..ff9ea7bde 100644
  		return true;
  	}
  	const int64_t startup_ns = debug_get_num_option_constellation_prior_gate_startup_s() * U_TIME_1S_IN_NS;
-@@ -1786,19 +2044,111 @@ prior_gate_accepts(ConstellationTracker *tracker,
+@@ -1898,19 +2168,114 @@ prior_gate_accepts(ConstellationTracker *tracker,
  			}
  		}
  	}
@@ -509,8 +521,10 @@ index 8ec021b86..ff9ea7bde 100644
 +		st.rejects++;
 +		streak_count = st.rejects;
 +		streak_span_ms = (sample.timestamp_ns - st.first_reject_ns) / U_TIME_1MS_IN_NS;
-+		escaped_by_time =
-+		    st.rejects >= kRejectEscapeCount && sample.timestamp_ns - st.first_reject_ns >= kRejectEscapeNs;
++		const int64_t reject_span_ns = sample.timestamp_ns - st.first_reject_ns;
++		const bool ripe = st.rejects >= kRejectEscapeCount ||
++		                  (st.rejects >= kRejectEscapeMinCount && reject_span_ns >= kRejectEscapeRipeNs);
++		escaped_by_time = ripe && reject_span_ns >= kRejectEscapeNs;
 +	}
 +	if (escaped_by_time) {
 +		escaped = true;
@@ -522,13 +536,13 @@ index 8ec021b86..ff9ea7bde 100644
  			return false;
  		}
 +		/*
-+		 * The escape is the only path that can move a lost device, and it used to accept unconditionally: after a
-+		 * second of rejection whatever solve happened to be in hand became the new anchor. On 2026-12-05 that put
-+		 * device 0 13 m away and 178 deg round, and every later frame then labelled blobs against that wrong anchor,
-+		 * so the mistake kept confirming itself.
++		 * The escape is the only path that can move a lost device, and it used to accept unconditionally: after
++		 * a second of rejection whatever solve happened to be in hand became the new anchor. On 2026-12-05 that
++		 * put device 0 13 m away and 178 deg round, and every later frame then labelled blobs against that
++		 * wrong anchor, so the mistake kept confirming itself.
 +		 *
-+		 * A solve has to be worth anchoring on. Refusing is not a lockout: the fusion is left alone, so the existing
-+		 * coast/hold logic reports the device as no longer tracked instead of somewhere wrong. After
++		 * A solve has to be worth anchoring on. Refusing is not a lockout: the fusion is left alone, so the
++		 * existing coast/hold logic reports the device as no longer tracked instead of somewhere wrong. After
 +		 * CONSTELLATION_ESCAPE_HOLD_S without one qualifying solve every test here stands down and the old
 +		 * accept-anything behaviour returns, so a device that genuinely cannot be seen well still comes back.
 +		 */
@@ -550,7 +564,8 @@ index 8ec021b86..ff9ea7bde 100644
 +				const uint64_t n = ++escape_imu_refused[slot];
 +				if (n <= 5 || (n & (n - 1)) == 0) {
 +					CT_WARN(tracker,
-+					        "Held escape #%" PRIu64 " of device %d: %.0f deg from the IMU prediction (limit %" PRId64
++					        "Held escape #%" PRIu64
++					        " of device %d: %.0f deg from the IMU prediction (limit %" PRId64
 +					        " deg); anchoring on it would be a flip",
 +					        n, (int)device->id, escape_deg, imu_deg);
 +				}
@@ -567,7 +582,8 @@ index 8ec021b86..ff9ea7bde 100644
 +			const uint64_t n = ++escape_weak_refused[slot];
 +			if (n <= 5 || (n & (n - 1)) == 0) {
 +				CT_WARN(tracker,
-+				        "Held escape #%" PRIu64 " of device %d: %.1f px RMS over %u blobs (need %.1f px / %" PRId64
++				        "Held escape #%" PRIu64
++				        " of device %d: %.1f px RMS over %u blobs (need %.1f px / %" PRId64
 +				        " blobs); holding the last pose until a usable solve arrives",
 +				        n, (int)device->id, rms_px, matched_blobs, max_px, min_blobs);
 +			}
@@ -584,8 +600,7 @@ index 8ec021b86..ff9ea7bde 100644
 -			        (int)device->id, e, escape, angle_deg, dist_cm);
 +			if (escaped_by_time) {
 +				CT_WARN(tracker,
-+				        "Prior of device %d lost (#%" PRIu64
-+				        "): %u solves rejected over %" PRIi64
++				        "Prior of device %d lost (#%" PRIu64 "): %u solves rejected over %" PRIi64
 +				        " ms without agreeing (last %.0f deg / %.0f cm away); resetting its fusion",
 +				        (int)device->id, e, streak_count, streak_span_ms, angle_deg, dist_cm);
 +			} else {
@@ -602,15 +617,14 @@ index 8ec021b86..ff9ea7bde 100644
  		}
  		prior_lost[lost_slot].store(true);
  		if (device->sensor_fusion) {
-@@ -1973,7 +2323,10 @@ Camera::pushPose(CameraSample &camera_sample,
+@@ -2085,7 +2450,9 @@ Camera::pushPose(CameraSample &camera_sample,
  	}
  
  	if (!prior_gate_accepts(tracker, camera_sample, device_state, device, Tcv_cam_device, &this->model,
 -	                        Txr_world_origin)) {
 +	                        Txr_world_origin, score.matched_blobs,
-+	                        score.matched_blobs > 0
-+	                            ? std::sqrt(score.reprojection_error / score.matched_blobs)
-+	                            : 0.0)) {
++	                        score.matched_blobs > 0 ? std::sqrt(score.reprojection_error / score.matched_blobs)
++	                                                : 0.0)) {
  		restore_rejected_blobs();
  		return false;
  	}

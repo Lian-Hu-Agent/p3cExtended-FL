@@ -9,10 +9,15 @@ The packaging PKGBUILD applies these on top of the pinned fork checkouts, in nam
 order, and aborts if one does not apply:
 
 - `patches/local/monado/*.patch` applies to the Monado fork checkout.
-- `patches/local/envision/*.patch` would apply to the Envision fork checkout in
-  the same way.
+- `patches/local/envision/*.patch` applies to the Envision fork checkout the same way.
 
 Current patches:
+
+- `envision/0001-hide-managed-env-vars-and-audit-them.patch` — the Pimax pages are the editor for 46 environment
+  variables; the generic Environment Variables lists (Preferences and the profile editor) no longer show those keys,
+  and adding one there is refused with a log line. At start-up every managed key is compared against what the
+  process actually inherited: a key that only comes from the session environment, or whose session value differs
+  from the profile, is logged, because the GUI cannot see that and the session value wins.
 
 - `0001-pimax_p3c-drain-the-haptic-queue-every-poll.patch` — send up to eight
   queued haptic frames per command poll instead of one, so a continuous effect

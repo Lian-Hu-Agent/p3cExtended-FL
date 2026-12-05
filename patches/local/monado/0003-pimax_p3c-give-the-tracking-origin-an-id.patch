@@ -1,0 +1,37 @@
+diff --git a/src/xrt/drivers/pimax_p3c/src/device/hmd/mod.rs b/src/xrt/drivers/pimax_p3c/src/device/hmd/mod.rs
+index 9389591ac..a760a4407 100644
+--- a/src/xrt/drivers/pimax_p3c/src/device/hmd/mod.rs
++++ b/src/xrt/drivers/pimax_p3c/src/device/hmd/mod.rs
+@@ -10,7 +10,8 @@ use crate::device::session::usb_thread::UsbThreads;
+ use crate::device::tracking::Tracking;
+ use crate::util::{option_bool, set_str};
+ use monado_sys::{
+-    u_device_populate_function_pointers, xrt_device, xrt_device_name, xrt_device_type,
++    u_device_populate_function_pointers, u_tracking_origin_id_generate, xrt_device, xrt_device_name,
++    xrt_device_type,
+     xrt_hmd_parts, xrt_input, xrt_input_name, xrt_pose, xrt_prober, xrt_result, xrt_result_t,
+     xrt_space_relation, xrt_space_relation_flags, xrt_tracking_origin, xrt_tracking_type, xrt_vec3,
+ };
+@@ -178,6 +179,9 @@ impl PimaxHmd {
+         self.inputs[2].active = true;
+         self.base.tracking_origin = Box::as_mut_ptr(&mut self.tracking_origin);
+         set_str(&mut self.tracking_origin.name, "Pimax Tracking Origin");
++        // Since 25.1.0-1446 the space overseer refuses a tracking origin whose id is still zero and
++        // then fails to add every device that points at it, which ends in a crash on session create.
++        self.tracking_origin.id = unsafe { u_tracking_origin_id_generate() };
+         self.tracking_origin.type_ = xrt_tracking_type::XRT_TRACKING_TYPE_NONE;
+         self.tracking_origin.initial_offset = xrt_pose::default();
+ 
+diff --git a/src/xrt/rust/monado-sys/wrapper.h b/src/xrt/rust/monado-sys/wrapper.h
+index 04ef93401..e9a397ab9 100644
+--- a/src/xrt/rust/monado-sys/wrapper.h
++++ b/src/xrt/rust/monado-sys/wrapper.h
+@@ -8,6 +8,8 @@
+ #include "target_builder_helpers.h"
+ #include "multi_wrapper/multi.h"
+ 
++#include "util/u_tracking_origin_id.h"
++
+ #ifdef XRT_MODULE_CONSTELLATION_TRACKING
+ #include "tracking/t_constellation.h"
+ #include "constellation/t_constellation_tracker.h"

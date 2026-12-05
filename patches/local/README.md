@@ -17,6 +17,13 @@ Current patches:
 - `0001-pimax_p3c-drain-the-haptic-queue-every-poll.patch` — send up to eight
   queued haptic frames per command poll instead of one, so a continuous effect
   does not arrive ~160 ms late behind a full 16-frame queue.
+- `0003-pimax_p3c-give-the-tracking-origin-an-id.patch` — set
+  `xrt_tracking_origin.id` on the driver's origin. Monado 25.1.0-1446 (the
+  ultradev merge at pin `69fb635c2`) added an ID requirement to the space
+  overseer: an origin left at zero is refused, every device pointing at it fails
+  to be added, and the first `xrCreateSession` dereferences the missing space and
+  dies with SIGSEGV (139). The driver zero-inits the origin and only fills name,
+  type and offset, so it has to call `u_tracking_origin_id_generate()`.
 - `0002-pimax_p3c-refuse-jumps-the-imu-disagrees-with.patch` — three related
   guards on the tracked jump path:
   - refuse any solve whose orientation disagrees with the fused IMU prediction

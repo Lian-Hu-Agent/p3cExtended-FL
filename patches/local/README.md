@@ -75,6 +75,9 @@ Current patches:
   - that bound is checked on every escape: `prior_untrusted` used to be part of the condition, and since the first
     escape sets it and only an accepted re-acquire clears it, every later escape skipped the check - the 04:06 log
     has no `Held escape` at all while leaping eight times;
+  - a re-anchor may not move the device more than `CONSTELLATION_ESCAPE_MAX_CM` (60) from its prior. The 04:56 log
+    escapes once on a solve 9 deg but 132 cm away: a hand cannot travel 1.3 m without rotating, so that is a
+    depth-ambiguous answer, and no angle bound can see it;
   - `CONSTELLATION_ESCAPE_MAX_DEG` (0 = follow `CONSTELLATION_JUMP_IMU_DEG`) can give the escape its own, tighter
     bound. It is 0 by default: with the jump veto off (38) a tight escape bound only freezes a drifted prior it
     cannot reset, instead of the jump veto's

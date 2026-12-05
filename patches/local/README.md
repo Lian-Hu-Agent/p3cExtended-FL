@@ -68,6 +68,10 @@ Current patches:
     solves spread over 23.8 s, 17.9 s and 8.6 s. The trigger now also fires at 3 solves once 2 s have passed, which
     keeps the 1 s floor when solves flow and caps the starved case at a few solve periods. The IMU veto still stands
     down only at 10 rejections, so a flipped solve cannot anchor on three;
+  - a re-anchor is refused for `CONSTELLATION_ESCAPE_COOLDOWN_S` (3) after the previous one, and the start-up
+    window needs 3 agreeing exposures instead of 2. The 2026-12-06 04:06 log leaps eight times in 37 s - each leap
+    to a pose 23-55 deg and up to 69 cm from the prior - while device 0 piles up 1024 refusals, so the two worlds
+    bounce off each other. A wrong leap now ends as a frozen controller instead of a flying one;
   - escaped solves are the *only* way a pose moves without a confirmed jump
     (`Accepted confirmed jump` was 0 in the 2026-12-05 session while six escapes
     fired), so the escape must not be able to reach a solve the gyro veto refused.

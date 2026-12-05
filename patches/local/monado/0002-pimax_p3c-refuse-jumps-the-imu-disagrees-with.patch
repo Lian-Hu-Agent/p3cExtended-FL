@@ -1,5 +1,5 @@
 diff --git a/src/xrt/tracking/constellation/t_constellation_tracker.cpp b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
-index d6cbb52c8..5a301301e 100644
+index d6cbb52c8..a34fae3d5 100644
 --- a/src/xrt/tracking/constellation/t_constellation_tracker.cpp
 +++ b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
 @@ -66,7 +66,7 @@ DEBUG_GET_ONCE_NUM_OPTION(constellation_prior_gate_gap_ms, "CONSTELLATION_PRIOR_
@@ -539,7 +539,7 @@ index d6cbb52c8..5a301301e 100644
  	const int64_t max_step_ns = in_startup ? 250 * U_TIME_1MS_IN_NS : kMaxStepNs;
  	const int64_t min_span_ns = in_startup ? 30 * U_TIME_1MS_IN_NS : kMinSpanNs;
  	bool escaped = false;
-@@ -1898,21 +2195,173 @@ prior_gate_accepts(ConstellationTracker *tracker,
+@@ -1898,21 +2195,180 @@ prior_gate_accepts(ConstellationTracker *tracker,
  			}
  		}
  	}
@@ -629,7 +629,14 @@ index d6cbb52c8..5a301301e 100644
 +		 * escape" at all while re-anchoring eight times on 23-55 deg leaps. A missing prior already skips the
 +		 * block through has_value(), so nothing needs the flag here.
 +		 */
-+		if (!relaxed && escape_limit > 0 && device_state.Txr_world_device_prior.has_value()) {
++		/*
++		 * The angle bound is *not* relaxed. `ESCAPE_HOLD_S` exists to stop a device that cannot be seen well
++		 * from staying frozen for ever, and it may relax the blob/RMS quality gates for that - but a solve that
++		 * is 174 deg from an IMU-anchored prior is not a quality problem, it is a flip, and the 2026-12-06
++		 * 05:19 log re-anchored on exactly that ("last 174 deg / 36 cm") because 16 s of rejections had relaxed
++		 * the check.
++		 */
++		if (escape_limit > 0 && device_state.Txr_world_device_prior.has_value()) {
 +			const float escape_deg = quat_angle_deg(device_state.Txr_world_device_prior->orientation,
 +			                                        Txr_world_device.orientation);
 +			if (escape_deg > (float)escape_limit) {
@@ -717,7 +724,7 @@ index d6cbb52c8..5a301301e 100644
  		if (device->sensor_fusion) {
  			device->sensor_fusion->requestReset();
  		}
-@@ -2085,7 +2534,9 @@ Camera::pushPose(CameraSample &camera_sample,
+@@ -2085,7 +2541,9 @@ Camera::pushPose(CameraSample &camera_sample,
  	}
  
  	if (!prior_gate_accepts(tracker, camera_sample, device_state, device, Tcv_cam_device, &this->model,

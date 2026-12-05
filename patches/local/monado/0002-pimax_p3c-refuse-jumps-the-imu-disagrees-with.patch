@@ -1,8 +1,17 @@
 diff --git a/src/xrt/tracking/constellation/t_constellation_tracker.cpp b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
-index d6cbb52c8..b42633410 100644
+index d6cbb52c8..2e024a9a5 100644
 --- a/src/xrt/tracking/constellation/t_constellation_tracker.cpp
 +++ b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
-@@ -66,7 +66,7 @@ DEBUG_GET_ONCE_NUM_OPTION(constellation_prior_gate_gap_ms, "CONSTELLATION_PRIOR_
+@@ -19,6 +19,8 @@
+ 
+ #include "constellation/correspondence_search.h"
+ 
++#include "pose_gap_lock.hpp"
++
+ #include "t_constellation_tracker_internal.hpp"
+ #include "t_constellation_tracker_dataset.hpp"
+ 
+@@ -66,7 +68,7 @@ DEBUG_GET_ONCE_NUM_OPTION(constellation_prior_gate_gap_ms, "CONSTELLATION_PRIOR_
  DEBUG_GET_ONCE_NUM_OPTION(constellation_deep_search_delay_ms, "CONSTELLATION_DEEP_SEARCH_DELAY_MS", 200)
  DEBUG_GET_ONCE_NUM_OPTION(constellation_deep_search_min_fails, "CONSTELLATION_DEEP_SEARCH_MIN_FAILS", 2)
  // Separate gravity-aligned tilt gate (deg) to reject near-planar LED ring flips tighter than yaw; 0 disables it.
@@ -11,7 +20,7 @@ index d6cbb52c8..b42633410 100644
  // Covariance-scaled prior gate (multiplier on 1-sigma prior uncertainty); 0 disables scaling and uses fixed DEG/CM.
  DEBUG_GET_ONCE_NUM_OPTION(constellation_prior_gate_cov_sigma, "CONSTELLATION_PRIOR_GATE_COV_SIGMA", 4)
  DEBUG_GET_ONCE_NUM_OPTION(constellation_prior_gate_min_deg, "CONSTELLATION_PRIOR_GATE_MIN_DEG", 25)
-@@ -101,6 +101,60 @@ DEBUG_GET_ONCE_NUM_OPTION(constellation_jump_confirm_deg, "CONSTELLATION_JUMP_CO
+@@ -101,6 +103,60 @@ DEBUG_GET_ONCE_NUM_OPTION(constellation_jump_confirm_deg, "CONSTELLATION_JUMP_CO
  // Two solves are the same candidate when they agree within this.
  DEBUG_GET_ONCE_NUM_OPTION(constellation_jump_agree_cm, "CONSTELLATION_JUMP_AGREE_CM", 5)
  DEBUG_GET_ONCE_NUM_OPTION(constellation_jump_agree_deg, "CONSTELLATION_JUMP_AGREE_DEG", 5)
@@ -72,7 +81,7 @@ index d6cbb52c8..b42633410 100644
  /*
   * A held controller is about an arm's length from the head, so a solve farther than this from the tracking origin is
   * more likely a bad correspondence than a real move and needs three agreeing exposures. Set down and walked away
-@@ -117,6 +171,13 @@ DEBUG_GET_ONCE_NUM_OPTION(constellation_fast_shake_rad_s, "CONSTELLATION_FAST_SH
+@@ -117,6 +173,27 @@ DEBUG_GET_ONCE_NUM_OPTION(constellation_fast_shake_rad_s, "CONSTELLATION_FAST_SH
  DEBUG_GET_ONCE_BOOL_OPTION(constellation_multicam_seed, "CONSTELLATION_MULTICAM_SEED", true)
  DEBUG_GET_ONCE_NUM_OPTION(constellation_multicam_min_blobs, "CONSTELLATION_MULTICAM_MIN_BLOBS", 2)
  DEBUG_GET_ONCE_NUM_OPTION(constellation_multicam_max_reproj_px, "CONSTELLATION_MULTICAM_MAX_REPROJ_PX", 6)
@@ -83,10 +92,275 @@ index d6cbb52c8..b42633410 100644
 + * worse than this, however many blobs it matched. 0 disables the check.
 + */
 +DEBUG_GET_ONCE_NUM_OPTION(constellation_max_reproj_px, "CONSTELLATION_MAX_REPROJ_PX", 6)
++/*
++ * Correspondence lock from the ring's angular gap pattern: when the blobs of one camera are sorted by angle around
++ * their centroid, their consecutive gaps must reproduce the device's model gap sequence. A run is kept when every gap
++ * ratio agrees with the common (median) scale within this relative tolerance, in percent. The lock is what stops the
++ * 8-26 m solves: those come from correspondences that cannot reproduce the observed gap ratios. 0 disables locking.
++ */
++DEBUG_GET_ONCE_NUM_OPTION(constellation_match_gap_tol_percent, "CONSTELLATION_MATCH_GAP_TOL_PERCENT", 25)
++/*
++ * Hand discrimination: for a device's accepted solve that has a gap-pattern lock, fit the other device's (mirrored)
++ * LED model to the same blobs with the same correspondence machinery. When the other model explains the blobs better
++ * than the device's own model by at least this many pixels RMS, the blobs belong to the other hand and this device's
++ * solve is refused. 0 disables the check.
++ */
++DEBUG_GET_ONCE_NUM_OPTION(constellation_cross_model_margin_px, "CONSTELLATION_CROSS_MODEL_MARGIN_PX", 2)
  
  // Unconditionally present to allow warning that the feature is not enabled.
  DEBUG_GET_ONCE_BOOL_OPTION(constellation_tracker_enable_rerun, "CONSTELLATION_TRACKER_RERUN_ENABLE", false)
-@@ -753,6 +814,16 @@ Camera::tryDeviceBlobRecovery(Device *device,
+@@ -156,6 +233,153 @@ num_blobs_for_device(CameraSample &sample, t_constellation_device_id_t device_id
+ 	return out_num_blobs;
+ }
+ 
++/*
++ * Computes a gap-pattern correspondence lock for @p device over the blobs currently labelled with its id, mapped back
++ * to @p sample.blobs indices. Returns false (and leaves @p out_lock untouched) when locking is disabled or no
++ * plausible run is found, in which case the caller falls back to the unconstrained matcher.
++ */
++static bool
++compute_device_gap_lock(const CameraSample &sample, Device *device, pose_metrics_gap_lock &out_lock)
++{
++	const long tol_percent = debug_get_num_option_constellation_match_gap_tol_percent();
++	if (tol_percent <= 0) {
++		return false;
++	}
++
++	// Collect the blobs currently associated with this device.
++	int blob_indices[XRT_CONSTELLATION_MAX_LEDS_PER_DEVICE];
++	int count = 0;
++	for (uint32_t i = 0; i < sample.blob_count && count < (int)ARRAY_SIZE(blob_indices); i++) {
++		if (sample.blobs[i].matched_device_id == device->id) {
++			blob_indices[count++] = (int)i;
++		}
++	}
++
++	if (count < 4) {
++		return false;
++	}
++
++	t_blob blobs[XRT_CONSTELLATION_MAX_LEDS_PER_DEVICE];
++	for (int i = 0; i < count; i++) {
++		blobs[i] = sample.blobs[blob_indices[i]];
++	}
++
++	pose_metrics_gap_lock sub_lock;
++	if (!pose_gap_lock_propose(blobs, count, &device->params.led_model, (double)tol_percent, &sub_lock)) {
++		return false;
++	}
++
++	out_lock.num_locked = 0;
++	for (int i = 0; i < XRT_CONSTELLATION_MAX_BLOBS_PER_FRAME; i++) {
++		out_lock.blob_led_id[i] = XRT_CONSTELLATION_INVALID_LED_ID;
++	}
++	for (int i = 0; i < count; i++) {
++		if (sub_lock.blob_led_id[i] != XRT_CONSTELLATION_INVALID_LED_ID) {
++			out_lock.blob_led_id[blob_indices[i]] = sub_lock.blob_led_id[i];
++			out_lock.num_locked++;
++		}
++	}
++
++	return out_lock.num_locked >= 4;
++}
++
++/*
++ * Hand discrimination for a device's accepted solve. When a gap-pattern lock is available, fit the *other* device's
++ * (mirrored) LED model to the same blobs with the same correspondence machinery and compare RMS reprojection error.
++ * Returns true when the other model explains the blobs better than the device's own model by at least the configured
++ * margin, meaning the blobs belong to the other hand and this device's solve should be refused.
++ */
++static bool
++cross_model_refuses(ConstellationTracker *tracker,
++                    Camera *camera,
++                    const CameraSample &sample,
++                    Device *device,
++                    const xrt_pose &Tcv_cam_device)
++{
++	const long margin_px = debug_get_num_option_constellation_cross_model_margin_px();
++	if (margin_px <= 0) {
++		return false;
++	}
++
++	// Only run when a gap-pattern lock was found: without one there is no reliable cross-model comparison.
++	pose_metrics_gap_lock lock;
++	if (!compute_device_gap_lock(sample, device, lock)) {
++		return false;
++	}
++
++	double own_rms = 0.0;
++	int own_count = 0;
++	if (!pose_metrics_rms_with_lock(&Tcv_cam_device, sample.blobs, (int)sample.blob_count,
++	                                &device->params.led_model, &camera->model, &lock, &own_rms, &own_count)) {
++		return false;
++	}
++
++	// The blobs this device's solve claimed.
++	t_blob claimed[XRT_CONSTELLATION_MAX_LEDS_PER_DEVICE];
++	int n_claimed = 0;
++	for (uint32_t i = 0; i < sample.blob_count && n_claimed < (int)ARRAY_SIZE(claimed); i++) {
++		if (sample.blobs[i].matched_device_id == device->id) {
++			claimed[n_claimed++] = sample.blobs[i];
++		}
++	}
++	if (n_claimed < 4) {
++		return false;
++	}
++
++	const double tol_percent = (double)debug_get_num_option_constellation_match_gap_tol_percent();
++	if (tol_percent <= 0.0) {
++		return false;
++	}
++
++	for (const std::unique_ptr<Device> &other : tracker->devices) {
++		if (other.get() == device) {
++			continue;
++		}
++
++		// Propose the other model's correspondence lock over the same blobs.
++		pose_metrics_gap_lock other_lock;
++		if (!pose_gap_lock_propose(claimed, n_claimed, &other->params.led_model, tol_percent, &other_lock)) {
++			continue;
++		}
++
++		// Label a scratch copy with the other device's id and the locked LED ids, then fit its pose.
++		t_blob labelled[XRT_CONSTELLATION_MAX_LEDS_PER_DEVICE];
++		for (int i = 0; i < n_claimed; i++) {
++			labelled[i] = claimed[i];
++			labelled[i].matched_device_id = other->id;
++			labelled[i].matched_device_led_id = other_lock.blob_led_id[i];
++		}
++
++		xrt_pose Tcv_cam_other = Tcv_cam_device; // Seed near the accepted solve; RANSAC re-initialises when >4.
++		if (!optimizePose(tracker->log_level, tracker->deterministic, camera->model, Tcv_cam_other, labelled,
++		                  (uint32_t)n_claimed, &other->params.led_model, other->id, Tcv_cam_other)) {
++			continue;
++		}
++
++		double other_rms = 0.0;
++		int other_count = 0;
++		if (!pose_metrics_rms_with_lock(&Tcv_cam_other, labelled, n_claimed, &other->params.led_model,
++		                                &camera->model, &other_lock, &other_rms, &other_count)) {
++			continue;
++		}
++
++		if (other_rms < own_rms - (double)margin_px) {
++			static std::atomic<uint64_t> refused[8];
++			const uint64_t n = ++refused[std::min<size_t>((size_t)device->id, 7)];
++			if (n <= 5 || (n & (n - 1)) == 0) {
++				CT_WARN(
++				    tracker,
++				    "Refused solve #%" PRIu64
++				    " of device %d: the other hand's model fits these blobs better (%.1f vs %.1f px)",
++				    n, (int)device->id, other_rms, own_rms);
++			}
++			return true;
++		}
++	}
++
++	return false;
++}
++
+ /*!
+  * Sort key used to search for the devices closest to the camera first, since a near device covers more of the image and
+  * is the one most likely to explain the blobs. Devices we have no prediction for sort last.
+@@ -607,34 +831,72 @@ Camera::tryDevicePose(Device *device,
+                       const std::optional<xrt_space_relation> &Tcv_cam_device_prior,
+                       const xrt_pose &Tcv_cam_device_candidate)
+ {
++	// Restrict which LED each blob may be assigned to when the ring's gap pattern gives us a correspondence lock.
++	// Without a lock we fall back to the unconstrained matcher exactly as before.
++	pose_metrics_gap_lock gap_lock;
++	const bool have_lock = compute_device_gap_lock(sample, device, gap_lock);
++	const pose_metrics_gap_lock *lock = have_lock ? &gap_lock : NULL;
++
+ 	bool success;
+ 	pose_metrics score;
+ 	if (Tcv_cam_device_prior.has_value()) {
+-		success = pose_metrics_evaluate_pose_with_prior( //
+-		    &score,                                      //
+-		    &Tcv_cam_device_candidate,                   //
+-		    false,                                       //
+-		    &Tcv_cam_device_prior.value().pose,          //
+-		    &device->prior_pos_error,                    //
+-		    &device->prior_rot_error,                    //
+-		    sample.blobs,                                //
+-		    sample.blob_count,                           //
+-		    &device->params.led_model,                   //
+-		    device->id,                                  //
+-		    sample.device_ids_by_distance.data(),        //
+-		    &this->model,                                //
+-		    NULL);                                       //
++		if (have_lock) {
++			success = pose_metrics_evaluate_pose_with_prior_restricted( //
++			    &score,                                                 //
++			    &Tcv_cam_device_candidate,                              //
++			    false,                                                  //
++			    &Tcv_cam_device_prior.value().pose,                     //
++			    &device->prior_pos_error,                               //
++			    &device->prior_rot_error,                               //
++			    sample.blobs,                                           //
++			    sample.blob_count,                                      //
++			    &device->params.led_model,                              //
++			    device->id,                                             //
++			    sample.device_ids_by_distance.data(),                   //
++			    &this->model,                                           //
++			    lock,                                                   //
++			    NULL);                                                  //
++		} else {
++			success = pose_metrics_evaluate_pose_with_prior( //
++			    &score,                                      //
++			    &Tcv_cam_device_candidate,                   //
++			    false,                                       //
++			    &Tcv_cam_device_prior.value().pose,          //
++			    &device->prior_pos_error,                    //
++			    &device->prior_rot_error,                    //
++			    sample.blobs,                                //
++			    sample.blob_count,                           //
++			    &device->params.led_model,                   //
++			    device->id,                                  //
++			    sample.device_ids_by_distance.data(),        //
++			    &this->model,                                //
++			    NULL);                                       //
++		}
+ 	} else {
+-		success = pose_metrics_evaluate_pose(     //
+-		    &score,                               //
+-		    &Tcv_cam_device_candidate,            //
+-		    sample.blobs,                         //
+-		    sample.blob_count,                    //
+-		    &device->params.led_model,            //
+-		    device->id,                           //
+-		    sample.device_ids_by_distance.data(), //
+-		    &this->model,                         //
+-		    NULL);                                //
++		if (have_lock) {
++			success = pose_metrics_evaluate_pose_restricted( //
++			    &score,                                      //
++			    &Tcv_cam_device_candidate,                   //
++			    sample.blobs,                                //
++			    sample.blob_count,                           //
++			    &device->params.led_model,                   //
++			    device->id,                                  //
++			    sample.device_ids_by_distance.data(),        //
++			    &this->model,                                //
++			    lock,                                        //
++			    NULL);                                       //
++		} else {
++			success = pose_metrics_evaluate_pose(     //
++			    &score,                               //
++			    &Tcv_cam_device_candidate,            //
++			    sample.blobs,                         //
++			    sample.blob_count,                    //
++			    &device->params.led_model,            //
++			    device->id,                           //
++			    sample.device_ids_by_distance.data(), //
++			    &this->model,                         //
++			    NULL);                                //
++		}
+ 	}
+ 
+ 	// The actual call itself failed.
+@@ -753,6 +1015,16 @@ Camera::tryDeviceBlobRecovery(Device *device,
  		return false;
  	}
  
@@ -103,7 +377,7 @@ index d6cbb52c8..b42633410 100644
  	/*
  	 * @note I saw some cases where an otherwise valid solve was dropped because we didn't trust the RANSAC solve.
  	 *       I don't think this will make things *worse*, but it seems to at least get some more valid solves
-@@ -763,6 +834,24 @@ Camera::tryDeviceBlobRecovery(Device *device,
+@@ -763,6 +1035,24 @@ Camera::tryDeviceBlobRecovery(Device *device,
  	 */
  	constexpr bool kAlwaysTrustRansac = true;
  
@@ -128,7 +402,7 @@ index d6cbb52c8..b42633410 100644
  	if ((kAlwaysTrustRansac && score.matched_blobs > 4) || POSE_HAS_FLAGS(&score, POSE_MATCH_GOOD)) {
  		CT_DEBUG(tracker, "Camera %p RANSAC-PnP recovered pose was good enough for device %d from %u blobs",
  		         (void *)this, device->id, sample.blob_count);
-@@ -1572,7 +1661,15 @@ in_gate_steals_other_device(ConstellationTracker *tracker,
+@@ -1572,7 +1862,15 @@ in_gate_steals_other_device(ConstellationTracker *tracker,
  			}
  			return true;
  		}
@@ -145,7 +419,7 @@ index d6cbb52c8..b42633410 100644
  			xrt_pose Txr_cam_world, Txr_cam_other, Tcv_cam_other;
  			math_pose_invert(&sample.Txr_world_cam.value(), &Txr_cam_world);
  			math_pose_transform(&Txr_cam_world, &other_pose, &Txr_cam_other);
-@@ -1590,7 +1687,10 @@ in_gate_steals_other_device(ConstellationTracker *tracker,
+@@ -1590,7 +1888,10 @@ in_gate_steals_other_device(ConstellationTracker *tracker,
  						in_bounds++;
  					}
  				}
@@ -157,7 +431,7 @@ index d6cbb52c8..b42633410 100644
  					const uint64_t n = ++refused_steal[std::min<size_t>((size_t)device->id, 7)];
  					if (n <= 5 || (n & (n - 1)) == 0) {
  						CT_WARN(tracker,
-@@ -1640,6 +1740,9 @@ quat_angle_deg(const xrt_quat &q_a, const xrt_quat &q_b)
+@@ -1640,6 +1941,9 @@ quat_angle_deg(const xrt_quat &q_a, const xrt_quat &q_b)
   * agrees with it. A solve that is farther from the head than a held controller can be needs one more exposure, so a
   * controller set down across the room still re-acquires, just one frame later.
   *
@@ -167,7 +441,7 @@ index d6cbb52c8..b42633410 100644
   * Returns true to accept the solve, false to leave the device on its prior for this frame.
   */
  static bool
-@@ -1647,49 +1750,178 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+@@ -1647,49 +1951,178 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
                            const CameraSample &sample,
                            Device *device,
                            const xrt_pose &Txr_world_device,
@@ -358,7 +632,7 @@ index d6cbb52c8..b42633410 100644
  	}
  
  	static std::atomic<uint64_t> held[8], accepted[8];
-@@ -1703,9 +1935,13 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+@@ -1703,9 +2136,13 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
  		if (n <= 5 || (n & (n - 1)) == 0) {
  			if (moved_cm >= 0.0f) {
  				CT_WARN(tracker,
@@ -374,7 +648,7 @@ index d6cbb52c8..b42633410 100644
  			} else {
  				CT_WARN(tracker,
  				        "Held solve #%" PRIu64 " of device %d: first pose, %s; waiting for another exposure", n,
-@@ -1737,7 +1973,9 @@ prior_gate_accepts(ConstellationTracker *tracker,
+@@ -1737,7 +2174,9 @@ prior_gate_accepts(ConstellationTracker *tracker,
                     Device *device,
                     const xrt_pose &Tcv_cam_device,
                     struct camera_model *cam_model,
@@ -385,7 +659,7 @@ index d6cbb52c8..b42633410 100644
  {
  	if (t_constellation_upstream_profile()) {
  		return true;
-@@ -1763,16 +2001,88 @@ prior_gate_accepts(ConstellationTracker *tracker,
+@@ -1763,16 +2202,88 @@ prior_gate_accepts(ConstellationTracker *tracker,
  	// the escape itself (wide radius, no orientation exemption).
  	static std::atomic<bool> prior_lost[8];
  	static std::atomic<int64_t> first_seen_ns[8];
@@ -476,7 +750,7 @@ index d6cbb52c8..b42633410 100644
  			return false;
  		}
  	}
-@@ -1780,15 +2090,19 @@ prior_gate_accepts(ConstellationTracker *tracker,
+@@ -1780,15 +2291,19 @@ prior_gate_accepts(ConstellationTracker *tracker,
  	// The gate above is bypassed while re-acquiring, so a jump still has to survive confirmation before it may move
  	// the device (and become a keyframe). This also runs for an in-gate solve, where only the head distance can
  	// trigger it.
@@ -497,7 +771,7 @@ index d6cbb52c8..b42633410 100644
  
  	const xrt_pose &prior = device_state.Txr_world_device_prior.value();
  
-@@ -1828,25 +2142,6 @@ prior_gate_accepts(ConstellationTracker *tracker,
+@@ -1828,25 +2343,6 @@ prior_gate_accepts(ConstellationTracker *tracker,
  	const bool angle_ok = angle_deg <= eff_max_deg;
  	const bool tilt_ok = (tilt_cfg <= 0) || (tilt_deg <= eff_tilt_deg);
  	const bool dist_ok = dist_cm <= eff_max_cm;
@@ -523,7 +797,7 @@ index d6cbb52c8..b42633410 100644
  	constexpr int64_t kMaxStepNs = 100 * U_TIME_1MS_IN_NS;
  	constexpr int64_t kMinSpanNs = 100 * U_TIME_1MS_IN_NS;
  	if (angle_ok && tilt_ok && dist_ok) {
-@@ -1857,12 +2152,14 @@ prior_gate_accepts(ConstellationTracker *tracker,
+@@ -1857,12 +2353,14 @@ prior_gate_accepts(ConstellationTracker *tracker,
  		}
  		std::lock_guard<std::mutex> lock(streak_mutex);
  		streaks[slot].exposures = 0;
@@ -539,7 +813,7 @@ index d6cbb52c8..b42633410 100644
  	const int64_t max_step_ns = in_startup ? 250 * U_TIME_1MS_IN_NS : kMaxStepNs;
  	const int64_t min_span_ns = in_startup ? 30 * U_TIME_1MS_IN_NS : kMinSpanNs;
  	bool escaped = false;
-@@ -1898,21 +2195,185 @@ prior_gate_accepts(ConstellationTracker *tracker,
+@@ -1898,21 +2396,185 @@ prior_gate_accepts(ConstellationTracker *tracker,
  			}
  		}
  	}
@@ -729,7 +1003,7 @@ index d6cbb52c8..b42633410 100644
  		if (device->sensor_fusion) {
  			device->sensor_fusion->requestReset();
  		}
-@@ -2085,7 +2546,9 @@ Camera::pushPose(CameraSample &camera_sample,
+@@ -2085,7 +2747,16 @@ Camera::pushPose(CameraSample &camera_sample,
  	}
  
  	if (!prior_gate_accepts(tracker, camera_sample, device_state, device, Tcv_cam_device, &this->model,
@@ -737,10 +1011,17 @@ index d6cbb52c8..b42633410 100644
 +	                        Txr_world_origin, score.matched_blobs,
 +	                        score.matched_blobs > 0 ? std::sqrt(score.reprojection_error / score.matched_blobs)
 +	                                                : 0.0)) {
++		restore_rejected_blobs();
++		return false;
++	}
++
++	// Hand discrimination: when a gap-pattern lock exists, refuse this solve if the other (mirrored) device's model
++	// fits these blobs better than our own by the configured margin.
++	if (cross_model_refuses(tracker, this, camera_sample, device, Tcv_cam_device)) {
  		restore_rejected_blobs();
  		return false;
  	}
-@@ -2806,11 +3269,46 @@ constellation_tracker_camera_fast_thread(void *ptr)
+@@ -2806,11 +3477,47 @@ constellation_tracker_camera_fast_thread(void *ptr)
  	return NULL;
  }
  
@@ -758,13 +1039,14 @@ index d6cbb52c8..b42633410 100644
 +		const char *name;
 +		int64_t def;
 +	} opts[] = {
-+	    {"CONSTELLATION_JUMP_IMU_DEG", 60},     {"CONSTELLATION_JUMP_IMU_MAX_SIGMA_DEG", 10},
-+	    {"CONSTELLATION_ESCAPE_MAX_DEG", 0},    {"CONSTELLATION_ESCAPE_MAX_CM", 60},
-+	    {"CONSTELLATION_ESCAPE_MIN_BLOBS", 4},  {"CONSTELLATION_ESCAPE_MAX_REPROJ_PX", 3},
-+	    {"CONSTELLATION_ESCAPE_HOLD_S", 5},     {"CONSTELLATION_ESCAPE_COOLDOWN_S", 3},
-+	    {"CONSTELLATION_PRIOR_GATE_ESCAPE", 5}, {"CONSTELLATION_PRIOR_GATE_DEG", 25},
-+	    {"CONSTELLATION_PRIOR_GATE_CM", 25},    {"CONSTELLATION_PRIOR_GATE_TILT_DEG", 30},
-+	    {"CONSTELLATION_HEAD_MAX_CM", 130},     {"CONSTELLATION_MAX_REPROJ_PX", 6},
++	    {"CONSTELLATION_JUMP_IMU_DEG", 60},          {"CONSTELLATION_JUMP_IMU_MAX_SIGMA_DEG", 10},
++	    {"CONSTELLATION_ESCAPE_MAX_DEG", 0},         {"CONSTELLATION_ESCAPE_MAX_CM", 60},
++	    {"CONSTELLATION_ESCAPE_MIN_BLOBS", 4},       {"CONSTELLATION_ESCAPE_MAX_REPROJ_PX", 3},
++	    {"CONSTELLATION_ESCAPE_HOLD_S", 5},          {"CONSTELLATION_ESCAPE_COOLDOWN_S", 3},
++	    {"CONSTELLATION_PRIOR_GATE_ESCAPE", 5},      {"CONSTELLATION_PRIOR_GATE_DEG", 25},
++	    {"CONSTELLATION_PRIOR_GATE_CM", 25},         {"CONSTELLATION_PRIOR_GATE_TILT_DEG", 30},
++	    {"CONSTELLATION_HEAD_MAX_CM", 130},          {"CONSTELLATION_MAX_REPROJ_PX", 6},
++	    {"CONSTELLATION_MATCH_GAP_TOL_PERCENT", 25}, {"CONSTELLATION_CROSS_MODEL_MARGIN_PX", 2},
 +	};
 +	for (const auto &o : opts) {
 +		const char *e = getenv(o.name);

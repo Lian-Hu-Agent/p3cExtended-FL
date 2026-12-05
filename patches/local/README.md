@@ -13,6 +13,16 @@ order, and aborts if one does not apply:
 
 Current patches:
 
+- `0005-constellation-lock-the-correspondence-from-the-gap-pattern.patch` — new `pose_gap_lock.{hpp,cpp}` plus
+  matching hooks in `pose_metrics.c`: the ring's angular gap sequence is slid over the observed blob gaps (both
+  directions, every start offset) and a run that reproduces them within `CONSTELLATION_MATCH_GAP_TOL_PERCENT` (25)
+  becomes a hard blob->LED lock. With a lock, `cross_model_refuses()` fits the *other* hand's mirrored model to the
+  same blobs and refuses the solve when it wins by `CONSTELLATION_CROSS_MODEL_MARGIN_PX` (2). Without a lock —
+  fewer than 4 blobs, no plausible run, or the tolerance set to 0 — every path falls back to the previous
+  unconstrained matcher. Measured basis: 3 consecutive gaps identify a ring position in 14 of 15 cases, 4 in all 15;
+  the two LED models are exact mirrors, and the best *proper* rotation between them still leaves 15.4 mm
+  (~8 px at 0.6 m), which is what makes the cross-model comparison meaningful.
+
 - `envision/0001-hide-managed-env-vars-and-audit-them.patch` — the Pimax pages are the editor for 46 environment
   variables; the generic Environment Variables lists (Preferences and the profile editor) no longer show those keys,
   and adding one there is refused with a log line. At start-up every managed key is compared against what the

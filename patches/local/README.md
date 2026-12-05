@@ -86,6 +86,8 @@ Current patches:
   - a re-anchor may not move the device more than `CONSTELLATION_ESCAPE_MAX_CM` (60) from its prior. The 04:56 log
     escapes once on a solve 9 deg but 132 cm away: a hand cannot travel 1.3 m without rotating, so that is a
     depth-ambiguous answer, and no angle bound can see it;
+  - `ESCAPE_MAX_DEG` 0 follows the jump veto, but never down to zero: with the veto turned off the 05:45 log
+    re-anchored on 171/168/145/131/121 deg solves, because "follow the veto" followed it into "no limit at all";
   - `CONSTELLATION_ESCAPE_MAX_DEG` (0 = follow `CONSTELLATION_JUMP_IMU_DEG`) can give the escape its own, tighter
     bound. It is 0 by default: with the jump veto off (38) a tight escape bound only freezes a drifted prior it
     cannot reset, instead of the jump veto's

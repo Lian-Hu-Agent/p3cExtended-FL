@@ -75,7 +75,9 @@ Current patches:
   - that bound is checked on every escape: `prior_untrusted` used to be part of the condition, and since the first
     escape sets it and only an accepted re-acquire clears it, every later escape skipped the check - the 04:06 log
     has no `Held escape` at all while leaping eight times;
-  - a re-anchor is judged against its own bound, `CONSTELLATION_ESCAPE_MAX_DEG` (25), instead of the jump veto's
+  - `CONSTELLATION_ESCAPE_MAX_DEG` (0 = follow `CONSTELLATION_JUMP_IMU_DEG`) can give the escape its own, tighter
+    bound. It is 0 by default: with the jump veto off (38) a tight escape bound only freezes a drifted prior it
+    cannot reset, instead of the jump veto's
     60 deg: an escape exists to fix a drifted prior, and nothing moved, so a solve a third of the way to a flip is a
     bad solve, not a drift. The 2026-12-06 04:06 log re-anchored eight times on 23-55 deg leaps, every one legal
     under the 60 deg veto, and each one a visible teleport;

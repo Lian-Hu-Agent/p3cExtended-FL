@@ -1,5 +1,5 @@
 diff --git a/src/xrt/tracking/constellation/t_constellation_tracker.cpp b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
-index d6cbb52c8..a497e322d 100644
+index d6cbb52c8..2218f0b18 100644
 --- a/src/xrt/tracking/constellation/t_constellation_tracker.cpp
 +++ b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
 @@ -66,7 +66,7 @@ DEBUG_GET_ONCE_NUM_OPTION(constellation_prior_gate_gap_ms, "CONSTELLATION_PRIOR_
@@ -57,7 +57,7 @@ index d6cbb52c8..a497e322d 100644
 +DEBUG_GET_ONCE_NUM_OPTION(constellation_escape_max_reproj_px, "CONSTELLATION_ESCAPE_MAX_REPROJ_PX", 3)
 +DEBUG_GET_ONCE_NUM_OPTION(constellation_escape_hold_s, "CONSTELLATION_ESCAPE_HOLD_S", 5)
 +DEBUG_GET_ONCE_NUM_OPTION(constellation_escape_cooldown_s, "CONSTELLATION_ESCAPE_COOLDOWN_S", 3)
-+DEBUG_GET_ONCE_NUM_OPTION(constellation_escape_max_deg, "CONSTELLATION_ESCAPE_MAX_DEG", 25)
++DEBUG_GET_ONCE_NUM_OPTION(constellation_escape_max_deg, "CONSTELLATION_ESCAPE_MAX_DEG", 0)
 +/*
 + * The 25 cm / 25 deg limits are a limit per unit time in disguise: after a stalled frame the last accepted pose can
 + * be a few hundred milliseconds old, and a real swing covers far more than 25 cm in that time. Holding those solves

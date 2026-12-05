@@ -17,23 +17,6 @@ Current patches:
 - `0001-pimax_p3c-drain-the-haptic-queue-every-poll.patch` — send up to eight
   queued haptic frames per command poll instead of one, so a continuous effect
   does not arrive ~160 ms late behind a full 16-frame queue.
-- `0004-pimax_p3c-tap-the-ir-stream-the-leds-are-visible-in.patch` — add a second frame tap on the IR stream
-  (`PIMAX_ROOMMAP_IR_FRAMES=1`, default off, `$XDG_RUNTIME_DIR/p3c-ir.frames`). The existing tap only mirrors the
-  *visual* bands that feed SLAM, so a measurement of "do the controller LEDs blink" was looking at the room, not at
-  the LEDs: the LED stream is the IR one, pushed to the constellation tracker. Off by default because a band is
-  1.2 MB and 60 Hz of that is ~74 MB/s into a tmpfs.
-- `0002` also seeds the first pose: a device with no prior is no longer gated on arm's reach and confirms over
-  three exposures with a 50 cm / 30 deg tolerance instead of 5 cm / 5 deg. Both it and the gate exist to protect a
-  pose that is already there; on a seed they only block, because the head origin is wherever SLAM started (often a
-  desk) and a hand being picked up moves more than 5 cm per exposure. The 2026-12-06 03:38 log holds five first
-  poses in a row and reaches its first gated solve 22.2 s after SLAM came up.
-- `0003-pimax_p3c-give-the-tracking-origin-an-id.patch` — set
-  `xrt_tracking_origin.id` on the driver's origin. Monado 25.1.0-1446 (the
-  ultradev merge at pin `69fb635c2`) added an ID requirement to the space
-  overseer: an origin left at zero is refused, every device pointing at it fails
-  to be added, and the first `xrCreateSession` dereferences the missing space and
-  dies with SIGSEGV (139). The driver zero-inits the origin and only fills name,
-  type and offset, so it has to call `u_tracking_origin_id_generate()`.
 - `0002-pimax_p3c-refuse-jumps-the-imu-disagrees-with.patch` — three related
   guards on the tracked jump path:
   - refuse any solve whose orientation disagrees with the fused IMU prediction
@@ -91,6 +74,18 @@ Current patches:
     It cannot: a refusal returns before the escape is evaluated. A prior that has
     already piled up `CONSTELLATION_JUMP_IMU_DEG` rejections makes the veto stand
     down instead, so an escape is still reachable and no device can lock out.
+  - the first pose is seeded without the arm's-reach gate: a device with no prior confirms over three exposures
+    with a 50 cm / 30 deg tolerance instead of 5 cm / 5 deg. Both that gate and this one exist to protect a pose
+    that is already there; on a seed they only block, because the head origin is wherever SLAM started (often a
+    desk) and a hand being picked up moves more than 5 cm per exposure. The 2026-12-06 03:38 log holds five first
+    poses in a row and reaches its first gated solve 22.2 s after SLAM came up;
+- `0004-pimax_p3c-tap-the-ir-stream-the-leds-are-visible-in.patch` — add a second frame tap on the IR stream
+  (`PIMAX_ROOMMAP_IR_FRAMES=1`, default off, `$XDG_RUNTIME_DIR/p3c-ir.frames`). The existing tap only mirrors the
+  *visual* bands that feed SLAM, so a measurement of "do the controller LEDs blink" was looking at the room, not at
+  the LEDs: the LED stream is the IR one, pushed to the constellation tracker. Off by default because a band is
+  1.2 MB and 60 Hz of that is ~74 MB/s into a tmpfs.
 
+`0003` (tracking-origin id) was accepted upstream as `6fdf61a7` and has been removed from this directory: the driver
+now calls `u_tracking_origin_init`, which assigns the id.
 After a sync, `git diff --stat upstream/main` should show only this directory and
 the local commits. A patch that upstream accepts is deleted from here.

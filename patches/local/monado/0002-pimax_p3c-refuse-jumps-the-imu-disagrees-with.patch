@@ -1,5 +1,5 @@
 diff --git a/src/xrt/tracking/constellation/t_constellation_tracker.cpp b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
-index 8ec021b86..68d431b70 100644
+index 8ec021b86..ff9ea7bde 100644
 --- a/src/xrt/tracking/constellation/t_constellation_tracker.cpp
 +++ b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
 @@ -64,7 +64,7 @@ DEBUG_GET_ONCE_NUM_OPTION(constellation_prior_gate_gap_ms, "CONSTELLATION_PRIOR_
@@ -124,7 +124,35 @@ index 8ec021b86..68d431b70 100644
  	if ((kAlwaysTrustRansac && score.matched_blobs > 4) || POSE_HAS_FLAGS(&score, POSE_MATCH_GOOD)) {
  		CT_DEBUG(tracker, "Camera %p RANSAC-PnP recovered pose was good enough for device %d from %u blobs",
  		         (void *)this, device->id, sample.blob_count);
-@@ -1528,6 +1613,9 @@ quat_angle_deg(const xrt_quat &q_a, const xrt_quat &q_b)
+@@ -1460,7 +1545,15 @@ in_gate_steals_other_device(ConstellationTracker *tracker,
+ 			}
+ 			return true;
+ 		}
+-		if (n_claimed > 0 && dist_to_other_cm < prior_dist_cm + 5.0f) {
++		/*
++		 * The 2D ownership test used to need the solve to land near the other device before it ran, so a steal that
++		 * stopped short of it was invisible. Run it for every solve: when the pose is not near the other device only
++		 * complete overlap counts (every blob we claimed lies inside the other device's projected LED footprint,
++		 * which cannot happen to two physically separate rings), so a two-handed grip where the rings merely touch
++		 * in one camera is not refused.
++		 */
++		if (n_claimed > 0) {
++			const bool near_own_prior = dist_to_other_cm < prior_dist_cm + 5.0f;
+ 			xrt_pose Txr_cam_world, Txr_cam_other, Tcv_cam_other;
+ 			math_pose_invert(&sample.Txr_world_cam.value(), &Txr_cam_world);
+ 			math_pose_transform(&Txr_cam_world, &other_pose, &Txr_cam_other);
+@@ -1478,7 +1571,9 @@ in_gate_steals_other_device(ConstellationTracker *tracker,
+ 						in_bounds++;
+ 					}
+ 				}
+-				if (other_match.matched_blobs >= 3 || in_bounds * 2 >= n_claimed) {
++				const bool full_overlap = in_bounds >= n_claimed;
++				const bool half_overlap = in_bounds * 2 >= n_claimed;
++				if (full_overlap || (near_own_prior && (other_match.matched_blobs >= 3 || half_overlap))) {
+ 					const uint64_t n = ++refused_steal[std::min<size_t>((size_t)device->id, 7)];
+ 					if (n <= 5 || (n & (n - 1)) == 0) {
+ 						CT_WARN(tracker,
+@@ -1528,6 +1623,9 @@ quat_angle_deg(const xrt_quat &q_a, const xrt_quat &q_b)
   * agrees with it. A solve that is farther from the head than a held controller can be needs one more exposure, so a
   * controller set down across the room still re-acquires, just one frame later.
   *
@@ -134,7 +162,7 @@ index 8ec021b86..68d431b70 100644
   * Returns true to accept the solve, false to leave the device on its prior for this frame.
   */
  static bool
-@@ -1535,43 +1623,148 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+@@ -1535,43 +1633,148 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
                            const CameraSample &sample,
                            Device *device,
                            const xrt_pose &Txr_world_device,
@@ -294,7 +322,7 @@ index 8ec021b86..68d431b70 100644
  	const bool same_exposure = pending.valid && std::abs(sample.timestamp_ns - pending.last_ns) <= kJumpSameExposureNs;
  	bool agrees = false;
  	if (pending.valid && !same_exposure) {
-@@ -1591,9 +1784,13 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+@@ -1591,9 +1794,13 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
  		if (n <= 5 || (n & (n - 1)) == 0) {
  			if (moved_cm >= 0.0f) {
  				CT_WARN(tracker,
@@ -310,7 +338,7 @@ index 8ec021b86..68d431b70 100644
  			} else {
  				CT_WARN(tracker,
  				        "Held solve #%" PRIu64 " of device %d: first pose, %s; waiting for another exposure", n,
-@@ -1625,7 +1822,9 @@ prior_gate_accepts(ConstellationTracker *tracker,
+@@ -1625,7 +1832,9 @@ prior_gate_accepts(ConstellationTracker *tracker,
                     Device *device,
                     const xrt_pose &Tcv_cam_device,
                     struct camera_model *cam_model,
@@ -321,7 +349,7 @@ index 8ec021b86..68d431b70 100644
  {
  	if (t_constellation_upstream_profile()) {
  		return true;
-@@ -1651,16 +1850,78 @@ prior_gate_accepts(ConstellationTracker *tracker,
+@@ -1651,16 +1860,78 @@ prior_gate_accepts(ConstellationTracker *tracker,
  	// the escape itself (wide radius, no orientation exemption).
  	static std::atomic<bool> prior_lost[8];
  	static std::atomic<int64_t> first_seen_ns[8];
@@ -402,7 +430,7 @@ index 8ec021b86..68d431b70 100644
  			return false;
  		}
  	}
-@@ -1668,15 +1929,19 @@ prior_gate_accepts(ConstellationTracker *tracker,
+@@ -1668,15 +1939,19 @@ prior_gate_accepts(ConstellationTracker *tracker,
  	// The gate above is bypassed while re-acquiring, so a jump still has to survive confirmation before it may move
  	// the device (and become a keyframe). This also runs for an in-gate solve, where only the head distance can
  	// trigger it.
@@ -423,7 +451,7 @@ index 8ec021b86..68d431b70 100644
  
  	const xrt_pose &prior = device_state.Txr_world_device_prior.value();
  
-@@ -1716,25 +1981,6 @@ prior_gate_accepts(ConstellationTracker *tracker,
+@@ -1716,25 +1991,6 @@ prior_gate_accepts(ConstellationTracker *tracker,
  	const bool angle_ok = angle_deg <= eff_max_deg;
  	const bool tilt_ok = (tilt_cfg <= 0) || (tilt_deg <= eff_tilt_deg);
  	const bool dist_ok = dist_cm <= eff_max_cm;
@@ -449,7 +477,7 @@ index 8ec021b86..68d431b70 100644
  	constexpr int64_t kMaxStepNs = 100 * U_TIME_1MS_IN_NS;
  	constexpr int64_t kMinSpanNs = 100 * U_TIME_1MS_IN_NS;
  	if (angle_ok && tilt_ok && dist_ok) {
-@@ -1745,6 +1991,8 @@ prior_gate_accepts(ConstellationTracker *tracker,
+@@ -1745,6 +2001,8 @@ prior_gate_accepts(ConstellationTracker *tracker,
  		}
  		std::lock_guard<std::mutex> lock(streak_mutex);
  		streaks[slot].exposures = 0;
@@ -458,7 +486,7 @@ index 8ec021b86..68d431b70 100644
  		return true;
  	}
  	const int64_t startup_ns = debug_get_num_option_constellation_prior_gate_startup_s() * U_TIME_1S_IN_NS;
-@@ -1786,19 +2034,111 @@ prior_gate_accepts(ConstellationTracker *tracker,
+@@ -1786,19 +2044,111 @@ prior_gate_accepts(ConstellationTracker *tracker,
  			}
  		}
  	}
@@ -574,7 +602,7 @@ index 8ec021b86..68d431b70 100644
  		}
  		prior_lost[lost_slot].store(true);
  		if (device->sensor_fusion) {
-@@ -1973,7 +2313,10 @@ Camera::pushPose(CameraSample &camera_sample,
+@@ -1973,7 +2323,10 @@ Camera::pushPose(CameraSample &camera_sample,
  	}
  
  	if (!prior_gate_accepts(tracker, camera_sample, device_state, device, Tcv_cam_device, &this->model,

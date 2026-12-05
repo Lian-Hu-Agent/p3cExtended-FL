@@ -50,6 +50,12 @@ Current patches:
     for the anti-steal and IMU checks — a stolen ring shows up during continuous
     tracking too — and uses upstream's condition for the exposure agreement, so a
     real flick is still accepted without a third frame.
+  - the per-camera blob-ownership test (`in_gate_steals_other_device`) runs on
+    every in-gate solve, not only when the solve lands near the other device:
+    complete overlap with the other device's projected LED footprint always
+    refuses, partial overlap still needs the solve to be near it. Two physically
+    separate rings cannot fully overlap, so a two-handed grip where they merely
+    touch in one camera is not refused;
   - the prior escape may only anchor on a solve worth trusting:
     `CONSTELLATION_ESCAPE_MIN_BLOBS` (4), `CONSTELLATION_ESCAPE_MAX_REPROJ_PX`
     (3), the gyro check and arm's reach. Refusing leaves the fusion alone, so

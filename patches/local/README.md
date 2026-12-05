@@ -68,6 +68,10 @@ Current patches:
     solves spread over 23.8 s, 17.9 s and 8.6 s. The trigger now also fires at 3 solves once 2 s have passed, which
     keeps the 1 s floor when solves flow and caps the starved case at a few solve periods. The IMU veto still stands
     down only at 10 rejections, so a flipped solve cannot anchor on three;
+  - a re-anchor is judged against its own bound, `CONSTELLATION_ESCAPE_MAX_DEG` (25), instead of the jump veto's
+    60 deg: an escape exists to fix a drifted prior, and nothing moved, so a solve a third of the way to a flip is a
+    bad solve, not a drift. The 2026-12-06 04:06 log re-anchored eight times on 23-55 deg leaps, every one legal
+    under the 60 deg veto, and each one a visible teleport;
   - a re-anchor is refused for `CONSTELLATION_ESCAPE_COOLDOWN_S` (3) after the previous one, and the start-up
     window needs 3 agreeing exposures instead of 2. The 2026-12-06 04:06 log leaps eight times in 37 s - each leap
     to a pose 23-55 deg and up to 69 cm from the prior - while device 0 piles up 1024 refusals, so the two worlds

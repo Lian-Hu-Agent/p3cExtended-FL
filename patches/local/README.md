@@ -19,6 +19,10 @@ Current patches:
   does not arrive ~160 ms late behind a full 16-frame queue.
 - `0002-pimax_p3c-refuse-jumps-the-imu-disagrees-with.patch` — three related
   guards on the tracked jump path:
+  - the gyro veto is **off by default** (`CONSTELLATION_JUMP_IMU_DEG=0`) as of 2026-12-06 04:27: with it at 60 the
+    fused prior and the optical solves sat 79-179 deg apart for minutes, and turning it off made both controllers
+    steady in the same session. That is a statement about which side is wrong - the solves, not the prior - so the
+    filter that trusted the prior had to go. Set 60 to restore it;
   - refuse any solve whose orientation disagrees with the fused IMU prediction
     by more than `CONSTELLATION_JUMP_IMU_DEG` (60). The prior is the fusion's
     IMU relation history propagated to the sample timestamp, so the gyro rotation

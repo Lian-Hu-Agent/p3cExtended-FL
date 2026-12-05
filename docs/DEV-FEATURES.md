@@ -8,11 +8,14 @@ Overview of **recently landed features** alongside **planned features not yet im
 - **Real GitLab Forks (`monado-p-3-c-extended`, `basalt-p-3-c-extended`, `envision-p-3-c-extended`)**:
   - Replaced local `.patch` queues with proper upstream-tracked GitLab forks so `scripts/install.sh` clones pinned fork commits directly and stock Envision users can test via custom profile repo URLs.
 - **Smart Smoothing Stage 1 (`XRT_SMART_SMOOTHING`)**:
-  - Generic half-rate ATW reprojection pacer (`Off`, `Auto` with 6-frame engage / 45-frame disengage hysteresis, and `Always On (Half-Rate)` e.g. 45→90 Hz, 36→72 Hz, 60→120 Hz).
+  - Generic half-rate ATW reprojection pacer (`Off`, `Auto` with 6-frame engage / 45-frame disengage hysteresis, and `Always On (Half-Rate)` e.g. 45→90 Hz, 36→72 Hz, 60→120 Hz). Controls live in Envision's **Debug** tab.
   - Phase-locked `predict_display_time` stepping so intermediate ATW vsyncs never slip cadence.
-- **Smart Smoothing Stage 2 — Optical-Flow Reprojection (`XRT_SMART_SMOOTHING_FLOW`)**:
+- **Smart Smoothing Stage 2 — Optical-Flow Reprojection (`XRT_SMART_SMOOTHING_FLOW`) — *heavily experimental / currently buggy, off by default***:
   - Clean-room BSL-1.0 two-level (`64×64` → `256×256`) rotation-compensated Vulkan compute optical flow (`optical_flow_luma.comp`, `optical_flow_estimate.comp`, `optical_flow_smooth.comp`) + edge-aware `3×3` smoothing across all headsets and GPU vendors.
-  - Zero optical-flow cost when hitting full refresh rate; auto-extrapolates translational motion on repeated frames inside `distortion.comp` and toggles **live** in Envision.
+  - Known issues in current state: wavy/stretched UI (2D motion-boundary bleeding & aperture problem on thin UI strokes) and half-rate pulsing on repeated frames. Zero optical-flow cost when hitting full refresh rate; lives in Envision's **Debug** tab and toggles **live**.
+  - **Future fix paths:**
+    - *UI/HUD isolation & depth/motion-vector reprojection (highest impact):* Keep HUD/UI elements in separate `XrCompositionLayerQuad` / overlay layers excluded from optical-flow warping, and adopt app-supplied depth/motion vectors via `XR_KHR_composition_layer_depth`, `XR_EXT_frame_synthesis`, or `XR_FB_space_warp` (ASW 2.0–style positional timewarp).
+    - *Image-only shader mitigations (for fallback 2D optical flow):* Bidirectional forward–backward consistency check (falling back to pure ATW on mismatch instead of smearing), structure-tensor eigenvalue & photometric-residual confidence gating, edge-preserving cross-bilateral or median flow filtering, tighter UV displacement clamp with a low-motion deadband, and temporal flow damping across frames.
 - **Head-Tracked & Feathered 4-Camera Passthrough (`tools/xrgaze/xrpassthrough.c`)**:
   - Fixed projection space (`XR_REFERENCE_SPACE_TYPE_LOCAL` + live eye poses instead of world-pinned `VIEW` space) so passthrough follows 360° head rotation cleanly.
   - Upgraded stitching from single-camera cuts to 2-camera feathered border blending with per-camera exposure-matched tone curves.

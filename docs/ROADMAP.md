@@ -23,6 +23,7 @@ Open:
 ## 3. Display and headset
 - Validate hidden-area mask (`XR_KHR_visibility_mask`, `monado/0115`) and reduced `PIMAX_FOV_PERCENT` profiles in the headset.
 - Verify controller trigger analog curve.
+- **Smart Smoothing Stage 2 (`XRT_SMART_SMOOTHING_FLOW`, currently heavily experimental / off by default):** Fix wavy/stretched UI and half-rate pulsing via UI `XrCompositionLayerQuad`/overlay exclusion and depth/motion-vector reprojection (`XR_KHR_composition_layer_depth`, `XR_EXT_frame_synthesis`, `XR_FB_space_warp`), plus shader-side forward–backward consistency checking with ATW fallback, structure-tensor/residual confidence gating, edge-preserving filtering, tighter UV clamp + low-motion deadband, and temporal flow damping.
 
 ## 4. Release
 - Settle the licence questions in [LICENSING.md](LICENSING.md); send driver fixes upstream.

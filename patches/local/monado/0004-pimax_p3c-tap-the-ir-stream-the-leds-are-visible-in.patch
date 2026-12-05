@@ -1,0 +1,100 @@
+diff --git a/src/xrt/drivers/pimax_p3c/src/device/camera/mod.rs b/src/xrt/drivers/pimax_p3c/src/device/camera/mod.rs
+index 4f460291a..a5a91ef00 100644
+--- a/src/xrt/drivers/pimax_p3c/src/device/camera/mod.rs
++++ b/src/xrt/drivers/pimax_p3c/src/device/camera/mod.rs
+@@ -60,6 +60,7 @@ impl Cameras {
+             visual_exposure: VisualAutoExposure::new(),
+             ir_exposure: IrAutoExposure,
+             tap: FrameTap::new(),
++            ir_tap: FrameTap::new_ir(),
+             passthrough,
+         }));
+         // The hub has a single layout and its frame rate is set over HID, so any mode will do.
+@@ -118,6 +119,7 @@ struct CameraSource {
+     visual_exposure: VisualAutoExposure,
+     ir_exposure: IrAutoExposure,
+     tap: Option<FrameTap>,
++    ir_tap: Option<FrameTap>,
+     passthrough: Option<PassthroughSink>,
+ }
+ 
+@@ -142,19 +144,22 @@ impl CameraSource {
+         let Some(timestamp_ns) = self.host_timestamp_ns(&header) else { return };
+         let Some(band) = FrameRef::band(captured, &header, timestamp_ns) else { return };
+         if header.kind == Kind::Ir {
+-            self.on_ir_frame(&header, &band);
++            self.on_ir_frame(&header, &band, timestamp_ns);
+         } else {
+             self.on_visual_frame(&header, &band, timestamp_ns);
+         }
+         trace!("finished processing frame: {timestamp_ns}");
+     }
+ 
+-    fn on_ir_frame(&mut self, header: &FrameHeader, band: &FrameRef) {
++    fn on_ir_frame(&mut self, header: &FrameHeader, band: &FrameRef, timestamp_ns: i64) {
+         self.ir_frames += 1;
+         if self.ir_frames % IR_AUTO_EXPOSURE_EVERY == 0 {
+             self.ir_exposure.update(&self.tracking, header, band);
+         }
+         push_cams(band, &self.ir_sinks);
++        if let Some(tap) = &mut self.ir_tap {
++            tap.push(timestamp_ns, band);
++        }
+     }
+ 
+     fn on_visual_frame(&mut self, header: &FrameHeader, band: &FrameRef, timestamp_ns: i64) {
+diff --git a/src/xrt/drivers/pimax_p3c/src/device/camera/tap.rs b/src/xrt/drivers/pimax_p3c/src/device/camera/tap.rs
+index 9422e2565..de6f4acc1 100644
+--- a/src/xrt/drivers/pimax_p3c/src/device/camera/tap.rs
++++ b/src/xrt/drivers/pimax_p3c/src/device/camera/tap.rs
+@@ -26,11 +26,11 @@ const VERSION: u32 = 1;
+ const HDR: usize = 32;
+ const SLOTS: usize = 8;
+ 
+-fn path() -> PathBuf {
+-    std::env::var_os("PIMAX_ROOMMAP_FRAMES_FILE")
++fn path_from(env: &str, default_name: &str) -> PathBuf {
++    std::env::var_os(env)
+         .filter(|v| !v.is_empty())
+         .map(PathBuf::from)
+-        .unwrap_or_else(|| runtime_dir().join("p3c-cam.frames"))
++        .unwrap_or_else(|| runtime_dir().join(default_name))
+ }
+ 
+ pub struct FrameTap {
+@@ -40,10 +40,33 @@ pub struct FrameTap {
+ 
+ impl FrameTap {
+     pub fn new() -> Option<FrameTap> {
+-        if !env_flag_enabled("PIMAX_ROOMMAP_FRAMES", "PIMAX_ROOMMAP", true) {
++        FrameTap::open(
++            "PIMAX_ROOMMAP_FRAMES",
++            "PIMAX_ROOMMAP",
++            true,
++            "PIMAX_ROOMMAP_FRAMES_FILE",
++            "p3c-cam.frames",
++        )
++    }
++
++    // The IR stream, the one the controller LEDs are actually visible in. Off by default: at
++    // 60 Hz a band is 1.2 MB, so leaving it on would write ~74 MB/s into the runtime tmpfs.
++    // Turn it on only while measuring (PIMAX_ROOMMAP_IR_FRAMES=1).
++    pub fn new_ir() -> Option<FrameTap> {
++        FrameTap::open(
++            "PIMAX_ROOMMAP_IR_FRAMES",
++            "PIMAX_ROOMMAP_IR",
++            false,
++            "PIMAX_ROOMMAP_IR_FRAMES_FILE",
++            "p3c-ir.frames",
++        )
++    }
++
++    fn open(flag: &str, alias: &str, default: bool, file_env: &str, default_name: &str) -> Option<FrameTap> {
++        if !env_flag_enabled(flag, alias, default) {
+             return None;
+         }
+-        let p = path();
++        let p = path_from(file_env, default_name);
+         let mut file = OpenOptions::new()
+             .read(true)
+             .write(true)

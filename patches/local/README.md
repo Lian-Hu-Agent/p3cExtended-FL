@@ -17,6 +17,11 @@ Current patches:
 - `0001-pimax_p3c-drain-the-haptic-queue-every-poll.patch` — send up to eight
   queued haptic frames per command poll instead of one, so a continuous effect
   does not arrive ~160 ms late behind a full 16-frame queue.
+- `0004-pimax_p3c-tap-the-ir-stream-the-leds-are-visible-in.patch` — add a second frame tap on the IR stream
+  (`PIMAX_ROOMMAP_IR_FRAMES=1`, default off, `$XDG_RUNTIME_DIR/p3c-ir.frames`). The existing tap only mirrors the
+  *visual* bands that feed SLAM, so a measurement of "do the controller LEDs blink" was looking at the room, not at
+  the LEDs: the LED stream is the IR one, pushed to the constellation tracker. Off by default because a band is
+  1.2 MB and 60 Hz of that is ~74 MB/s into a tmpfs.
 - `0003-pimax_p3c-give-the-tracking-origin-an-id.patch` — set
   `xrt_tracking_origin.id` on the driver's origin. Monado 25.1.0-1446 (the
   ultradev merge at pin `69fb635c2`) added an ID requirement to the space

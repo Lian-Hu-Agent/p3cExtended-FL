@@ -1,0 +1,47 @@
+diff --git a/src/xrt/tracking/constellation/t_constellation_tracker.cpp b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
+index 32233e106..2c7eda8d7 100644
+--- a/src/xrt/tracking/constellation/t_constellation_tracker.cpp
++++ b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
+@@ -2282,10 +2282,23 @@ prior_gate_accepts(ConstellationTracker *tracker,
+ 	 * reached.
+ 	 */
+ 	uint32_t streak_rejects = 0;
++	int64_t streak_span_ns = 0;
+ 	{
+ 		std::lock_guard<std::mutex> lock(streak_mutex);
+ 		streak_rejects = streaks[lost_slot].rejects;
++		streak_span_ns =
++		    streaks[lost_slot].rejects > 0 ? sample.timestamp_ns - streaks[lost_slot].first_reject_ns : 0;
+ 	}
++	/*
++	 * A veto is only allowed to outrank the optical chain for a bounded time. The IMU veto runs before any of the
++	 * prior-gate bookkeeping below, so a refused solve never advances `streaks[].rejects`; while the veto keeps
++	 * refusing, `prior_untrusted || streak_rejects >= kRejectEscapeCount` can never become true and the stand-down
++	 * that comment describes is unreachable. The 2026-12-06 08:48 log is exactly that deadlock: device 0 vetoed
++	 * 117-120 deg on every exposure while its prior reported a rotation sigma inside the 10 deg gate, so the device
++	 * never got a pose and disappeared. Count the veto into the same streak, and let it stand down once the
++	 * refusals have both piled up and lasted a second.
++	 */
++	const bool veto_standdown = streak_rejects >= kRejectEscapeCount && streak_span_ns >= U_TIME_1S_IN_NS;
+ 	if (reacquire) {
+ 		if (reacquire_lands_on_other_device(tracker, sample, device_state, device, Txr_world_device, cam_model,
+ 		                                    gap_ns, prior_untrusted)) {
+@@ -2323,8 +2336,16 @@ prior_gate_accepts(ConstellationTracker *tracker,
+ 	// trigger it.
+ 	if (!jump_confirmation_accepts(tracker, sample, device, Txr_world_device, device_state.Txr_world_device_prior,
+ 	                               device_state.prior_rot_sigma_deg, Txr_world_origin, matched_blobs, reacquire,
+-	                               prior_untrusted || streak_rejects >= kRejectEscapeCount, out_imu_vetoed,
+-	                               out_jump_candidate)) {
++	                               prior_untrusted || streak_rejects >= kRejectEscapeCount || veto_standdown,
++	                               out_imu_vetoed, out_jump_candidate)) {
++		if (*out_imu_vetoed) {
++			std::lock_guard<std::mutex> lock(streak_mutex);
++			RejectStreak &st = streaks[lost_slot];
++			if (st.rejects == 0) {
++				st.first_reject_ns = sample.timestamp_ns;
++			}
++			st.rejects++;
++		}
+ 		return false;
+ 	}
+ 

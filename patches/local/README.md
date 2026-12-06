@@ -75,6 +75,7 @@ requires) and the file was deleted after the last sync. Numbers are not reused.
 | `0017` | The rescue must pass the same ownership checks. It rebuilds the correspondence from the observation and never reads `matched_device_id`, so a camera pointed at the other hand produced a perfect four-blob fit for the wrong device; the 11:40 log shows the fast path refusing 13 times while the rescue accepted the same blobs 60+ times. |
 | `0018` | Test ownership **per candidate** before it can become `best`. The caller resets the fusion before finalising, so a candidate that will be refused must not cost the device its prior. |
 | `0024` | Score a locked correspondence with the LEDs' **3D visibility**, not just their projections. `pose_metrics_rms_with_lock` used to skip LEDs behind the camera and never checked normals, so a flipped pose could discard its contradictory LEDs and lower its RMS. Back-facing or unprojectable locked LEDs now add a 50 px error (with 10° of normal-angle slack). This affects the own/other-hand comparison and every rescue candidate. |
+| `0025` | Do not lock an **ambiguous gap pattern**. `pose_gap_lock_propose` used to return the best run even when another offset or the reverse direction fit almost as well. If the second-best run is within `MATCH_GAP_AMBIGUITY_PERCENT` (5 percentage points), return no lock and fall back to the unconstrained matcher instead of anchoring an arbitrary correspondence. Logs `Refused gap lock`; 0 restores best-run-wins. |
 
 ### Constellation — rescue / stuck recovery
 
@@ -136,6 +137,7 @@ option.
 | `CONSTELLATION_ESCAPE_HOLD_S` | 5 | relax quality after this |
 | `CONSTELLATION_ESCAPE_COOLDOWN_S` | 3 | between re-anchors |
 | `CONSTELLATION_MATCH_GAP_TOL_PERCENT` | 25 | gap-lock tolerance |
+| `CONSTELLATION_MATCH_GAP_AMBIGUITY_PERCENT` | 5 | reject a lock when the second-best gap run is this close (0 = best wins) |
 | `CONSTELLATION_CROSS_MODEL_MARGIN_PX` | 2 | mirror model must win by this |
 | `CONSTELLATION_RESCUE_SEARCH` | 1 | prior-independent rescue |
 | `CONSTELLATION_RESCUE_MAX_CANDIDATES` | 3 | PnP calls per refusal |

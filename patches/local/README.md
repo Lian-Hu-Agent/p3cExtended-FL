@@ -95,6 +95,12 @@ requires) and the file was deleted after the last sync. Numbers are not reused.
 |---|---|
 | `0001` | Hide the 46 environment variables the Pimax pages own from the generic lists; refuse adding them elsewhere with a log line. At start-up, compare every managed key against what the process inherited — a session value the GUI cannot see, and it wins. |
 
+### Slow path
+
+| Patch | What it does |
+|---|---|
+| `0021` | Do not queue a sample to the slow thread when fewer than 3 blobs are unclaimed. `correspondence_search.c` ignores blobs labelled for another device (nothing sets `CS_FLAG_MATCH_ALL_BLOBS`), so when the fast path gave every blob to the other controller the slow search cannot succeed; queueing it only makes the slow thread drop the next sample, which may be the one with a usable ring. The 01:44 log has 494 `Dropping slow sample` over 1522 s (peak 38/s, one 4.3 s run) and accepted-fix gaps of 0.2-2.2 s in the same windows. |
+
 ## Tunables
 
 Only the options the series adds or tunes are audited at start-up (`0002`); the

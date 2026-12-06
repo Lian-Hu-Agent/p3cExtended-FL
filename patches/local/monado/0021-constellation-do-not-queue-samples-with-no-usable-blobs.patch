@@ -1,0 +1,33 @@
+diff --git a/src/xrt/tracking/constellation/t_constellation_tracker.cpp b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
+--- a/src/xrt/tracking/constellation/t_constellation_tracker.cpp
++++ b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
+@@ -861,6 +861,29 @@
+ void
+ Camera::deferSampleToSlowThread(CameraSample &sample)
+ {
++	/*
++	 * The slow search only considers blobs that are unclaimed or already labelled for the device it is
++	 * searching: correspondence_search.c drops neighbours labelled for another device unless
++	 * CS_FLAG_MATCH_ALL_BLOBS is set, and nothing sets it. When the fast path has handed every blob to the
++	 * other controller there is no correspondence left for the device that failed, so the queued search can
++	 * only fail - and while it runs it makes the slow thread drop the next sample, which may be the frame that
++	 * had a usable ring. Drop it here instead of spending the queue slot. Three is the fewest LEDs a pose
++	 * solve can use.
++	 */
++	uint32_t unclaimed = 0;
++	for (uint32_t i = 0; i < sample.blob_count; i++) {
++		if (sample.blobs[i].matched_device_id == XRT_CONSTELLATION_INVALID_DEVICE_ID) {
++			unclaimed++;
++		}
++	}
++	if (unclaimed < 3) {
++		CT_DEBUG(this->tracker,
++		         "Dropping sample %" PRIu64 " before the slow thread: %u unclaimed blobs cannot seed a solve",
++		         sample.id,
++		         unclaimed);
++		return;
++	}
++
+ 	os_thread_helper_lock(&this->slow_processing_thread);
+ 	{
+ 		if (this->slow_processing_thread_data.sample.has_value()) {

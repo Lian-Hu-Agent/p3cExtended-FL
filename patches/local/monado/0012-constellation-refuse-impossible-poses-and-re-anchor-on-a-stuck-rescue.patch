@@ -1,0 +1,109 @@
+diff --git a/src/xrt/tracking/constellation/t_constellation_tracker.cpp b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
+index 7d7d05093..f15766b68 100644
+--- a/src/xrt/tracking/constellation/t_constellation_tracker.cpp
++++ b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
+@@ -157,6 +157,13 @@ DEBUG_GET_ONCE_NUM_OPTION(constellation_escape_max_cm, "CONSTELLATION_ESCAPE_MAX
+  * observation, which is the only way out of a prior that is wrong rather than a solve that flipped. 0 disables.
+  */
+ DEBUG_GET_ONCE_NUM_OPTION(constellation_escape_stuck_s, "CONSTELLATION_ESCAPE_STUCK_S", 2)
++/*
++ * A hand cannot be this far from the head, whatever the solve says about itself. The arm's-reach test above only
++ * runs for a jump candidate with a prior, so a 4-blob solve landing 42 m away was accepted outright and became the
++ * anchor every later solve was measured against ("Held escape #256 of device 0: 4269 cm from the prior"). Refuse
++ * it here, unconditionally, before it can become the world. 0 disables.
++ */
++DEBUG_GET_ONCE_NUM_OPTION(constellation_head_hard_max_cm, "CONSTELLATION_HEAD_HARD_MAX_CM", 300)
+ /*
+  * The 25 cm / 25 deg limits are a limit per unit time in disguise: after a stalled frame the last accepted pose can
+  * be a few hundred milliseconds old, and a real swing covers far more than 25 cm in that time. Holding those solves
+@@ -1993,6 +2000,28 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+ 	const float agree_deg = (float)debug_get_num_option_constellation_jump_agree_deg();
+ 	const float head_max_cm = (float)debug_get_num_option_constellation_head_max_cm();
+ 	const int64_t jump_exclude_cm = debug_get_num_option_constellation_jump_exclude_cm();
++	/*
++	 * Absolute plausibility, ahead of every conditional test: no hand is this far from the head. `head_suspicious`
++	 * below asks the question only for a jump candidate that already had a pose, which is exactly how a 4-blob
++	 * solve 42 m away became an anchor and then refused every honest solve as "151 cm from its prior".
++	 */
++	const int64_t head_hard_cm = debug_get_num_option_constellation_head_hard_max_cm();
++	if (head_hard_cm > 0 && Txr_world_origin.has_value()) {
++		const float from_head_cm = m_vec3_len(Txr_world_device.position - Txr_world_origin->position) * 100.0f;
++		if (from_head_cm > (float)head_hard_cm) {
++			static std::atomic<uint64_t> hard_refused[8];
++			const size_t hard_slot = std::min<size_t>((size_t)device->id, 7);
++			const uint64_t n = ++hard_refused[hard_slot];
++			if (n <= 5 || (n & (n - 1)) == 0) {
++				CT_WARN(tracker,
++				        "Refused solve #%" PRIu64
++				        " of device %d: %.0f cm from the head (hard limit %" PRId64
++				        " cm); no hand is that far away",
++				        n, (int)device->id, from_head_cm, head_hard_cm);
++			}
++			return false;
++		}
++	}
+ 	if (jump_cm <= 0.0f && head_max_cm <= 0.0f && jump_exclude_cm <= 0) {
+ 		*out_jump_candidate = reacquire;
+ 		return true;
+@@ -3175,6 +3204,15 @@ Camera::rescueSearchBest(CameraSample &sample, DeviceState &device_state, Device
+ 		if (!std::isfinite(rms) || (max_reproj_px > 0.0 && rms > max_reproj_px)) {
+ 			continue;
+ 		}
++		/*
++		 * The same absolute bound, in camera space: the tracking cameras sit on the head, so a candidate
++		 * further than the hard limit cannot be a controller in someone's hand. Four blobs fit a low RMS at any
++		 * distance, and the search has no prior to rule the far answers out.
++		 */
++		const int64_t hard_cm = debug_get_num_option_constellation_head_hard_max_cm();
++		if (hard_cm > 0 && m_vec3_len(optimized.position) * 100.0f > (float)hard_cm) {
++			continue;
++		}
+ 
+ 		// The IMU-propagated prior must vouch for the orientation: the same test that just refused the
+ 		// fast-path answer, so the rescue cannot introduce a flip.
+@@ -3273,6 +3311,15 @@ Camera::rescueDevicePose(CameraSample &sample, DeviceState &device_state, Device
+ 		        n, (int)device->id, best->rms, (unsigned)best->count, best->imu_deg);
+ 	}
+ 
++	if (ignore_imu) {
++		/*
++		 * This run only happens because the device has been refused for CONSTELLATION_ESCAPE_STUCK_S, so the
++		 * fusion itself is what has to change: pushing one more sample into a filter that still believes the
++		 * old state only averages the answer away, which is why 64 rescues in a row changed nothing. Drop the
++		 * fusion first, then let this sample seed it.
++		 */
++		device->sensor_fusion->requestReset();
++	}
+ 	return this->rescueAcceptBest(sample, device_state, device, *best);
+ }
+ 
+@@ -3864,17 +3911,18 @@ log_option_overrides()
+ 		const char *name;
+ 		int64_t def;
+ 	} opts[] = {
+-	    {"CONSTELLATION_JUMP_IMU_DEG", 0},          {"CONSTELLATION_JUMP_IMU_MAX_SIGMA_DEG", 10},
+-	    {"CONSTELLATION_ESCAPE_MAX_DEG", 0},        {"CONSTELLATION_ESCAPE_MAX_CM", 60},
+-	    {"CONSTELLATION_ESCAPE_STUCK_S", 2},        {"CONSTELLATION_ESCAPE_MIN_BLOBS", 4},
+-	    {"CONSTELLATION_ESCAPE_MAX_REPROJ_PX", 3},  {"CONSTELLATION_ESCAPE_HOLD_S", 5},
+-	    {"CONSTELLATION_ESCAPE_COOLDOWN_S", 3},     {"CONSTELLATION_PRIOR_GATE_ESCAPE", 5},
+-	    {"CONSTELLATION_PRIOR_GATE_DEG", 25},       {"CONSTELLATION_PRIOR_GATE_CM", 25},
+-	    {"CONSTELLATION_PRIOR_GATE_TILT_DEG", 30},  {"CONSTELLATION_HEAD_MAX_CM", 130},
+-	    {"CONSTELLATION_MAX_REPROJ_PX", 6},         {"CONSTELLATION_MATCH_GAP_TOL_PERCENT", 25},
+-	    {"CONSTELLATION_CROSS_MODEL_MARGIN_PX", 2}, {"CONSTELLATION_RESCUE_SEARCH", 1},
+-	    {"CONSTELLATION_RESCUE_MAX_CANDIDATES", 3}, {"CONSTELLATION_RESCUE_WEAK_BLOBS", 6},
+-	    {"CONSTELLATION_RESCUE_MARGIN_PX", 2},      {"CONSTELLATION_RESCUE_MAX_PER_S", 20},
++	    {"CONSTELLATION_JUMP_IMU_DEG", 0},           {"CONSTELLATION_JUMP_IMU_MAX_SIGMA_DEG", 10},
++	    {"CONSTELLATION_ESCAPE_MAX_DEG", 0},         {"CONSTELLATION_ESCAPE_MAX_CM", 60},
++	    {"CONSTELLATION_ESCAPE_STUCK_S", 2},         {"CONSTELLATION_HEAD_HARD_MAX_CM", 300},
++	    {"CONSTELLATION_ESCAPE_MIN_BLOBS", 4},       {"CONSTELLATION_ESCAPE_MAX_REPROJ_PX", 3},
++	    {"CONSTELLATION_ESCAPE_HOLD_S", 5},          {"CONSTELLATION_ESCAPE_COOLDOWN_S", 3},
++	    {"CONSTELLATION_PRIOR_GATE_ESCAPE", 5},      {"CONSTELLATION_PRIOR_GATE_DEG", 25},
++	    {"CONSTELLATION_PRIOR_GATE_CM", 25},         {"CONSTELLATION_PRIOR_GATE_TILT_DEG", 30},
++	    {"CONSTELLATION_HEAD_MAX_CM", 130},          {"CONSTELLATION_MAX_REPROJ_PX", 6},
++	    {"CONSTELLATION_MATCH_GAP_TOL_PERCENT", 25}, {"CONSTELLATION_CROSS_MODEL_MARGIN_PX", 2},
++	    {"CONSTELLATION_RESCUE_SEARCH", 1},          {"CONSTELLATION_RESCUE_MAX_CANDIDATES", 3},
++	    {"CONSTELLATION_RESCUE_WEAK_BLOBS", 6},      {"CONSTELLATION_RESCUE_MARGIN_PX", 2},
++	    {"CONSTELLATION_RESCUE_MAX_PER_S", 20},
+ 	};
+ 	for (const auto &o : opts) {
+ 		const char *e = getenv(o.name);

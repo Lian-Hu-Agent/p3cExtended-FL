@@ -1,0 +1,50 @@
+--- a/src/xrt/tracking/constellation/t_constellation_tracker.cpp
++++ b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
+@@ -2331,30 +2331,41 @@
+ 	 * Before the jump becomes the new pose, ask the only question the exposures cannot answer: did the hand turn
+ 	 * that far? `Txr_world_device_prior` is the same pose propagated by the gyro, so the two angles share an anchor
+ 	 * and their difference is the part of the jump no movement explains.
++	 *
++	 * Compare the two *poses*, not the two turn magnitudes. A hand that turned 163 deg and a mirrored solve that
++	 * turns 158 deg about a different axis differ by only 5 deg by that measure, while the poses are 163 deg apart;
++	 * that is exactly the 2026-12-07 04:24 log, where device 1 accepted "20 cm / 158 deg over 3 exposures" and then
++	 * refused every following solve at "163 deg from the IMU prediction". The residual is what the gyro does not
++	 * explain, so it is the only number that can tell a real flick from a flip.
+ 	 */
+ 	const int64_t gyro_agree_deg = debug_get_num_option_constellation_jump_gyro_agree_deg();
++	float imu_residual_deg = -1.0f;
+ 	if (gyro_agree_deg > 0 && self_last.has_value() && Txr_world_device_prior.has_value()) {
+ 		const float optical_deg =
+ 		    quat_angle_deg(self_last->Txr_world_device.orientation, Txr_world_device.orientation);
+ 		const float gyro_deg =
+ 		    quat_angle_deg(self_last->Txr_world_device.orientation, Txr_world_device_prior->orientation);
+-		if (fabsf(optical_deg - gyro_deg) > (float)gyro_agree_deg) {
++		imu_residual_deg =
++		    quat_angle_deg(Txr_world_device_prior->orientation, Txr_world_device.orientation);
++		if (imu_residual_deg > (float)gyro_agree_deg) {
+ 			static std::atomic<uint64_t> gyro_refused[8];
+ 			const uint64_t k = ++gyro_refused[slot];
+ 			if (k <= 5 || (k & (k - 1)) == 0) {
+ 				CT_WARN(tracker,
+ 				        "Refused confirmed jump #%" PRIu64
+-				        " of device %d: the solve turns %.0f deg but the gyro only saw %.0f deg (limit "
+-				        "%" PRId64 " deg); the hand did not move that far",
+-				        k, (int)device->id, optical_deg, gyro_deg, gyro_agree_deg);
++				        " of device %d: the solve is %.0f deg from the IMU prediction (limit %" PRId64
++				        " deg; it turned %.0f deg and the gyro saw %.0f deg); the hand did not move that far",
++				        k, (int)device->id, imu_residual_deg, gyro_agree_deg, optical_deg, gyro_deg);
+ 			}
+ 			return false;
+ 		}
+ 	}
+ 	const uint64_t n = ++accepted[slot];
+ 	if (n <= 5 || (n & (n - 1)) == 0) {
+-		CT_WARN(tracker, "Accepted confirmed jump #%" PRIu64 " of device %d: %.0f cm / %.0f deg over %u exposures",
+-		        n, (int)device->id, moved_cm, moved_deg, needed);
++		CT_WARN(tracker,
++		        "Accepted confirmed jump #%" PRIu64
++		        " of device %d: %.0f cm / %.0f deg over %u exposures (IMU residual %.0f deg, sigma %.0f deg)",
++		        n, (int)device->id, moved_cm, moved_deg, needed, imu_residual_deg, prior_rot_sigma_deg);
+ 	}
+ 	return true;
+ }

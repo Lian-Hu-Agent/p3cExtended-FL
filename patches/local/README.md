@@ -39,6 +39,7 @@ requires) and the file was deleted after the last sync. Numbers are not reused.
 | `0016` | Bound a jump that has **no fused prior** to corroborate it. Without it the start-up window accepted "25 cm / 129° over 3 exposures" as its first jump and then refused every honest solve for 11.5 s. |
 | `0019` | Give the no-prior bound its own option: `JUMP_NO_PRIOR_MAX_DEG` (0 = unbounded). Before, it reused the classification cap, so relaxing one relaxed both. |
 | `0020` | Turn the classification cap back on (`JUMP_SCALE_MAX_DEG=60`) after the split. |
+| `0022` | Compare a confirmed jump against the IMU **pose**, not the two turn magnitudes. `0015` tested `abs(optical_deg - gyro_deg)`, which passes a mirrored solve that turns almost as far as the hand about a different axis: the 2026-12-07 04:24 log accepts "20 cm / 158° over 3 exposures" and then refuses every solve at "163° from the IMU prediction". The residual `angle(prior, solve)` is the part the gyro does not explain; the accepted-jump log now prints it and the prior sigma. |
 
 `0002` covers, in one patch:
 

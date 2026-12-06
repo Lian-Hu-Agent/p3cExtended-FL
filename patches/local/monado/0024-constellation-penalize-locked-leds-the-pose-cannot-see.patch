@@ -1,0 +1,57 @@
+--- a/src/xrt/tracking/constellation/pose_metrics.c
++++ b/src/xrt/tracking/constellation/pose_metrics.c
+@@ -714,6 +714,18 @@
+ 
+ 	double sum_sqerror = 0.0;
+ 	int count = 0;
++	struct xrt_pose T_obj_cam = {0};
++	math_pose_invert(pose, &T_obj_cam);
++	/*
++	 * A lock is not just four points that happen to fit: it asserts that *this blob is this LED*. The old code
++	 * silently dropped locked LEDs behind the camera and never checked their normals, so a flipped pose could
++	 * discard its two contradictory LEDs and get a perfect RMS over the remaining two. Score an impossible
++	 * correspondence as a large reprojection error instead. The LED models have real 3D positions, normals and
++	 * per-LED visibility angles; a pose that says a back-facing LED was seen is wrong even when its other points
++	 * line up.
++	 */
++	const double kImpossibleLedPenaltyPx = 50.0;
++	const double visibility_slack_rad = 10.0 * M_PI / 180.0;
+ 	for (int i = 0; i < num_blobs; i++) {
+ 		const t_constellation_led_id_it led_id = lock->blob_led_id[i];
+ 		if (led_id == XRT_CONSTELLATION_INVALID_LED_ID) {
+@@ -727,13 +739,32 @@
+ 
+ 		struct xrt_vec3 led_pos_m;
+ 		math_pose_transform_point(pose, &led_model->leds[led_index].position, &led_pos_m);
+-		if (led_pos_m.z <= 0.0) {
+-			continue;
++		bool visible = led_pos_m.z > 0.0;
++		if (visible) {
++			const struct t_constellation_tracker_led *led = &led_model->leds[led_index];
++			struct xrt_vec3 view_vec = led_pos_m;
++			struct xrt_vec3 normal;
++			math_vec3_normalize(&view_vec);
++			math_quat_rotate_vec3(&pose->orientation, &led->normal, &normal);
++			const double facing_dot = m_vec3_dot(view_vec, normal);
++			const double visibility_angle =
++			    MIN((double)led->visibility_angle + visibility_slack_rad, M_PI);
++			if (facing_dot > cos(M_PI - visibility_angle)) {
++				visible = false;
++			}
++			if (visible && led_model->compute_led_visibility &&
++			    !t_constellation_tracker_led_model_compute_led_visibility(led_model, led_index,
++			                                                             T_obj_cam.position)) {
++				visible = false;
++			}
+ 		}
+ 
+ 		struct xrt_vec2 led_pos_px;
+-		if (!t_camera_models_project(&calib->calib_pinhole, led_pos_m.x, led_pos_m.y, led_pos_m.z,
++		if (!visible ||
++		    !t_camera_models_project(&calib->calib_pinhole, led_pos_m.x, led_pos_m.y, led_pos_m.z,
+ 		                             &led_pos_px.x, &led_pos_px.y)) {
++			sum_sqerror += kImpossibleLedPenaltyPx * kImpossibleLedPenaltyPx;
++			count++;
+ 			continue;
+ 		}
+ 

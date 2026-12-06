@@ -1236,8 +1236,8 @@ index d6cbb52c8..492868bc2 100644
 +/*
 + * Leftover debug settings are invisible: they are set in the desktop's profile, not in the command line, and one can
 + * quietly cancel another (JUMP_IMU_DEG=0 turns off the veto *and* the re-anchor angle bound, because the latter
-+ * follows it). Print every option that differs from its default once, at start-up, so a log always says what the
-+ * tracker is actually configured to do.
++ * follows it). Print the tunables this series adds, when they differ from the default, once at start-up, so a
++ * log always says what the tracker is actually configured to do.
 + */
 +static void
 +log_option_overrides()

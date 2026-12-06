@@ -2,20 +2,6 @@ diff --git a/src/xrt/tracking/constellation/t_constellation_tracker.cpp b/src/xr
 index f15766b68..f99eacff8 100644
 --- a/src/xrt/tracking/constellation/t_constellation_tracker.cpp
 +++ b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
-@@ -164,6 +164,13 @@ DEBUG_GET_ONCE_NUM_OPTION(constellation_escape_stuck_s, "CONSTELLATION_ESCAPE_ST
-  * it here, unconditionally, before it can become the world. 0 disables.
-  */
- DEBUG_GET_ONCE_NUM_OPTION(constellation_head_hard_max_cm, "CONSTELLATION_HEAD_HARD_MAX_CM", 300)
-+/*
-+ * Every LED of this ring is one-sided: the model carries its normal, and no camera can see a LED that faces
-+ * away. ransac.cpp has always used that as a hard test when seeding a pose, but the dense optimiser behind the
-+ * rescue (and behind a confirmed jump) did not, so a near-planar four-blob fit could settle on the reflected
-+ * solution - the ring seen from behind - with a fine RMS. Allow a LED to be up to this many degrees past
-+ * perpendicular before the solve is refused; 0 reproduces the RANSAC rule exactly, and <0 disables.
-+ */
- /*
-  * The 25 cm / 25 deg limits are a limit per unit time in disguise: after a stalled frame the last accepted pose can
-  * be a few hundred milliseconds old, and a real swing covers far more than 25 cm in that time. Holding those solves
 @@ -173,6 +180,13 @@ DEBUG_GET_ONCE_NUM_OPTION(constellation_head_hard_max_cm, "CONSTELLATION_HEAD_HA
   */
  DEBUG_GET_ONCE_NUM_OPTION(constellation_jump_scale_speed_cm_s, "CONSTELLATION_JUMP_SCALE_SPEED_CM_S", 800)

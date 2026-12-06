@@ -40,6 +40,7 @@ requires) and the file was deleted after the last sync. Numbers are not reused.
 | `0019` | Give the no-prior bound its own option: `JUMP_NO_PRIOR_MAX_DEG` (0 = unbounded). Before, it reused the classification cap, so relaxing one relaxed both. |
 | `0020` | Turn the classification cap back on (`JUMP_SCALE_MAX_DEG=60`) after the split. |
 | `0022` | Compare a confirmed jump against the IMU **pose**, not the two turn magnitudes. `0015` tested `abs(optical_deg - gyro_deg)`, which passes a mirrored solve that turns almost as far as the hand about a different axis: the 2026-12-07 04:24 log accepts "20 cm / 158° over 3 exposures" and then refuses every solve at "163° from the IMU prediction". The residual `angle(prior, solve)` is the part the gyro does not explain; the accepted-jump log now prints it and the prior sigma. |
+| `0023` | Bound a confirmed jump that has **no fused prior** to `JUMP_NO_PRIOR_MAX_DEG` (90°). The 04:50 log accepts 11 such jumps at 92–177° with "IMU residual -1"; every one leaves the fusion 92–166° away from the pose it just accepted. A refusal is recoverable through the stuck rescue (which resets the fusion and seeds it from an independent solve after `ESCAPE_STUCK_S`); accepting an unverifiable leap is not. Set 0 to restore the old unbounded behaviour. |
 
 `0002` covers, in one patch:
 
@@ -119,7 +120,7 @@ option.
 | `CONSTELLATION_JUMP_SCALE_MAX_DEG` | 60 | cap on the time-scaled limit |
 | `CONSTELLATION_JUMP_SCALE_SPEED_CM_S` | 800 | scaling rate |
 | `CONSTELLATION_JUMP_SCALE_RATE_DEG_S` | 2000 | scaling rate |
-| `CONSTELLATION_JUMP_NO_PRIOR_MAX_DEG` | 0 | bound a jump with no prior |
+| `CONSTELLATION_JUMP_NO_PRIOR_MAX_DEG` | 90 | bound a jump with no prior (0 = unbounded) |
 | `CONSTELLATION_JUMP_EXCLUDE_CM` | 6 | refuse a landing this close to the other hand |
 | `CONSTELLATION_JUMP_FAR_MIN_LEDS` | 6 | far solves below this need a third exposure |
 | `CONSTELLATION_HEAD_MAX_CM` | 130 | "far" from the origin |

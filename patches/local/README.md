@@ -13,6 +13,17 @@ order, and aborts if one does not apply:
 
 Current patches:
 
+- `0006-pimax_p3c-use-the-calibrated-grip-lever.patch` — `DEFAULT_GRIP_LEVER` becomes `[0, 0.035248, 0.035019]`
+  (was `[0, 0.020248, -0.030019]`). Calibrated on 2026-12-06 by matching the rendered hand to the real one: the
+  correction is 6.7 cm and flips the sign of z, so the old default was on the wrong side of the ring, not merely
+  imprecise.
+- `0005` also carries the prior-independent rescue search: `rescue_search.{hpp,cpp}` enumerate contiguous
+  angle-sorted blob blocks against every model gap run (both directions) *without reading `matched_device_id`*,
+  then PnP each surviving candidate from a neutral seed. It runs only when the gyro veto refused the fast path, and
+  accepts only a candidate whose orientation agrees with the IMU prior within `CONSTELLATION_JUMP_IMU_DEG`, so it
+  cannot introduce a flip. `CONSTELLATION_RESCUE_SEARCH` (1) disables it entirely; `CONSTELLATION_RESCUE_MAX_CANDIDATES`
+  (3) bounds the PnP calls per refusal.
+
 - `0005-constellation-lock-the-correspondence-from-the-gap-pattern.patch` — new `pose_gap_lock.{hpp,cpp}` plus
   matching hooks in `pose_metrics.c`: the ring's angular gap sequence is slid over the observed blob gaps (both
   directions, every start offset) and a run that reproduces them within `CONSTELLATION_MATCH_GAP_TOL_PERCENT` (25)

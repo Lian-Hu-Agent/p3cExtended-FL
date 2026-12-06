@@ -1,13 +1,15 @@
 diff --git a/src/xrt/tracking/constellation/CMakeLists.txt b/src/xrt/tracking/constellation/CMakeLists.txt
-index 929f5c7c2..fd4d4f8dd 100644
+index 929f5c7c2..6a210028e 100644
 --- a/src/xrt/tracking/constellation/CMakeLists.txt
 +++ b/src/xrt/tracking/constellation/CMakeLists.txt
-@@ -15,6 +15,8 @@ add_library(
+@@ -15,6 +15,10 @@ add_library(
  	led_search_model.h
  	pose_metrics.c
  	pose_metrics.h
 +	pose_gap_lock.cpp
 +	pose_gap_lock.hpp
++	rescue_search.cpp
++	rescue_search.hpp
  	t_constellation_tracker_dataset.cpp
  	t_constellation_tracker_dataset.hpp
  	t_constellation_tracker_internal.hpp
@@ -674,3 +676,343 @@ index a78569e34..468e2d364 100644
  #ifdef __cplusplus
  }
  #endif
+diff --git a/src/xrt/tracking/constellation/rescue_search.cpp b/src/xrt/tracking/constellation/rescue_search.cpp
+new file mode 100644
+index 000000000..95f5ee976
+--- /dev/null
++++ b/src/xrt/tracking/constellation/rescue_search.cpp
+@@ -0,0 +1,234 @@
++// Copyright 2026, Beyley Cardellio
++// SPDX-License-Identifier: BSL-1.0
++/*!
++ * @file
++ * @brief  Prior-independent correspondence search used as a rescue when the gyro veto refused the fast path.
++ * @author Beyley Cardellio <ep1cm1n10n123@gmail.com>
++ * @ingroup tracking
++ */
++
++#include "rescue_search.hpp"
++
++#include "math/m_api.h"
++
++#include <Eigen/Dense>
++
++#include <algorithm>
++#include <cmath>
++#include <vector>
++
++
++namespace xrt::tracking::constellation {
++
++namespace {
++
++	struct IndexedAngle
++	{
++		int index; // Original blob/LED index.
++		double angle;
++	};
++
++	bool
++	angle_less(const IndexedAngle &a, const IndexedAngle &b)
++	{
++		return a.angle < b.angle;
++	}
++
++	//! Derives the model's ring gap sequence: LEDs sorted by angle around the ring centroid (in the ring plane),
++	//! plus the consecutive angular gaps (including the wrap from the last LED back to the first).
++	bool
++	compute_model_gaps(const struct t_constellation_tracker_led_model *led_model,
++	                   std::vector<t_constellation_led_id_it> *out_ids,
++	                   std::vector<double> *out_gaps)
++	{
++		const uint32_t n = led_model->led_count;
++		if (n < 4) {
++			return false;
++		}
++
++		Eigen::Vector3d centroid = Eigen::Vector3d::Zero();
++		for (uint32_t i = 0; i < n; i++) {
++			const struct xrt_vec3 &p = led_model->leds[i].position;
++			centroid += Eigen::Vector3d(p.x, p.y, p.z);
++		}
++		centroid /= (double)n;
++
++		// The ring plane is spanned by the two largest principal components; the ring axis is the smallest one.
++		Eigen::Matrix3d cov = Eigen::Matrix3d::Zero();
++		for (uint32_t i = 0; i < n; i++) {
++			const struct xrt_vec3 &p = led_model->leds[i].position;
++			const Eigen::Vector3d v(p.x - centroid.x(), p.y - centroid.y(), p.z - centroid.z());
++			cov += v * v.transpose();
++		}
++
++		Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> eig(cov);
++		const Eigen::Vector3d e1 = eig.eigenvectors().col(2); // Largest.
++		const Eigen::Vector3d e2 = eig.eigenvectors().col(1);
++
++		std::vector<IndexedAngle> pts;
++		pts.reserve(n);
++		for (uint32_t i = 0; i < n; i++) {
++			const struct xrt_vec3 &p = led_model->leds[i].position;
++			const Eigen::Vector3d v(p.x - centroid.x(), p.y - centroid.y(), p.z - centroid.z());
++			pts.push_back({(int)i, std::atan2(v.dot(e2), v.dot(e1))});
++		}
++		std::sort(pts.begin(), pts.end(), angle_less);
++
++		out_ids->clear();
++		out_gaps->clear();
++		out_ids->reserve(n);
++		out_gaps->reserve(n);
++		for (uint32_t i = 0; i < n; i++) {
++			out_ids->push_back(led_model->leds[pts[i].index].id);
++		}
++		for (uint32_t i = 0; i < n; i++) {
++			double a0 = pts[i].angle;
++			double a1 = pts[(i + 1) % n].angle;
++			double gap = a1 - a0;
++			if (gap < 0.0) {
++				gap += 2.0 * M_PI;
++			}
++			out_gaps->push_back(gap);
++		}
++
++		return true;
++	}
++
++} // namespace
++
++std::vector<rescue_search_candidate>
++rescue_search_propose(struct t_blob *blobs,
++                      int num_blobs,
++                      const struct t_constellation_tracker_led_model *led_model,
++                      double tol_percent,
++                      int max_candidates)
++{
++	std::vector<rescue_search_candidate> out;
++	if (max_candidates <= 0) {
++		return out;
++	}
++
++	constexpr int kMinBlobs = 4;
++	if (num_blobs < kMinBlobs || led_model == nullptr || led_model->led_count < kMinBlobs) {
++		return out;
++	}
++
++	std::vector<t_constellation_led_id_it> model_ids;
++	std::vector<double> model_gaps;
++	if (!compute_model_gaps(led_model, &model_ids, &model_gaps)) {
++		return out;
++	}
++	const int N = (int)model_ids.size();
++
++	// Sort the blobs by angle around their centroid (image space, undistorted pixels).
++	double cx = 0.0;
++	double cy = 0.0;
++	for (int i = 0; i < num_blobs; i++) {
++		cx += blobs[i].center_undistorted.x;
++		cy += blobs[i].center_undistorted.y;
++	}
++	cx /= num_blobs;
++	cy /= num_blobs;
++
++	std::vector<IndexedAngle> obs;
++	obs.reserve(num_blobs);
++	for (int i = 0; i < num_blobs; i++) {
++		const double dx = blobs[i].center_undistorted.x - cx;
++		const double dy = blobs[i].center_undistorted.y - cy;
++		obs.push_back({i, std::atan2(dy, dx)});
++	}
++	std::sort(obs.begin(), obs.end(), angle_less);
++
++	const double tol = tol_percent / 100.0;
++
++	std::vector<rescue_search_candidate> candidates;
++
++	// Fixed stack buffers sized to the largest possible block, so the cheap gap tests allocate nothing.
++	double ratios[XRT_CONSTELLATION_MAX_BLOBS_PER_FRAME];
++	double sorted_ratios[XRT_CONSTELLATION_MAX_BLOBS_PER_FRAME];
++
++	// Cheap prefilter: for every contiguous block [i, i+k) and every model run (start s, direction dir, length k),
++	// compare the block's k-1 consecutive angular gaps with the run's k-1 gaps using the median-scaled ratio test.
++	// This rejects all but the genuine ring-shaped blocks before any PnP runs.
++	for (int k = kMinBlobs; k <= num_blobs; k++) {
++		const int gaps = k - 1;
++		for (int i = 0; i + k <= num_blobs; i++) {
++			for (int s = 0; s < N; s++) {
++				for (int dir = 1; dir >= -1; dir -= 2) { // +1 forward, -1 reverse.
++					bool ok = true;
++					for (int j = 0; j < gaps; j++) {
++						int mi;
++						if (dir > 0) {
++							mi = (s + j) % N;
++						} else {
++							mi = ((s - j - 1) % N + N) % N;
++						}
++						if (model_gaps[(size_t)mi] <= 0.0) {
++							ok = false;
++							break;
++						}
++						double gap = obs[(size_t)(i + j + 1)].angle - obs[(size_t)(i + j)].angle;
++						if (gap < 0.0) {
++							gap += 2.0 * M_PI;
++						}
++						ratios[j] = gap / model_gaps[(size_t)mi];
++					}
++					if (!ok) {
++						continue;
++					}
++
++					// The observed gaps are the model gaps scaled by one (perspective) factor; require every
++					// ratio to agree with the median within the tolerance.
++					for (int j = 0; j < gaps; j++) {
++						sorted_ratios[j] = ratios[j];
++					}
++					std::sort(sorted_ratios, sorted_ratios + gaps);
++					const double median = sorted_ratios[gaps / 2];
++					if (median <= 0.0) {
++						continue;
++					}
++
++					double worst_dev = 0.0;
++					for (int j = 0; j < gaps; j++) {
++						worst_dev = std::max(worst_dev, std::fabs(ratios[j] / median - 1.0));
++					}
++					if (worst_dev > tol) {
++						continue;
++					}
++
++					rescue_search_candidate c;
++					c.count = k;
++					c.worst_dev = worst_dev;
++					c.blob_indices.reserve((size_t)k);
++					c.led_ids.reserve((size_t)k);
++					for (int j = 0; j < k; j++) {
++						int li;
++						if (dir > 0) {
++							li = (s + j) % N;
++						} else {
++							li = ((s - j) % N + N) % N;
++						}
++						c.blob_indices.push_back(obs[(size_t)(i + j)].index);
++						c.led_ids.push_back(model_ids[(size_t)li]);
++					}
++					candidates.push_back(std::move(c));
++				}
++			}
++		}
++	}
++
++	// Order by increasing gap deviation (then more blobs first) and keep only the best few for the caller's PnP.
++	std::sort(candidates.begin(), candidates.end(),
++	          [](const rescue_search_candidate &a, const rescue_search_candidate &b) {
++		          if (a.worst_dev != b.worst_dev) {
++			          return a.worst_dev < b.worst_dev;
++		          }
++		          return a.count > b.count;
++	          });
++
++	const int keep = std::min<int>(max_candidates, (int)candidates.size());
++	out.assign(candidates.begin(), candidates.begin() + keep);
++	return out;
++}
++
++} // namespace xrt::tracking::constellation
+diff --git a/src/xrt/tracking/constellation/rescue_search.hpp b/src/xrt/tracking/constellation/rescue_search.hpp
+new file mode 100644
+index 000000000..6910fe07b
+--- /dev/null
++++ b/src/xrt/tracking/constellation/rescue_search.hpp
+@@ -0,0 +1,60 @@
++// Copyright 2026, Beyley Cardellio
++// SPDX-License-Identifier: BSL-1.0
++/*!
++ * @file
++ * @brief  Prior-independent correspondence search used as a rescue when the gyro veto refused the fast path.
++ * @author Beyley Cardellio <ep1cm1n10n123@gmail.com>
++ * @ingroup tracking
++ */
++
++#pragma once
++
++#include "tracking/t_constellation.h"
++
++#include <vector>
++
++
++namespace xrt::tracking::constellation {
++
++/*!
++ * One prior-independent correspondence candidate: a contiguous block of the camera's angle-sorted blobs matched to a
++ * run of the device's ring gap sequence. It never reads @ref t_blob::matched_device_id, so it cannot be seeded by the
++ * very attribution it is meant to test.
++ */
++struct rescue_search_candidate
++{
++	//! Indices into the camera's blob array, in angle-sorted (block) order.
++	std::vector<int> blob_indices;
++	//! LED id each entry of @ref blob_indices is assigned to.
++	std::vector<t_constellation_led_id_it> led_ids;
++	//! Worst relative gap-ratio deviation of the match (0 is a perfect match); smaller is better.
++	double worst_dev{0.0};
++	//! Number of blobs (and LEDs) in the candidate.
++	int count{0};
++};
++
++/*!
++ * Enumerates prior-independent correspondence candidates for @p led_model over @p blobs.
++ *
++ * The blobs are sorted by angle around their centroid and every contiguous block of 4..num_blobs blobs is slid over
++ * every run of the model's ring gap sequence (both directions, every start offset), comparing the block's consecutive
++ * angular gaps to the run's gaps with the median-scaled ratio test used by @ref pose_gap_lock_propose. Candidates that
++ * pass the cheap prefilter are returned ordered by increasing gap deviation, trimmed to @p max_candidates, which the
++ * caller then runs PnP on.
++ *
++ * @param blobs          The camera's blobs.
++ * @param num_blobs      The number of blobs.
++ * @param led_model      The device's LED model (its ring gap sequence is derived from it).
++ * @param tol_percent    Relative gap-ratio tolerance in percent (e.g. 25 for 25%).
++ * @param max_candidates At most this many candidates are returned (and get a PnP).
++ *
++ * @return The best prefiltered candidates, ordered by increasing gap deviation.
++ */
++std::vector<rescue_search_candidate>
++rescue_search_propose(struct t_blob *blobs,
++                      int num_blobs,
++                      const struct t_constellation_tracker_led_model *led_model,
++                      double tol_percent,
++                      int max_candidates);
++
++} // namespace xrt::tracking::constellation
+diff --git a/src/xrt/tracking/constellation/t_constellation_tracker_internal.hpp b/src/xrt/tracking/constellation/t_constellation_tracker_internal.hpp
+index d8c46c191..30eff2d08 100644
+--- a/src/xrt/tracking/constellation/t_constellation_tracker_internal.hpp
++++ b/src/xrt/tracking/constellation/t_constellation_tracker_internal.hpp
+@@ -331,6 +331,29 @@ public: // Methods (t_constellation_tracker.cpp)
+ 	         bool was_optimized,
+ 	         bool from_multicam_seed = false);
+ 
++	/*!
++	 * Finalizes an already-accepted camera-space solve: records the found pose, pushes the sample to the device and
++	 * updates its last-known pose. It runs no prior gate or cross-model checks, so the caller must have already
++	 * accepted the solve.
++	 */
++	bool
++	finalizePose(CameraSample &camera_sample,
++	             DeviceState &device_state,
++	             Device *device,
++	             pose_metrics &score,
++	             const xrt_pose &Tcv_cam_device,
++	             pose_metrics_blob_match_info &blob_match_info,
++	             bool was_optimized,
++	             bool from_multicam_seed);
++
++	/*!
++	 * Runs the prior-independent correspondence search as a rescue after the gyro veto refused @p device's
++	 * fast-path solve in this camera. Returns true when a candidate was accepted (its orientation agrees with the
++	 * IMU-propagated prior).
++	 */
++	bool
++	rescueDevicePose(CameraSample &sample, DeviceState &device_state, Device *device);
++
+ public: // Methods (constellation_debug_scribble.cpp)
+ 	void
+ 	debugScribbleSample(CameraSample &sample, bool fast);

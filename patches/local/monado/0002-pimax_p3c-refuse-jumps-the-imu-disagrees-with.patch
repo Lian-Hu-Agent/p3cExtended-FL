@@ -1,17 +1,26 @@
 diff --git a/src/xrt/tracking/constellation/t_constellation_tracker.cpp b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
-index d6cbb52c8..2e024a9a5 100644
+index d6cbb52c8..492868bc2 100644
 --- a/src/xrt/tracking/constellation/t_constellation_tracker.cpp
 +++ b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
-@@ -19,6 +19,8 @@
+@@ -19,6 +19,9 @@
  
  #include "constellation/correspondence_search.h"
  
 +#include "pose_gap_lock.hpp"
++#include "rescue_search.hpp"
 +
  #include "t_constellation_tracker_internal.hpp"
  #include "t_constellation_tracker_dataset.hpp"
  
-@@ -66,7 +68,7 @@ DEBUG_GET_ONCE_NUM_OPTION(constellation_prior_gate_gap_ms, "CONSTELLATION_PRIOR_
+@@ -33,6 +36,7 @@
+ #include <algorithm>
+ #include <limits>
+ #include <string>
++#include <vector>
+ #include <cstring>
+ 
+ extern "C" bool
+@@ -66,7 +70,7 @@ DEBUG_GET_ONCE_NUM_OPTION(constellation_prior_gate_gap_ms, "CONSTELLATION_PRIOR_
  DEBUG_GET_ONCE_NUM_OPTION(constellation_deep_search_delay_ms, "CONSTELLATION_DEEP_SEARCH_DELAY_MS", 200)
  DEBUG_GET_ONCE_NUM_OPTION(constellation_deep_search_min_fails, "CONSTELLATION_DEEP_SEARCH_MIN_FAILS", 2)
  // Separate gravity-aligned tilt gate (deg) to reject near-planar LED ring flips tighter than yaw; 0 disables it.
@@ -20,7 +29,7 @@ index d6cbb52c8..2e024a9a5 100644
  // Covariance-scaled prior gate (multiplier on 1-sigma prior uncertainty); 0 disables scaling and uses fixed DEG/CM.
  DEBUG_GET_ONCE_NUM_OPTION(constellation_prior_gate_cov_sigma, "CONSTELLATION_PRIOR_GATE_COV_SIGMA", 4)
  DEBUG_GET_ONCE_NUM_OPTION(constellation_prior_gate_min_deg, "CONSTELLATION_PRIOR_GATE_MIN_DEG", 25)
-@@ -101,6 +103,60 @@ DEBUG_GET_ONCE_NUM_OPTION(constellation_jump_confirm_deg, "CONSTELLATION_JUMP_CO
+@@ -101,6 +105,60 @@ DEBUG_GET_ONCE_NUM_OPTION(constellation_jump_confirm_deg, "CONSTELLATION_JUMP_CO
  // Two solves are the same candidate when they agree within this.
  DEBUG_GET_ONCE_NUM_OPTION(constellation_jump_agree_cm, "CONSTELLATION_JUMP_AGREE_CM", 5)
  DEBUG_GET_ONCE_NUM_OPTION(constellation_jump_agree_deg, "CONSTELLATION_JUMP_AGREE_DEG", 5)
@@ -81,7 +90,7 @@ index d6cbb52c8..2e024a9a5 100644
  /*
   * A held controller is about an arm's length from the head, so a solve farther than this from the tracking origin is
   * more likely a bad correspondence than a real move and needs three agreeing exposures. Set down and walked away
-@@ -117,6 +173,27 @@ DEBUG_GET_ONCE_NUM_OPTION(constellation_fast_shake_rad_s, "CONSTELLATION_FAST_SH
+@@ -117,6 +175,35 @@ DEBUG_GET_ONCE_NUM_OPTION(constellation_fast_shake_rad_s, "CONSTELLATION_FAST_SH
  DEBUG_GET_ONCE_BOOL_OPTION(constellation_multicam_seed, "CONSTELLATION_MULTICAM_SEED", true)
  DEBUG_GET_ONCE_NUM_OPTION(constellation_multicam_min_blobs, "CONSTELLATION_MULTICAM_MIN_BLOBS", 2)
  DEBUG_GET_ONCE_NUM_OPTION(constellation_multicam_max_reproj_px, "CONSTELLATION_MULTICAM_MAX_REPROJ_PX", 6)
@@ -106,10 +115,18 @@ index d6cbb52c8..2e024a9a5 100644
 + * solve is refused. 0 disables the check.
 + */
 +DEBUG_GET_ONCE_NUM_OPTION(constellation_cross_model_margin_px, "CONSTELLATION_CROSS_MODEL_MARGIN_PX", 2)
++/*
++ * Prior-independent correspondence search used as a rescue when the gyro veto refused the fast-path solve. The search
++ * never reads matched_device_id, so it can produce a correspondence that was never seeded by the prior. 0 restores
++ * exactly today's behaviour.
++ */
++DEBUG_GET_ONCE_BOOL_OPTION(constellation_rescue_search, "CONSTELLATION_RESCUE_SEARCH", true)
++// How many prefiltered candidates from the rescue search get a PnP solve per refused solve.
++DEBUG_GET_ONCE_NUM_OPTION(constellation_rescue_max_candidates, "CONSTELLATION_RESCUE_MAX_CANDIDATES", 3)
  
  // Unconditionally present to allow warning that the feature is not enabled.
  DEBUG_GET_ONCE_BOOL_OPTION(constellation_tracker_enable_rerun, "CONSTELLATION_TRACKER_RERUN_ENABLE", false)
-@@ -156,6 +233,153 @@ num_blobs_for_device(CameraSample &sample, t_constellation_device_id_t device_id
+@@ -156,6 +243,153 @@ num_blobs_for_device(CameraSample &sample, t_constellation_device_id_t device_id
  	return out_num_blobs;
  }
  
@@ -263,7 +280,7 @@ index d6cbb52c8..2e024a9a5 100644
  /*!
   * Sort key used to search for the devices closest to the camera first, since a near device covers more of the image and
   * is the one most likely to explain the blobs. Devices we have no prediction for sort last.
-@@ -607,34 +831,72 @@ Camera::tryDevicePose(Device *device,
+@@ -607,34 +841,72 @@ Camera::tryDevicePose(Device *device,
                        const std::optional<xrt_space_relation> &Tcv_cam_device_prior,
                        const xrt_pose &Tcv_cam_device_candidate)
  {
@@ -360,7 +377,7 @@ index d6cbb52c8..2e024a9a5 100644
  	}
  
  	// The actual call itself failed.
-@@ -753,6 +1015,16 @@ Camera::tryDeviceBlobRecovery(Device *device,
+@@ -753,6 +1025,16 @@ Camera::tryDeviceBlobRecovery(Device *device,
  		return false;
  	}
  
@@ -377,7 +394,7 @@ index d6cbb52c8..2e024a9a5 100644
  	/*
  	 * @note I saw some cases where an otherwise valid solve was dropped because we didn't trust the RANSAC solve.
  	 *       I don't think this will make things *worse*, but it seems to at least get some more valid solves
-@@ -763,6 +1035,24 @@ Camera::tryDeviceBlobRecovery(Device *device,
+@@ -763,6 +1045,24 @@ Camera::tryDeviceBlobRecovery(Device *device,
  	 */
  	constexpr bool kAlwaysTrustRansac = true;
  
@@ -402,7 +419,7 @@ index d6cbb52c8..2e024a9a5 100644
  	if ((kAlwaysTrustRansac && score.matched_blobs > 4) || POSE_HAS_FLAGS(&score, POSE_MATCH_GOOD)) {
  		CT_DEBUG(tracker, "Camera %p RANSAC-PnP recovered pose was good enough for device %d from %u blobs",
  		         (void *)this, device->id, sample.blob_count);
-@@ -1572,7 +1862,15 @@ in_gate_steals_other_device(ConstellationTracker *tracker,
+@@ -1572,7 +1872,15 @@ in_gate_steals_other_device(ConstellationTracker *tracker,
  			}
  			return true;
  		}
@@ -419,7 +436,7 @@ index d6cbb52c8..2e024a9a5 100644
  			xrt_pose Txr_cam_world, Txr_cam_other, Tcv_cam_other;
  			math_pose_invert(&sample.Txr_world_cam.value(), &Txr_cam_world);
  			math_pose_transform(&Txr_cam_world, &other_pose, &Txr_cam_other);
-@@ -1590,7 +1888,10 @@ in_gate_steals_other_device(ConstellationTracker *tracker,
+@@ -1590,7 +1898,10 @@ in_gate_steals_other_device(ConstellationTracker *tracker,
  						in_bounds++;
  					}
  				}
@@ -431,7 +448,7 @@ index d6cbb52c8..2e024a9a5 100644
  					const uint64_t n = ++refused_steal[std::min<size_t>((size_t)device->id, 7)];
  					if (n <= 5 || (n & (n - 1)) == 0) {
  						CT_WARN(tracker,
-@@ -1640,6 +1941,9 @@ quat_angle_deg(const xrt_quat &q_a, const xrt_quat &q_b)
+@@ -1640,6 +1951,9 @@ quat_angle_deg(const xrt_quat &q_a, const xrt_quat &q_b)
   * agrees with it. A solve that is farther from the head than a held controller can be needs one more exposure, so a
   * controller set down across the room still re-acquires, just one frame later.
   *
@@ -441,7 +458,7 @@ index d6cbb52c8..2e024a9a5 100644
   * Returns true to accept the solve, false to leave the device on its prior for this frame.
   */
  static bool
-@@ -1647,49 +1951,178 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+@@ -1647,49 +1961,182 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
                            const CameraSample &sample,
                            Device *device,
                            const xrt_pose &Txr_world_device,
@@ -451,8 +468,11 @@ index d6cbb52c8..2e024a9a5 100644
 -                          bool reacquire)
 +                          uint32_t matched_blobs,
 +                          bool reacquire,
-+                          bool prior_untrusted)
++                          bool prior_untrusted,
++                          bool *out_imu_vetoed)
  {
++	*out_imu_vetoed = false;
++
  	const float jump_cm = (float)debug_get_num_option_constellation_jump_confirm_cm();
  	const float jump_deg = (float)debug_get_num_option_constellation_jump_confirm_deg();
  	const float agree_cm = (float)debug_get_num_option_constellation_jump_agree_cm();
@@ -584,6 +604,7 @@ index d6cbb52c8..2e024a9a5 100644
 +					        " deg); the exposures agree with each other but not with the gyro",
 +					        n, (int)device->id, imu_moved_deg, imu_deg);
 +				}
++				*out_imu_vetoed = true;
 +				return false;
 +			}
 +		}
@@ -632,7 +653,7 @@ index d6cbb52c8..2e024a9a5 100644
  	}
  
  	static std::atomic<uint64_t> held[8], accepted[8];
-@@ -1703,9 +2136,13 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+@@ -1703,9 +2150,13 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
  		if (n <= 5 || (n & (n - 1)) == 0) {
  			if (moved_cm >= 0.0f) {
  				CT_WARN(tracker,
@@ -648,18 +669,22 @@ index d6cbb52c8..2e024a9a5 100644
  			} else {
  				CT_WARN(tracker,
  				        "Held solve #%" PRIu64 " of device %d: first pose, %s; waiting for another exposure", n,
-@@ -1737,7 +2174,9 @@ prior_gate_accepts(ConstellationTracker *tracker,
+@@ -1737,8 +2188,13 @@ prior_gate_accepts(ConstellationTracker *tracker,
                     Device *device,
                     const xrt_pose &Tcv_cam_device,
                     struct camera_model *cam_model,
 -                   const std::optional<xrt_pose> &Txr_world_origin)
 +                   const std::optional<xrt_pose> &Txr_world_origin,
 +                   uint32_t matched_blobs,
-+                   double rms_px)
++                   double rms_px,
++                   bool *out_imu_vetoed)
  {
++	*out_imu_vetoed = false;
++
  	if (t_constellation_upstream_profile()) {
  		return true;
-@@ -1763,16 +2202,88 @@ prior_gate_accepts(ConstellationTracker *tracker,
+ 	}
+@@ -1763,16 +2219,88 @@ prior_gate_accepts(ConstellationTracker *tracker,
  	// the escape itself (wide radius, no orientation exemption).
  	static std::atomic<bool> prior_lost[8];
  	static std::atomic<int64_t> first_seen_ns[8];
@@ -750,14 +775,14 @@ index d6cbb52c8..2e024a9a5 100644
  			return false;
  		}
  	}
-@@ -1780,15 +2291,19 @@ prior_gate_accepts(ConstellationTracker *tracker,
+@@ -1780,15 +2308,19 @@ prior_gate_accepts(ConstellationTracker *tracker,
  	// The gate above is bypassed while re-acquiring, so a jump still has to survive confirmation before it may move
  	// the device (and become a keyframe). This also runs for an in-gate solve, where only the head distance can
  	// trigger it.
 -	if (!jump_confirmation_accepts(tracker, sample, device, Txr_world_device, Txr_world_origin, reacquire)) {
 +	if (!jump_confirmation_accepts(tracker, sample, device, Txr_world_device, device_state.Txr_world_device_prior,
 +	                               device_state.prior_rot_sigma_deg, Txr_world_origin, matched_blobs, reacquire,
-+	                               prior_untrusted || streak_rejects >= kRejectEscapeCount)) {
++	                               prior_untrusted || streak_rejects >= kRejectEscapeCount, out_imu_vetoed)) {
  		return false;
  	}
  
@@ -771,7 +796,7 @@ index d6cbb52c8..2e024a9a5 100644
  
  	const xrt_pose &prior = device_state.Txr_world_device_prior.value();
  
-@@ -1828,25 +2343,6 @@ prior_gate_accepts(ConstellationTracker *tracker,
+@@ -1828,25 +2360,6 @@ prior_gate_accepts(ConstellationTracker *tracker,
  	const bool angle_ok = angle_deg <= eff_max_deg;
  	const bool tilt_ok = (tilt_cfg <= 0) || (tilt_deg <= eff_tilt_deg);
  	const bool dist_ok = dist_cm <= eff_max_cm;
@@ -797,7 +822,7 @@ index d6cbb52c8..2e024a9a5 100644
  	constexpr int64_t kMaxStepNs = 100 * U_TIME_1MS_IN_NS;
  	constexpr int64_t kMinSpanNs = 100 * U_TIME_1MS_IN_NS;
  	if (angle_ok && tilt_ok && dist_ok) {
-@@ -1857,12 +2353,14 @@ prior_gate_accepts(ConstellationTracker *tracker,
+@@ -1857,12 +2370,14 @@ prior_gate_accepts(ConstellationTracker *tracker,
  		}
  		std::lock_guard<std::mutex> lock(streak_mutex);
  		streaks[slot].exposures = 0;
@@ -813,7 +838,7 @@ index d6cbb52c8..2e024a9a5 100644
  	const int64_t max_step_ns = in_startup ? 250 * U_TIME_1MS_IN_NS : kMaxStepNs;
  	const int64_t min_span_ns = in_startup ? 30 * U_TIME_1MS_IN_NS : kMinSpanNs;
  	bool escaped = false;
-@@ -1898,21 +2396,185 @@ prior_gate_accepts(ConstellationTracker *tracker,
+@@ -1898,21 +2413,185 @@ prior_gate_accepts(ConstellationTracker *tracker,
  			}
  		}
  	}
@@ -1003,25 +1028,208 @@ index d6cbb52c8..2e024a9a5 100644
  		if (device->sensor_fusion) {
  			device->sensor_fusion->requestReset();
  		}
-@@ -2085,7 +2747,16 @@ Camera::pushPose(CameraSample &camera_sample,
+@@ -2084,12 +2763,49 @@ Camera::pushPose(CameraSample &camera_sample,
+ 		Txr_world_origin = mosaic->getTrackingOriginPose(camera_sample.timestamp_ns);
  	}
  
++	bool imu_vetoed = false;
  	if (!prior_gate_accepts(tracker, camera_sample, device_state, device, Tcv_cam_device, &this->model,
 -	                        Txr_world_origin)) {
 +	                        Txr_world_origin, score.matched_blobs,
 +	                        score.matched_blobs > 0 ? std::sqrt(score.reprojection_error / score.matched_blobs)
-+	                                                : 0.0)) {
++	                                                : 0.0,
++	                        &imu_vetoed)) {
+ 		restore_rejected_blobs();
++		/*
++		 * The gyro veto just refused the fast-path solve: its correspondence was seeded by the prior, so the
++		 * prior cannot vouch for it. Run the prior-independent search as a rescue. This is the only path that
++		 * can produce a solve whose correspondence was never seeded by the prior.
++		 */
++		if (imu_vetoed && debug_get_bool_option_constellation_rescue_search()) {
++			if (this->rescueDevicePose(camera_sample, device_state, device)) {
++				return true;
++			}
++		}
+ 		return false;
+ 	}
+ 
++	// Hand discrimination: when a gap-pattern lock exists, refuse this solve if the other (mirrored) device's model
++	// fits these blobs better than our own by the configured margin.
++	if (cross_model_refuses(tracker, this, camera_sample, device, Tcv_cam_device)) {
 +		restore_rejected_blobs();
 +		return false;
 +	}
 +
-+	// Hand discrimination: when a gap-pattern lock exists, refuse this solve if the other (mirrored) device's model
-+	// fits these blobs better than our own by the configured margin.
-+	if (cross_model_refuses(tracker, this, camera_sample, device, Tcv_cam_device)) {
- 		restore_rejected_blobs();
- 		return false;
- 	}
-@@ -2806,11 +3477,47 @@ constellation_tracker_camera_fast_thread(void *ptr)
++	return this->finalizePose(camera_sample, device_state, device, score, Tcv_cam_device, blob_match_info,
++	                          was_optimized, from_multicam_seed);
++}
++
++bool
++Camera::finalizePose(CameraSample &camera_sample,
++                     DeviceState &device_state,
++                     Device *device,
++                     pose_metrics &score,
++                     const xrt_pose &Tcv_cam_device,
++                     pose_metrics_blob_match_info &blob_match_info,
++                     bool was_optimized,
++                     bool from_multicam_seed)
++{
++	ConstellationTracker *tracker = this->tracker;
++
+ 	// Move to OpenXR space
+ 	xrt_pose Txr_cam_device;
+ 	math_pose_convert_from_opencv(&Tcv_cam_device, &Txr_cam_device);
+@@ -2261,6 +2977,149 @@ Camera::pushPose(CameraSample &camera_sample,
+ 	return true;
+ }
+ 
++bool
++Camera::rescueDevicePose(CameraSample &sample, DeviceState &device_state, Device *device)
++{
++	ConstellationTracker *tracker = this->tracker;
++
++	const int max_candidates = (int)debug_get_num_option_constellation_rescue_max_candidates();
++	if (max_candidates <= 0) {
++		return false;
++	}
++	const double tol_percent = (double)debug_get_num_option_constellation_match_gap_tol_percent();
++	if (tol_percent <= 0.0) {
++		return false;
++	}
++
++	// Prior-independent search: candidates are formed from this camera's blobs alone, never from the prior's
++	// labels.
++	const std::vector<rescue_search_candidate> candidates = rescue_search_propose(
++	    sample.blobs, (int)sample.blob_count, &device->params.led_model, tol_percent, max_candidates);
++
++	// Neutral seed: the ring 0.5 m in front of the camera, facing it (not the prior).
++	const xrt_pose neutral_seed = {
++	    .orientation = {.x = 0.0f, .y = 1.0f, .z = 0.0f, .w = 0.0f}, // 180 deg around Y, facing the camera.
++	    .position = {0.0f, 0.0f, 0.5f},
++	};
++
++	const double max_reproj_px = (double)debug_get_num_option_constellation_max_reproj_px();
++
++	// Scratch blob buffer reused across candidates.
++	std::vector<t_blob> labelled((size_t)XRT_CONSTELLATION_MAX_BLOBS_PER_FRAME);
++
++	const rescue_search_candidate *best = nullptr;
++	xrt_pose best_pose = XRT_POSE_IDENTITY;
++	double best_rms = std::numeric_limits<double>::infinity();
++	int best_count = 0;
++	float best_imu_deg = 0.0f;
++
++	const int64_t imu_limit = debug_get_num_option_constellation_jump_imu_deg();
++
++	for (const rescue_search_candidate &c : candidates) {
++		const int k = c.count;
++
++		// Build the blob->LED assignment and lock for this candidate.
++		pose_metrics_gap_lock lock;
++		lock.num_locked = 0;
++		for (int j = 0; j < XRT_CONSTELLATION_MAX_BLOBS_PER_FRAME; j++) {
++			lock.blob_led_id[j] = XRT_CONSTELLATION_INVALID_LED_ID;
++		}
++		for (int j = 0; j < k; j++) {
++			labelled[(size_t)j] = sample.blobs[c.blob_indices[(size_t)j]];
++			labelled[(size_t)j].matched_device_id = device->id;
++			labelled[(size_t)j].matched_device_led_id = c.led_ids[(size_t)j];
++			lock.blob_led_id[j] = c.led_ids[(size_t)j];
++			lock.num_locked++;
++		}
++
++		xrt_pose optimized;
++		if (!optimizePose(tracker->log_level, tracker->deterministic, this->model, neutral_seed,
++		                  labelled.data(), (uint32_t)k, &device->params.led_model, device->id, optimized)) {
++			continue;
++		}
++
++		double rms = 0.0;
++		int count = 0;
++		if (!pose_metrics_rms_with_lock(&optimized, labelled.data(), k, &device->params.led_model, &this->model,
++		                                &lock, &rms, &count)) {
++			continue;
++		}
++		if (!std::isfinite(rms) || (max_reproj_px > 0.0 && rms > max_reproj_px)) {
++			continue;
++		}
++
++		// The IMU-propagated prior must vouch for the orientation: the same test that just refused the
++		// fast-path answer, so the rescue cannot introduce a flip.
++		float imu_deg = 0.0f;
++		if (imu_limit > 0) {
++			if (!device_state.Txr_world_device_prior.has_value() || !sample.Txr_world_cam.has_value()) {
++				continue;
++			}
++			xrt_pose Txr_cam_device;
++			xrt_pose Txr_world_device;
++			math_pose_convert_from_opencv(&optimized, &Txr_cam_device);
++			math_pose_transform(&sample.Txr_world_cam.value(), &Txr_cam_device, &Txr_world_device);
++			imu_deg = quat_angle_deg(device_state.Txr_world_device_prior->orientation,
++			                         Txr_world_device.orientation);
++			if (imu_deg > (float)imu_limit) {
++				continue;
++			}
++		}
++
++		if (rms < best_rms) {
++			best_rms = rms;
++			best_count = count;
++			best_pose = optimized;
++			best_imu_deg = imu_deg;
++			best = &c;
++		}
++	}
++
++	if (best == nullptr) {
++		return false;
++	}
++
++	// Rebuild the lock over the full blob array and run a restricted match so the accepted blobs are marked.
++	pose_metrics_gap_lock full_lock;
++	full_lock.num_locked = 0;
++	for (int j = 0; j < XRT_CONSTELLATION_MAX_BLOBS_PER_FRAME; j++) {
++		full_lock.blob_led_id[j] = XRT_CONSTELLATION_INVALID_LED_ID;
++	}
++	for (int j = 0; j < best->count; j++) {
++		full_lock.blob_led_id[best->blob_indices[(size_t)j]] = best->led_ids[(size_t)j];
++		full_lock.num_locked++;
++	}
++
++	pose_metrics_blob_match_info blob_match_info{};
++	if (!pose_metrics_match_pose_to_blobs_restricted(
++	        &best_pose, sample.blobs, (int)sample.blob_count, &device->params.led_model, device->id,
++	        sample.device_ids_by_distance.data(), &this->model, &full_lock, &blob_match_info)) {
++		return false;
++	}
++	sample.markMatchingBlobs(tracker, device->params.led_model, device->id, blob_match_info);
++
++	pose_metrics score{};
++	score.matched_blobs = blob_match_info.matched_blobs;
++	score.unmatched_blobs = blob_match_info.unmatched_blobs;
++	score.visible_leds = blob_match_info.num_visible_leds;
++	score.reprojection_error = blob_match_info.reprojection_error;
++	score.match_flags = static_cast<enum pose_match_flags>(
++	    POSE_MATCH_GOOD | (blob_match_info.degenerate_solution ? POSE_MATCH_DEGENERATE : 0) |
++	    (blob_match_info.all_led_ids_matched ? POSE_MATCH_LED_IDS : 0));
++
++	static std::atomic<uint64_t> rescue_accepted[8];
++	const uint64_t n = ++rescue_accepted[std::min<size_t>((size_t)device->id, 7)];
++	if (n <= 5 || (n & (n - 1)) == 0) {
++		CT_WARN(tracker,
++		        "Accepted rescue solve #%" PRIu64
++		        " of device %d: %.1f px over %u blobs at %.0f deg from the IMU prediction",
++		        n, (int)device->id, best_rms, (unsigned)best_count, best_imu_deg);
++	}
++
++	return this->finalizePose(sample, device_state, device, score, best_pose, blob_match_info,
++	                          /*was_optimized=*/true, /*from_multicam_seed=*/false);
++}
++
+ /*
+  *
+  * CameraMosaic implementations
+@@ -2806,11 +3665,48 @@ constellation_tracker_camera_fast_thread(void *ptr)
  	return NULL;
  }
  
@@ -1047,6 +1255,7 @@ index d6cbb52c8..2e024a9a5 100644
 +	    {"CONSTELLATION_PRIOR_GATE_CM", 25},         {"CONSTELLATION_PRIOR_GATE_TILT_DEG", 30},
 +	    {"CONSTELLATION_HEAD_MAX_CM", 130},          {"CONSTELLATION_MAX_REPROJ_PX", 6},
 +	    {"CONSTELLATION_MATCH_GAP_TOL_PERCENT", 25}, {"CONSTELLATION_CROSS_MODEL_MARGIN_PX", 2},
++	    {"CONSTELLATION_RESCUE_SEARCH", 1},          {"CONSTELLATION_RESCUE_MAX_CANDIDATES", 3},
 +	};
 +	for (const auto &o : opts) {
 +		const char *e = getenv(o.name);

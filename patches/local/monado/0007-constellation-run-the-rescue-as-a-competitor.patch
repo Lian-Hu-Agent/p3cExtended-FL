@@ -1,0 +1,359 @@
+diff --git a/src/xrt/tracking/constellation/t_constellation_tracker.cpp b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
+index 492868bc2..32233e106 100644
+--- a/src/xrt/tracking/constellation/t_constellation_tracker.cpp
++++ b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
+@@ -197,13 +197,20 @@ DEBUG_GET_ONCE_NUM_OPTION(constellation_match_gap_tol_percent, "CONSTELLATION_MA
+  */
+ DEBUG_GET_ONCE_NUM_OPTION(constellation_cross_model_margin_px, "CONSTELLATION_CROSS_MODEL_MARGIN_PX", 2)
+ /*
+- * Prior-independent correspondence search used as a rescue when the gyro veto refused the fast-path solve. The search
+- * never reads matched_device_id, so it can produce a correspondence that was never seeded by the prior. 0 restores
+- * exactly today's behaviour.
++ * Prior-independent correspondence search used as a rescue when the fast path is refused for any reason, and as a
++ * competitor against an accepted solve that is weak or a jump candidate. The search never reads matched_device_id, so
++ * it can produce a correspondence that was never seeded by the prior. 0 restores exactly today's behaviour: no rescue
++ * on refusal and no comparison on accepted solves.
+  */
+ DEBUG_GET_ONCE_BOOL_OPTION(constellation_rescue_search, "CONSTELLATION_RESCUE_SEARCH", true)
+-// How many prefiltered candidates from the rescue search get a PnP solve per refused solve.
++// How many prefiltered candidates from the rescue search get a PnP solve per rescue run.
+ DEBUG_GET_ONCE_NUM_OPTION(constellation_rescue_max_candidates, "CONSTELLATION_RESCUE_MAX_CANDIDATES", 3)
++// Run the rescue as a competitor against an accepted solve that matched fewer than this many blobs (0 disables it).
++DEBUG_GET_ONCE_NUM_OPTION(constellation_rescue_weak_blobs, "CONSTELLATION_RESCUE_WEAK_BLOBS", 6)
++// Replace the accepted fast-path solve only when the rescue's locked RMS beats it by at least this many pixels.
++DEBUG_GET_ONCE_NUM_OPTION(constellation_rescue_margin_px, "CONSTELLATION_RESCUE_MARGIN_PX", 2)
++// At most this many rescue searches per camera per second (0 disables the rate limit).
++DEBUG_GET_ONCE_NUM_OPTION(constellation_rescue_max_per_s, "CONSTELLATION_RESCUE_MAX_PER_S", 20)
+ 
+ // Unconditionally present to allow warning that the feature is not enabled.
+ DEBUG_GET_ONCE_BOOL_OPTION(constellation_tracker_enable_rerun, "CONSTELLATION_TRACKER_RERUN_ENABLE", false)
+@@ -1967,9 +1974,11 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+                           uint32_t matched_blobs,
+                           bool reacquire,
+                           bool prior_untrusted,
+-                          bool *out_imu_vetoed)
++                          bool *out_imu_vetoed,
++                          bool *out_jump_candidate)
+ {
+ 	*out_imu_vetoed = false;
++	*out_jump_candidate = false;
+ 
+ 	const float jump_cm = (float)debug_get_num_option_constellation_jump_confirm_cm();
+ 	const float jump_deg = (float)debug_get_num_option_constellation_jump_confirm_deg();
+@@ -1978,6 +1987,7 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+ 	const float head_max_cm = (float)debug_get_num_option_constellation_head_max_cm();
+ 	const int64_t jump_exclude_cm = debug_get_num_option_constellation_jump_exclude_cm();
+ 	if (jump_cm <= 0.0f && head_max_cm <= 0.0f && jump_exclude_cm <= 0) {
++		*out_jump_candidate = reacquire;
+ 		return true;
+ 	}
+ 
+@@ -2014,6 +2024,7 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+ 	                                          (moved_deg >= 0.0f && moved_deg > jump_deg_limit));
+ 	const bool far_from_prior = reacquire && moved_far;
+ 	const bool jump_candidate = reacquire || moved_far;
++	*out_jump_candidate = jump_candidate;
+ 
+ 	// A jump that lands on the other controller is a stolen ring, not a movement: the two LED models are exact
+ 	// mirrors, so one hand's ring solves as the other's displaced pose. The tracked path reaches this confirmation
+@@ -2191,9 +2202,11 @@ prior_gate_accepts(ConstellationTracker *tracker,
+                    const std::optional<xrt_pose> &Txr_world_origin,
+                    uint32_t matched_blobs,
+                    double rms_px,
+-                   bool *out_imu_vetoed)
++                   bool *out_imu_vetoed,
++                   bool *out_jump_candidate)
+ {
+ 	*out_imu_vetoed = false;
++	*out_jump_candidate = false;
+ 
+ 	if (t_constellation_upstream_profile()) {
+ 		return true;
+@@ -2310,7 +2323,8 @@ prior_gate_accepts(ConstellationTracker *tracker,
+ 	// trigger it.
+ 	if (!jump_confirmation_accepts(tracker, sample, device, Txr_world_device, device_state.Txr_world_device_prior,
+ 	                               device_state.prior_rot_sigma_deg, Txr_world_origin, matched_blobs, reacquire,
+-	                               prior_untrusted || streak_rejects >= kRejectEscapeCount, out_imu_vetoed)) {
++	                               prior_untrusted || streak_rejects >= kRejectEscapeCount, out_imu_vetoed,
++	                               out_jump_candidate)) {
+ 		return false;
+ 	}
+ 
+@@ -2764,18 +2778,20 @@ Camera::pushPose(CameraSample &camera_sample,
+ 	}
+ 
+ 	bool imu_vetoed = false;
++	bool jump_candidate = false;
++	const bool rescue_enabled = debug_get_bool_option_constellation_rescue_search();
+ 	if (!prior_gate_accepts(tracker, camera_sample, device_state, device, Tcv_cam_device, &this->model,
+ 	                        Txr_world_origin, score.matched_blobs,
+ 	                        score.matched_blobs > 0 ? std::sqrt(score.reprojection_error / score.matched_blobs)
+ 	                                                : 0.0,
+-	                        &imu_vetoed)) {
++	                        &imu_vetoed, &jump_candidate)) {
+ 		restore_rejected_blobs();
+ 		/*
+-		 * The gyro veto just refused the fast-path solve: its correspondence was seeded by the prior, so the
+-		 * prior cannot vouch for it. Run the prior-independent search as a rescue. This is the only path that
+-		 * can produce a solve whose correspondence was never seeded by the prior.
++		 * The prior gate refused the fast-path solve (not only the gyro veto): its correspondence was seeded by
++		 * the prior, so the prior cannot vouch for it. Run the prior-independent search as a rescue. This is
++		 * the only path that can produce a solve whose correspondence was never seeded by the prior.
+ 		 */
+-		if (imu_vetoed && debug_get_bool_option_constellation_rescue_search()) {
++		if (rescue_enabled) {
+ 			if (this->rescueDevicePose(camera_sample, device_state, device)) {
+ 				return true;
+ 			}
+@@ -2790,6 +2806,21 @@ Camera::pushPose(CameraSample &camera_sample,
+ 		return false;
+ 	}
+ 
++	// A solve that passes every gate can still be weak or a jump candidate: run the rescue as a competitor and
++	// replace the fast-path solve only when the rescue is clearly better.
++	if (rescue_enabled) {
++		const int64_t weak_blobs = debug_get_num_option_constellation_rescue_weak_blobs();
++		const bool weak = weak_blobs > 0 && score.matched_blobs < (uint32_t)weak_blobs;
++		if (weak || jump_candidate) {
++			const double fast_rms =
++			    score.matched_blobs > 0 ? std::sqrt(score.reprojection_error / score.matched_blobs) : 0.0;
++			if (this->rescueDevicePoseCompetitor(camera_sample, device_state, device, fast_rms,
++			                                     score.matched_blobs)) {
++				return true;
++			}
++		}
++	}
++
+ 	return this->finalizePose(camera_sample, device_state, device, score, Tcv_cam_device, blob_match_info,
+ 	                          was_optimized, from_multicam_seed);
+ }
+@@ -2977,20 +3008,43 @@ Camera::finalizePose(CameraSample &camera_sample,
+ 	return true;
+ }
+ 
+-bool
+-Camera::rescueDevicePose(CameraSample &sample, DeviceState &device_state, Device *device)
++std::optional<Camera::RescueBest>
++Camera::rescueSearchBest(CameraSample &sample, DeviceState &device_state, Device *device)
+ {
+ 	ConstellationTracker *tracker = this->tracker;
+ 
+ 	const int max_candidates = (int)debug_get_num_option_constellation_rescue_max_candidates();
+ 	if (max_candidates <= 0) {
+-		return false;
++		return std::nullopt;
+ 	}
+ 	const double tol_percent = (double)debug_get_num_option_constellation_match_gap_tol_percent();
+ 	if (tol_percent <= 0.0) {
+-		return false;
++		return std::nullopt;
++	}
++
++	// Do not run the rescue twice for the same sample and device: a refused solve's rescue is not re-run as a
++	// competitor against a later accepted solve of the same exposure.
++	if (this->rescue_last_sample_ns == sample.timestamp_ns && this->rescue_last_device_id == device->id) {
++		return std::nullopt;
+ 	}
+ 
++	// Bound the rescue's cost over the sample timestamp, not the wall clock.
++	const int64_t max_per_s = debug_get_num_option_constellation_rescue_max_per_s();
++	if (max_per_s > 0) {
++		if (this->rescue_window_start_ns == 0 ||
++		    sample.timestamp_ns - this->rescue_window_start_ns >= U_TIME_1S_IN_NS) {
++			this->rescue_window_start_ns = sample.timestamp_ns;
++			this->rescue_window_count = 0;
++		}
++		if (this->rescue_window_count >= max_per_s) {
++			return std::nullopt;
++		}
++		this->rescue_window_count++;
++	}
++
++	this->rescue_last_sample_ns = sample.timestamp_ns;
++	this->rescue_last_device_id = device->id;
++
+ 	// Prior-independent search: candidates are formed from this camera's blobs alone, never from the prior's
+ 	// labels.
+ 	const std::vector<rescue_search_candidate> candidates = rescue_search_propose(
+@@ -3076,23 +3130,38 @@ Camera::rescueDevicePose(CameraSample &sample, DeviceState &device_state, Device
+ 	}
+ 
+ 	if (best == nullptr) {
+-		return false;
++		return std::nullopt;
+ 	}
+ 
++	RescueBest out;
++	out.blob_indices = best->blob_indices;
++	out.led_ids = best->led_ids;
++	out.pose = best_pose;
++	out.rms = best_rms;
++	out.count = best_count;
++	out.imu_deg = best_imu_deg;
++	return out;
++}
++
++bool
++Camera::rescueAcceptBest(CameraSample &sample, DeviceState &device_state, Device *device, const RescueBest &best)
++{
++	ConstellationTracker *tracker = this->tracker;
++
+ 	// Rebuild the lock over the full blob array and run a restricted match so the accepted blobs are marked.
+ 	pose_metrics_gap_lock full_lock;
+ 	full_lock.num_locked = 0;
+ 	for (int j = 0; j < XRT_CONSTELLATION_MAX_BLOBS_PER_FRAME; j++) {
+ 		full_lock.blob_led_id[j] = XRT_CONSTELLATION_INVALID_LED_ID;
+ 	}
+-	for (int j = 0; j < best->count; j++) {
+-		full_lock.blob_led_id[best->blob_indices[(size_t)j]] = best->led_ids[(size_t)j];
++	for (int j = 0; j < best.count; j++) {
++		full_lock.blob_led_id[best.blob_indices[(size_t)j]] = best.led_ids[(size_t)j];
+ 		full_lock.num_locked++;
+ 	}
+ 
+ 	pose_metrics_blob_match_info blob_match_info{};
+ 	if (!pose_metrics_match_pose_to_blobs_restricted(
+-	        &best_pose, sample.blobs, (int)sample.blob_count, &device->params.led_model, device->id,
++	        &best.pose, sample.blobs, (int)sample.blob_count, &device->params.led_model, device->id,
+ 	        sample.device_ids_by_distance.data(), &this->model, &full_lock, &blob_match_info)) {
+ 		return false;
+ 	}
+@@ -3107,17 +3176,59 @@ Camera::rescueDevicePose(CameraSample &sample, DeviceState &device_state, Device
+ 	    POSE_MATCH_GOOD | (blob_match_info.degenerate_solution ? POSE_MATCH_DEGENERATE : 0) |
+ 	    (blob_match_info.all_led_ids_matched ? POSE_MATCH_LED_IDS : 0));
+ 
++	return this->finalizePose(sample, device_state, device, score, best.pose, blob_match_info,
++	                          /*was_optimized=*/true, /*from_multicam_seed=*/false);
++}
++
++bool
++Camera::rescueDevicePose(CameraSample &sample, DeviceState &device_state, Device *device)
++{
++	ConstellationTracker *tracker = this->tracker;
++
++	const std::optional<RescueBest> best = this->rescueSearchBest(sample, device_state, device);
++	if (!best.has_value()) {
++		return false;
++	}
++
+ 	static std::atomic<uint64_t> rescue_accepted[8];
+ 	const uint64_t n = ++rescue_accepted[std::min<size_t>((size_t)device->id, 7)];
+ 	if (n <= 5 || (n & (n - 1)) == 0) {
+ 		CT_WARN(tracker,
+ 		        "Accepted rescue solve #%" PRIu64
+ 		        " of device %d: %.1f px over %u blobs at %.0f deg from the IMU prediction",
+-		        n, (int)device->id, best_rms, (unsigned)best_count, best_imu_deg);
++		        n, (int)device->id, best->rms, (unsigned)best->count, best->imu_deg);
+ 	}
+ 
+-	return this->finalizePose(sample, device_state, device, score, best_pose, blob_match_info,
+-	                          /*was_optimized=*/true, /*from_multicam_seed=*/false);
++	return this->rescueAcceptBest(sample, device_state, device, *best);
++}
++
++bool
++Camera::rescueDevicePoseCompetitor(
++    CameraSample &sample, DeviceState &device_state, Device *device, double fast_rms, uint32_t fast_blobs)
++{
++	ConstellationTracker *tracker = this->tracker;
++
++	const std::optional<RescueBest> best = this->rescueSearchBest(sample, device_state, device);
++	if (!best.has_value()) {
++		return false;
++	}
++
++	// Replace only on a clear margin, so a tie keeps today's answer.
++	const double margin = (double)debug_get_num_option_constellation_rescue_margin_px();
++	if (!(best->rms < fast_rms - margin)) {
++		return false;
++	}
++
++	static std::atomic<uint64_t> rescue_replaced[8];
++	const uint64_t n = ++rescue_replaced[std::min<size_t>((size_t)device->id, 7)];
++	if (n <= 5 || (n & (n - 1)) == 0) {
++		CT_WARN(tracker,
++		        "Replaced fast-path solve #%" PRIu64
++		        " of device %d: rescue %.1f px vs fast %.1f px (%d blobs vs %u)",
++		        n, (int)device->id, best->rms, fast_rms, best->count, fast_blobs);
++	}
++
++	return this->rescueAcceptBest(sample, device_state, device, *best);
+ }
+ 
+ /*
+@@ -3688,6 +3799,8 @@ log_option_overrides()
+ 	    {"CONSTELLATION_HEAD_MAX_CM", 130},          {"CONSTELLATION_MAX_REPROJ_PX", 6},
+ 	    {"CONSTELLATION_MATCH_GAP_TOL_PERCENT", 25}, {"CONSTELLATION_CROSS_MODEL_MARGIN_PX", 2},
+ 	    {"CONSTELLATION_RESCUE_SEARCH", 1},          {"CONSTELLATION_RESCUE_MAX_CANDIDATES", 3},
++	    {"CONSTELLATION_RESCUE_WEAK_BLOBS", 6},      {"CONSTELLATION_RESCUE_MARGIN_PX", 2},
++	    {"CONSTELLATION_RESCUE_MAX_PER_S", 20},
+ 	};
+ 	for (const auto &o : opts) {
+ 		const char *e = getenv(o.name);
+diff --git a/src/xrt/tracking/constellation/t_constellation_tracker_internal.hpp b/src/xrt/tracking/constellation/t_constellation_tracker_internal.hpp
+index 30eff2d08..f87ec92b6 100644
+--- a/src/xrt/tracking/constellation/t_constellation_tracker_internal.hpp
++++ b/src/xrt/tracking/constellation/t_constellation_tracker_internal.hpp
+@@ -254,6 +254,13 @@ public: // Fields
+ 
+ 	std::atomic<uint32_t> shallow_searches_failed{0};
+ 
++	//! Rescue rate limit: a 1 s window over the sample timestamp and the number of rescues already run in it.
++	int64_t rescue_window_start_ns{0};
++	int32_t rescue_window_count{0};
++	//! Sample timestamp and device of the last rescue, so a refused solve's rescue is not re-run as a competitor.
++	int64_t rescue_last_sample_ns{0};
++	t_constellation_device_id_t rescue_last_device_id{XRT_CONSTELLATION_INVALID_DEVICE_ID};
++
+ public: // Methods (t_blob_sink, t_constellation_tracker.cpp)
+ 	void
+ 	pushBlobs(t_blob_observation &observation);
+@@ -347,13 +354,47 @@ public: // Methods (t_constellation_tracker.cpp)
+ 	             bool from_multicam_seed);
+ 
+ 	/*!
+-	 * Runs the prior-independent correspondence search as a rescue after the gyro veto refused @p device's
++	 * Runs the prior-independent correspondence search as a rescue after the prior gate refused @p device's
+ 	 * fast-path solve in this camera. Returns true when a candidate was accepted (its orientation agrees with the
+ 	 * IMU-propagated prior).
+ 	 */
+ 	bool
+ 	rescueDevicePose(CameraSample &sample, DeviceState &device_state, Device *device);
+ 
++private: // Rescue internals (t_constellation_tracker.cpp)
++	//! The best prior-independent candidate found by @ref rescueSearchBest.
++	struct RescueBest
++	{
++		std::vector<int> blob_indices;
++		std::vector<t_constellation_led_id_it> led_ids;
++		xrt_pose pose = XRT_POSE_IDENTITY;
++		double rms{0.0};
++		int count{0};
++		float imu_deg{0.0f};
++	};
++
++	/*!
++	 * Runs the prior-independent search and PnP over this camera's blobs and returns the best candidate that passes
++	 * the rescue's own acceptance test (orientation within CONSTELLATION_JUMP_IMU_DEG of the IMU prior).
++	 * Rate-limited and run at most once per sample+device. Returns nullopt when no candidate passes or the rescue
++	 * is skipped.
++	 */
++	std::optional<RescueBest>
++	rescueSearchBest(CameraSample &sample, DeviceState &device_state, Device *device);
++
++	//! Finalizes @p best as the device's accepted solve (full lock, restricted match, score, finalize).
++	bool
++	rescueAcceptBest(CameraSample &sample, DeviceState &device_state, Device *device, const RescueBest &best);
++
++	/*!
++	 * Runs the rescue as a competitor to an accepted fast-path solve. Returns true when the rescue's locked RMS
++	 * beat the fast path by CONSTELLATION_RESCUE_MARGIN_PX and the solve was replaced (and finalized); false when
++	 * the fast-path solve should be kept.
++	 */
++	bool
++	rescueDevicePoseCompetitor(
++	    CameraSample &sample, DeviceState &device_state, Device *device, double fast_rms, uint32_t fast_blobs);
++
+ public: // Methods (constellation_debug_scribble.cpp)
+ 	void
+ 	debugScribbleSample(CameraSample &sample, bool fast);

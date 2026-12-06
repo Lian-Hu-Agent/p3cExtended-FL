@@ -1,0 +1,32 @@
+diff --git a/src/xrt/tracking/constellation/t_constellation_tracker.cpp b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
+index a05fb9f8c..caa53d670 100644
+--- a/src/xrt/tracking/constellation/t_constellation_tracker.cpp
++++ b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
+@@ -2282,6 +2282,27 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+ 		return false;
+ 	}
+ 	pending.valid = false;
++	/*
++	 * With no fused prior there is nothing to corroborate a jump, and both guards below stand down on
++	 * `Txr_world_device_prior.has_value()`. That is the startup window: `last_known_pose` is already set by
++	 * accepted solves while the fusion has not produced a tracked pose yet, so the 2026-12-06 11:32 log accepts
++	 * "25 cm / 129 deg over 3 exposures" as its very first jump, anchors there, and then spends 11.5 s refusing
++	 * every honest solve at 88 deg until the fusion resets. A jump away from a known pose still has a ceiling -
++	 * the same one the jump test would have applied - so apply it here instead of skipping the question.
++	 */
++	if (!Txr_world_device_prior.has_value() && self_last.has_value() && jump_deg_limit > 0.0f &&
++	    moved_deg > jump_deg_limit) {
++		static std::atomic<uint64_t> noprior_refused[8];
++		const uint64_t k = ++noprior_refused[slot];
++		if (k <= 5 || (k & (k - 1)) == 0) {
++			CT_WARN(tracker,
++			        "Refused confirmed jump #%" PRIu64
++			        " of device %d: %.0f deg from its last pose with no prior "
++			        "to corroborate it (limit %.0f deg)",
++			        k, (int)device->id, moved_deg, jump_deg_limit);
++		}
++		return false;
++	}
+ 	/*
+ 	 * Before the jump becomes the new pose, ask the only question the exposures cannot answer: did the hand turn
+ 	 * that far? `Txr_world_device_prior` is the same pose propagated by the gyro, so the two angles share an anchor

@@ -77,6 +77,7 @@ requires) and the file was deleted after the last sync. Numbers are not reused.
 | `0024` | Score a locked correspondence with the LEDs' **3D visibility**, not just their projections. `pose_metrics_rms_with_lock` used to skip LEDs behind the camera and never checked normals, so a flipped pose could discard its contradictory LEDs and lower its RMS. Back-facing or unprojectable locked LEDs now add a 50 px error (with 10° of normal-angle slack). This affects the own/other-hand comparison and every rescue candidate. |
 | `0025` | Do not lock an **ambiguous gap pattern**. `pose_gap_lock_propose` used to return the best run even when another offset or the reverse direction fit almost as well. If the second-best run is within `MATCH_GAP_AMBIGUITY_PERCENT` (5 percentage points), return no lock and fall back to the unconstrained matcher instead of anchoring an arbitrary correspondence. Logs `Refused gap lock`; 0 restores best-run-wins. |
 | `0026` | **Same-exposure cross-camera consistency.** A solve from one camera is compared with the pose another camera accepted for the same exposure. Beyond `CROSS_CAMERA_MAX_CM` (15 cm) / `_DEG` (30°), the other pose is projected into this camera; if it also fits this view, the pair is ambiguous — refuse the current solve and drop the cached seed. If it cannot fit, replace it with the current solve. Runs for both fast and rescue paths; `CROSS_CAMERA_GATE=0` disables. |
+| `0027` | Adjust two defaults from the 2026-12-07 06:13 log: `MAX_REPROJ_PX` 6 → 7 (12 legitimate solves were rejected at 6.1–8.1 px after the 0024 visibility penalty) and `MATCH_GAP_AMBIGUITY_PERCENT` 5 → 2 (23 `Refused gap lock` on 4–5 blob views; the lock was falling back to RANSAC too often). Both remain runtime-overridable. |
 
 ### Constellation — rescue / stuck recovery
 
@@ -128,7 +129,7 @@ option.
 | `CONSTELLATION_JUMP_FAR_MIN_LEDS` | 6 | far solves below this need a third exposure |
 | `CONSTELLATION_HEAD_MAX_CM` | 130 | "far" from the origin |
 | `CONSTELLATION_HEAD_HARD_MAX_CM` | 300 | unconditional arm's reach |
-| `CONSTELLATION_MAX_REPROJ_PX` | 6 | solve RMS limit |
+| `CONSTELLATION_MAX_REPROJ_PX` | 7 | solve RMS limit |
 | `CONSTELLATION_PRIOR_GATE_DEG` / `_CM` | 25 / 25 | prior gate |
 | `CONSTELLATION_PRIOR_GATE_TILT_DEG` | 30 | gravity-aligned tilt gate |
 | `CONSTELLATION_ESCAPE_STUCK_S` | 2 | rescue without the IMU after this |
@@ -138,7 +139,7 @@ option.
 | `CONSTELLATION_ESCAPE_HOLD_S` | 5 | relax quality after this |
 | `CONSTELLATION_ESCAPE_COOLDOWN_S` | 3 | between re-anchors |
 | `CONSTELLATION_MATCH_GAP_TOL_PERCENT` | 25 | gap-lock tolerance |
-| `CONSTELLATION_MATCH_GAP_AMBIGUITY_PERCENT` | 5 | reject a lock when the second-best gap run is this close (0 = best wins) |
+| `CONSTELLATION_MATCH_GAP_AMBIGUITY_PERCENT` | 2 | reject a lock when the second-best gap run is this close (0 = best wins) |
 | `CONSTELLATION_CROSS_CAMERA_GATE` | 1 | same-exposure cross-camera consistency (0 = off) |
 | `CONSTELLATION_CROSS_CAMERA_MAX_CM` / `_DEG` | 15 / 30 | pose disagreement that triggers cross-camera validation |
 | `CONSTELLATION_CROSS_CAMERA_MARGIN_PX` | 2 | RMS margin when deciding whether the other camera's pose also fits |

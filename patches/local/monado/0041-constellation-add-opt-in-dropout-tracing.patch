@@ -1,0 +1,436 @@
+Add opt-in lightweight dropout tracing.
+
+Most long accepted-pose gaps still have no timestamped explanation: the existing warnings are rate-limited and several fast/slow skip paths are silent. Add CONSTELLATION_DROPOUT_TRACE, default 0, and keep a small per-sample bitfield for gap locking, prior-pose evaluation, blob recovery, slow-search candidates and final push rejection. Also record fast-shake recovery skips, slow requests, samples not queued because fewer than three blobs are unclaimed, recent-camera/deep-not-due skips, and actual slow-search counts. Once an accepted solve has been missing for at least 200 ms, emit at most one line per device per 200 ms with owned/total blobs, prior presence, flags and slow progress. A shared helper covers normal completion, terminal not-queued samples and zero-blob observations without running search/fusion; multi-camera logging is serialized and cross-camera-seed rejection is included. No raw blob dump, threshold, search, acceptance or default-off behavior is changed.
+
+diff --git a/src/xrt/tracking/constellation/t_constellation_tracker.cpp b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
+index b0b22046f..4e3038537 100644
+--- a/src/xrt/tracking/constellation/t_constellation_tracker.cpp
++++ b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
+@@ -38,6 +38,7 @@
+ #include <string>
+ #include <vector>
+ #include <cstring>
++#include <utility>
+ 
+ extern "C" bool
+ t_constellation_upstream_profile(void)
+@@ -290,6 +291,8 @@ DEBUG_GET_ONCE_BOOL_OPTION(constellation_require_imu, "CONSTELLATION_REQUIRE_IMU
+  * set 0 to preserve the legacy accept/reset order.
+  */
+ DEBUG_GET_ONCE_BOOL_OPTION(constellation_reject_empty_pose, "CONSTELLATION_REJECT_EMPTY_POSE", true)
++// Emit one compact per-device diagnosis only after an accepted optical solve has been missing for 200 ms.
++DEBUG_GET_ONCE_BOOL_OPTION(constellation_dropout_trace, "CONSTELLATION_DROPOUT_TRACE", false)
+ 
+ // Unconditionally present to allow warning that the feature is not enabled.
+ DEBUG_GET_ONCE_BOOL_OPTION(constellation_tracker_enable_rerun, "CONSTELLATION_TRACKER_RERUN_ENABLE", false)
+@@ -329,13 +332,60 @@ num_blobs_for_device(CameraSample &sample, t_constellation_device_id_t device_id
+ 	return out_num_blobs;
+ }
+ 
++enum DeviceTraceFlag : uint32_t
++{
++	TRACE_GAP_LOCK = 1u << 0,
++	TRACE_GAP_AMBIGUOUS = 1u << 1,
++	TRACE_POSE_EVALUATE = 1u << 2,
++	TRACE_POSE_FLAGS = 1u << 3,
++	TRACE_RECOVERY_LABELS = 1u << 4,
++	TRACE_RECOVERY_PNP = 1u << 5,
++	TRACE_RECOVERY_EVALUATE = 1u << 6,
++	TRACE_RECOVERY_MATCHES = 1u << 7,
++	TRACE_RECOVERY_RMS = 1u << 8,
++	TRACE_RECOVERY_FLAGS = 1u << 9,
++	TRACE_RECOVERY_SHAKE_SKIP = 1u << 10,
++	TRACE_SLOW_NOT_QUEUED = 1u << 11,
++	TRACE_SLOW_SKIP_RECENT = 1u << 12,
++	TRACE_SLOW_DEEP_NOT_DUE = 1u << 13,
++	TRACE_SLOW_NO_CANDIDATE = 1u << 14,
++	TRACE_SLOW_CANDIDATE_REJECTED = 1u << 15,
++	TRACE_PUSH_REJECTED = 1u << 16,
++};
++
++static void
++trace_search_failure(DeviceState *device_state, const char *reason)
++{
++	if (device_state == nullptr) {
++		return;
++	}
++	static const std::pair<const char *, uint32_t> mapping[] = {
++	    {"pose_evaluate", TRACE_POSE_EVALUATE},
++	    {"pose_flags", TRACE_POSE_FLAGS},
++	    {"recovery_labels", TRACE_RECOVERY_LABELS},
++	    {"recovery_pnp", TRACE_RECOVERY_PNP},
++	    {"recovery_evaluate", TRACE_RECOVERY_EVALUATE},
++	    {"recovery_matches", TRACE_RECOVERY_MATCHES},
++	    {"slow_search", TRACE_SLOW_NO_CANDIDATE},
++	    {"slow_rejected", TRACE_SLOW_CANDIDATE_REJECTED},
++	};
++	for (const auto &entry : mapping) {
++		if (std::strcmp(reason, entry.first) == 0) {
++			device_state->trace_flags |= entry.second;
++			return;
++		}
++	}
++}
++
+ static void
+ log_search_failure(ConstellationTracker *tracker,
+                    const CameraSample &sample,
+                    const Device *device,
+                    const char *reason,
+-                   uint32_t detail)
++                   uint32_t detail,
++                   DeviceState *device_state = nullptr)
+ {
++	trace_search_failure(device_state, reason);
+ 	static std::atomic<uint64_t> failures[8];
+ 	const size_t slot = std::min<size_t>((size_t)device->id, 7);
+ 	const uint64_t n = ++failures[slot];
+@@ -969,6 +1019,26 @@ Camera::pushBlobs(t_blob_observation &tbo)
+ 
+ 	if (tbo.num_blobs == 0) {
+ 		CT_TRACE(tracker, "No blobs in observation, skipping processing");
++		if (debug_get_bool_option_constellation_dropout_trace()) {
++			CameraSample sample{tbo, this};
++			std::shared_lock lock(tracker->device_lock);
++			std::array<Device *, XRT_CONSTELLATION_MAX_DEVICES> devices{};
++			const uint32_t count = collect_devices_nearest_first(tracker, sample, devices);
++			for (uint32_t i = 0; i < count; i++) {
++				Device *device = devices[i];
++				if (!device->enabled.load()) {
++					continue;
++				}
++				DeviceState &state = sample.putDeviceState(device->id);
++				xrt_space_relation relation = XRT_SPACE_RELATION_ZERO;
++				device->sensor_fusion->getKeyframeTrackedPose(sample.timestamp_ns, relation);
++				const auto required = XRT_SPACE_RELATION_POSITION_VALID_BIT | XRT_SPACE_RELATION_ORIENTATION_VALID_BIT;
++				if ((relation.relation_flags & required) == required) {
++					state.Txr_world_device_prior = relation.pose;
++				}
++			}
++			this->traceDropouts(sample, {devices.data(), count});
++		}
+ 		return;
+ 	}
+ 
+@@ -1075,6 +1145,18 @@ Camera::deferSampleToSlowThread(CameraSample &sample)
+ 		         "Dropping sample %" PRIu64 " before the slow thread: %u unclaimed blobs cannot seed a solve",
+ 		         sample.id,
+ 		         unclaimed);
++		for (uint32_t i = 0; i < sample.device_count; i++) {
++			DeviceState &state = sample.device_states[i];
++			if (state.needs_slow_processing) {
++				state.trace_flags |= TRACE_SLOW_NOT_QUEUED;
++			}
++		}
++		if (debug_get_bool_option_constellation_dropout_trace()) {
++			std::shared_lock lock(this->tracker->device_lock);
++			std::array<Device *, XRT_CONSTELLATION_MAX_DEVICES> devices{};
++			const uint32_t count = collect_devices_nearest_first(this->tracker, sample, devices);
++			this->traceDropouts(sample, {devices.data(), count}, true);
++		}
+ 		return;
+ 	}
+ 
+@@ -1109,6 +1191,12 @@ Camera::tryDevicePose(Device *device,
+ 	bool gap_ambiguous = false;
+ 	const bool have_lock = compute_device_gap_lock(sample, device, gap_lock, &second_gap_lock, &gap_ambiguous);
+ 	const pose_metrics_gap_lock *lock = have_lock ? &gap_lock : NULL;
++	if (have_lock) {
++		device_state.trace_flags |= TRACE_GAP_LOCK;
++	}
++	if (gap_ambiguous) {
++		device_state.trace_flags |= TRACE_GAP_AMBIGUOUS;
++	}
+ 
+ 	if (gap_ambiguous && debug_get_bool_option_constellation_gap_imu_select()) {
+ 		if (!Tcv_cam_device_prior.has_value() || gap_lock.num_locked < 4 || second_gap_lock.num_locked < 4) {
+@@ -1193,7 +1281,7 @@ Camera::tryDevicePose(Device *device,
+ 
+ 	// The actual call itself failed.
+ 	if (!success) {
+-		log_search_failure(tracker, sample, device, "pose_evaluate", 0);
++		log_search_failure(tracker, sample, device, "pose_evaluate", 0, &device_state);
+ 		return false;
+ 	}
+ 
+@@ -1201,16 +1289,14 @@ Camera::tryDevicePose(Device *device,
+ 	bool was_strong = POSE_HAS_FLAGS(&score, POSE_MATCH_STRONG);
+ 
+ 	if (was_good || was_strong) {
+-		return this->pushPose(        //
+-		    sample,                   //
+-		    device_state,             //
+-		    device,                   //
+-		    score,                    //
+-		    Tcv_cam_device_candidate, //
+-		    false);                   // was_optimized
++		const bool accepted = this->pushPose(sample, device_state, device, score, Tcv_cam_device_candidate, false);
++		if (!accepted) {
++			device_state.trace_flags |= TRACE_PUSH_REJECTED;
++		}
++		return accepted;
+ 	}
+ 
+-	log_search_failure(tracker, sample, device, "pose_flags", score.matched_blobs);
++	log_search_failure(tracker, sample, device, "pose_flags", score.matched_blobs, &device_state);
+ 	return false;
+ }
+ 
+@@ -1318,6 +1404,9 @@ Camera::tryDeviceGapLockAlternatives(Device *device,
+ 	}
+ 	/* Re-optimize and re-score on the actual sample so its unrestricted match and score cannot diverge. */
+ 	const bool accepted = this->pushPose(sample, device_state, device, best->score, best->pose, false);
++	if (!accepted) {
++		device_state.trace_flags |= TRACE_PUSH_REJECTED;
++	}
+ 	if (accepted) {
+ 		const double accepted_rms = best->score.matched_blobs > 0
+ 		                              ? std::sqrt(best->score.reprojection_error / best->score.matched_blobs)
+@@ -1360,7 +1449,7 @@ Camera::tryDeviceBlobRecovery(Device *device,
+ 		}
+ 	}
+ 	if (num_blobs < needed_blobs) {
+-		log_search_failure(tracker, sample, device, "recovery_labels", num_blobs);
++		log_search_failure(tracker, sample, device, "recovery_labels", num_blobs, &device_state);
+ 		return false;
+ 	}
+ 
+@@ -1393,7 +1482,7 @@ Camera::tryDeviceBlobRecovery(Device *device,
+ 	if (!success) {
+ 		CT_DEBUG(tracker, "Camera %p RANSAC-PnP blob recovery for device %d from %u blobs failed", (void *)this,
+ 		         device->id, sample.blob_count);
+-	log_search_failure(tracker, sample, device, "recovery_pnp", 0);
++	log_search_failure(tracker, sample, device, "recovery_pnp", 0, &device_state);
+ 		return false;
+ 	}
+ 
+@@ -1433,7 +1522,7 @@ Camera::tryDeviceBlobRecovery(Device *device,
+ 
+ 	// If the evaluate failed entirely, this isn't a success.
+ 	if (!success) {
+-		log_search_failure(tracker, sample, device, "recovery_evaluate", 0);
++		log_search_failure(tracker, sample, device, "recovery_evaluate", 0, &device_state);
+ 		return false;
+ 	}
+ 
+@@ -1444,7 +1533,7 @@ Camera::tryDeviceBlobRecovery(Device *device,
+ 	 * thread's time. Require the minimum a PnP needs to be over-determined.
+ 	 */
+ 	if (score.matched_blobs < 3) {
+-		log_search_failure(tracker, sample, device, "recovery_matches", score.matched_blobs);
++		log_search_failure(tracker, sample, device, "recovery_matches", score.matched_blobs, &device_state);
+ 		return false;
+ 	}
+ 
+@@ -1465,6 +1554,7 @@ Camera::tryDeviceBlobRecovery(Device *device,
+ 	}
+ 	const bool reproj_ok = max_reproj_px <= 0.0 || (std::isfinite(rms_reproj_px) && rms_reproj_px <= max_reproj_px);
+ 	if (!reproj_ok) {
++		device_state.trace_flags |= TRACE_RECOVERY_RMS;
+ 		static std::atomic<uint64_t> bad_reproj[8];
+ 		const uint64_t n = ++bad_reproj[std::min<size_t>((size_t)device->id, 7)];
+ 		if (n <= 5 || (n & (n - 1)) == 0) {
+@@ -1480,18 +1570,17 @@ Camera::tryDeviceBlobRecovery(Device *device,
+ 		CT_DEBUG(tracker, "Camera %p RANSAC-PnP recovered pose was good enough for device %d from %u blobs",
+ 		         (void *)this, device->id, sample.blob_count);
+ 
+-		return this->pushPose( //
+-		    sample,             //
+-		    device_state,       //
+-		    device,             //
+-		    score,              //
+-		    Tcv_cam_device,     //
+-		    true);              // was_optimized
++		const bool accepted = this->pushPose(sample, device_state, device, score, Tcv_cam_device, true);
++		if (!accepted) {
++			device_state.trace_flags |= TRACE_PUSH_REJECTED;
++		}
++		return accepted;
+ 	} else {
+ 		CT_DEBUG(tracker, "Camera %p RANSAC-PnP recovered pose for device %d from %u blobs was not good enough",
+ 		         (void *)this, device->id, sample.blob_count);
+ 	}
+ 
++	device_state.trace_flags |= TRACE_RECOVERY_FLAGS;
+ 	return false;
+ }
+ 
+@@ -1568,14 +1657,12 @@ Camera::tryCrossCameraSeed(Device *device,
+ 	    POSE_MATCH_GOOD | (blob_match_info.degenerate_solution ? POSE_MATCH_DEGENERATE : 0) |
+ 	    (blob_match_info.all_led_ids_matched ? POSE_MATCH_LED_IDS : 0));
+ 
+-	return this->pushPose(                             //
+-	    sample,                                        //
+-	    device_state,                                  //
+-	    device,                                        //
+-	    score,                                         //
+-	    Tcv_cam_device,                                //
+-	    blob_match_info.matched_blobs < 4,             // was_optimized
+-	    true);                                         // from_multicam_seed
++	const bool accepted = this->pushPose(sample, device_state, device, score, Tcv_cam_device,
++	                                    blob_match_info.matched_blobs < 4, true);
++	if (!accepted) {
++		device_state.trace_flags |= TRACE_PUSH_REJECTED;
++	}
++	return accepted;
+ }
+ 
+ void
+@@ -1617,6 +1704,53 @@ Camera::handleStepComplete(CameraSample &sample)
+ 	}
+ }
+ 
++void
++Camera::traceDropouts(CameraSample &sample, const std::span<Device *> devices, bool include_pending_slow)
++{
++	if (!debug_get_bool_option_constellation_dropout_trace()) {
++		return;
++	}
++	for (auto &device : devices) {
++		const auto device_state = sample.getDeviceState(device->id);
++		if (!device_state.has_value() || device_state.value()->found_pose.has_value() ||
++		    (!include_pending_slow && device_state.value()->needs_slow_processing)) {
++			continue;
++		}
++
++		int64_t gap_ns = -1;
++		{
++			std::lock_guard<os::Mutex> lock(device->data_lock);
++			if (device->locked_data.last_known_pose.has_value()) {
++				gap_ns = sample.timestamp_ns - device->locked_data.last_known_pose->timestamp_ns;
++			}
++		}
++		if (gap_ns < U_TIME_1MS_IN_NS * 200LL) {
++			continue;
++		}
++
++		static std::mutex trace_mutex;
++		std::lock_guard<std::mutex> trace_lock(trace_mutex);
++		static int64_t last_trace_ns[8] = {};
++		const size_t slot = std::min<size_t>((size_t)device->id, 7);
++		const int64_t previous = last_trace_ns[slot];
++		if (previous != 0 && sample.timestamp_ns - previous < U_TIME_1MS_IN_NS * 200LL) {
++			continue;
++		}
++		uint32_t owned = 0;
++		for (uint32_t i = 0; i < sample.blob_count; i++) {
++			owned += sample.blobs[i].matched_device_id == device->id ? 1 : 0;
++		}
++		CT_WARN(this->tracker,
++		        "Dropout trace device %d cam %u ts %" PRIi64
++		        " gap %.1f ms: owned %u/%u prior %d flags 0x%08" PRIx32
++		        " slow_req %d slow_runs %u",
++		        (int)device->id, this->index, sample.timestamp_ns, gap_ns / 1.0e6, owned, sample.blob_count,
++		        (int)device_state.value()->Txr_world_device_prior.has_value(), device_state.value()->trace_flags,
++		        (int)device_state.value()->slow_requested, (unsigned)device_state.value()->slow_search_count);
++		last_trace_ns[slot] = sample.timestamp_ns;
++	}
++}
++
+ void
+ Camera::handleProcessingComplete(CameraSample &sample, const std::span<Device *> devices)
+ {
+@@ -1649,6 +1783,8 @@ Camera::handleProcessingComplete(CameraSample &sample, const std::span<Device *>
+ 			}
+ 		}
+ 
++		this->traceDropouts(sample, {&device, 1});
++
+ 		std::lock_guard<os::Mutex> lock(device->data_lock);
+ 
+ 		auto &per_camera_data =
+@@ -1751,12 +1887,18 @@ Camera::processSampleSlow(CameraSample &sample)
+ 						 * specific camera, and has been seen globally in the last 150ms, skip a
+ 						 * shallow search for it.
+ 						 */
++						if (auto state = sample.getDeviceState(device->id); state.has_value()) {
++							state.value()->trace_flags |= TRACE_SLOW_SKIP_RECENT;
++						}
+ 						continue;
+ 					} else if ((time_since_any_solve_ns < deep_delay_ns ||
+ 					            (!long_lost && this->shallow_searches_failed.load() < deep_min_fails)) &&
+ 					           (search_flags & CS_FLAG_DEEP_SEARCH)) {
+ 						// Don't do a deep search until the device has been unseen for deep_delay_ns
+ 						// and shallow search has failed deep_min_fails times (unless already long_lost).
++						if (auto state = sample.getDeviceState(device->id); state.has_value()) {
++							state.value()->trace_flags |= TRACE_SLOW_DEEP_NOT_DUE;
++						}
+ 						continue;
+ 					}
+ 				}
+@@ -1773,6 +1915,7 @@ Camera::processSampleSlow(CameraSample &sample)
+ 				// we need to do a slow process for this device since it wasn't present in the fast
+ 				// processing
+ 				device_state_ptr->needs_slow_processing = true;
++				device_state_ptr->slow_requested = true;
+ 			}
+ 			DeviceState &device_state = *device_state_ptr;
+ 
+@@ -1825,6 +1968,7 @@ Camera::processSampleSlow(CameraSample &sample)
+ 				continue;
+ 			}
+ 
++			device_state.slow_search_count++;
+ 			pose_metrics score;
+ 			bool found_pose = correspondence_search_find_one_pose( //
+ 			    data.cs,                                           //
+@@ -1851,7 +1995,7 @@ Camera::processSampleSlow(CameraSample &sample)
+ 				device_state.needs_slow_processing = false;
+ 			} else {
+ 				log_search_failure(tracker, sample, device, candidate_found ? "slow_rejected" : "slow_search",
+-				                   num_blobs_for_device(sample, device->id));
++				                   num_blobs_for_device(sample, device->id), &device_state);
+ 				CT_TRACE(tracker, "Camera %p slow processing for device %d failed to find a pose",
+ 				         (void *)this, device->id);
+ 
+@@ -1996,6 +2140,7 @@ Camera::processSampleFast(CameraSample &sample)
+ 			if ((max_lin > 0.0f && m_vec3_len(Tcv_cam_device_predicted->linear_velocity) > max_lin) ||
+ 			    (max_ang > 0.0f && m_vec3_len(Tcv_cam_device_predicted->angular_velocity) > max_ang)) {
+ 				do_blob_recovery = false;
++				device_state.trace_flags |= TRACE_RECOVERY_SHAKE_SKIP;
+ 			}
+ 		}
+ 
+@@ -2086,6 +2231,7 @@ Camera::processSampleFast(CameraSample &sample)
+ 		}
+ 
+ 		device_state.needs_slow_processing = true;
++		device_state.slow_requested = true;
+ 
+ 		need_slow_search = true;
+ 	}
+@@ -4534,7 +4680,7 @@ log_option_overrides()
+ 	    {"CONSTELLATION_RESCUE_MARGIN_PX", 2},      {"CONSTELLATION_RESCUE_MAX_PER_S", 20},
+ 	    {"CONSTELLATION_REQUIRE_IMU", 1},           {"CONSTELLATION_GAP_CLUSTER_PX", 0},
+ 	    {"CONSTELLATION_REJECT_EMPTY_POSE", 1},     {"CONSTELLATION_SKIP_UNPROJECTABLE_LEDS", 0},
+-	    {"CONSTELLATION_GAP_IMU_SELECT", 0},
++	    {"CONSTELLATION_GAP_IMU_SELECT", 0},          {"CONSTELLATION_DROPOUT_TRACE", 0},
+ 	};
+ 	for (const auto &o : opts) {
+ 		const char *e = getenv(o.name);
+diff --git a/src/xrt/tracking/constellation/t_constellation_tracker_internal.hpp b/src/xrt/tracking/constellation/t_constellation_tracker_internal.hpp
+index 836462634..5bd470f73 100644
+--- a/src/xrt/tracking/constellation/t_constellation_tracker_internal.hpp
++++ b/src/xrt/tracking/constellation/t_constellation_tracker_internal.hpp
+@@ -117,6 +117,11 @@ struct DeviceState
+ 
+ 	//! Whether the device needs to have the slow processing thread run over it
+ 	bool needs_slow_processing{false};
++
++	//! Default-off dropout diagnostics: cumulative DeviceTraceFlag bits and slow-search progress for this sample.
++	uint32_t trace_flags{0};
++	bool slow_requested{false};
++	uint8_t slow_search_count{0};
+ };
+ 
+ struct CameraSample
+@@ -329,6 +334,9 @@ public: // Methods (t_constellation_tracker.cpp)
+ 	handleStepComplete(CameraSample &sample);
+ 
+ 	//! Handles complete processing of a sample, hold the devices lock while you call this.
++	void
++	traceDropouts(CameraSample &sample, const std::span<Device *> devices, bool include_pending_slow = false);
++
+ 	void
+ 	handleProcessingComplete(CameraSample &sample, const std::span<Device *> devices);
+ 

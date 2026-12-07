@@ -87,6 +87,12 @@ requires) and the file was deleted after the last sync. Numbers are not reused.
 | `0011` | A device refused for `ESCAPE_STUCK_S` (2 s) may use the rescue without the IMU gate: the fast-path correspondence is seeded by the prior, so a wrong prior can only legitimise itself. |
 | `0012` | Refuse physically impossible poses: `HEAD_HARD_MAX_CM` (300 cm from the tracking origin, unconditional; a 4-blob solve landing 42 m away had become the anchor), and re-anchor on a stuck rescue. |
 
+### Constellation — dead reckoning
+
+| Patch | What it does |
+|---|---|
+| `0028` | Scale the damped-coast distance bound with the velocity captured when tracking goes stale: `clamp(speed * DEAD_RECKON_DAMP_S * 0.5, DEAD_RECKON_MIN_CM, DEAD_RECKON_MAX_CM)`, defaults 5–15 cm. The 06:40 log reached the 0.2 s stale threshold in about 15% of sampled seconds. At the default τ=0.20 s, 0.5 m/s is limited to 5 cm, 1 m/s to 10 cm, and ≥1.5 m/s keeps the old 15 cm ceiling. The limit is captured once, not recomputed from the decaying velocity. |
+
 ### Diagnostics
 
 | Patch | What it does |
@@ -149,6 +155,7 @@ option.
 | `CONSTELLATION_RESCUE_WEAK_BLOBS` | 6 | run the rescue below this |
 | `CONSTELLATION_RESCUE_MARGIN_PX` | 2 | |
 | `CONSTELLATION_RESCUE_MAX_PER_S` | 20 | |
+| `CONSTELLATION_DEAD_RECKON_MIN_CM` / `_MAX_CM` | 5 / 15 | speed-adaptive coast radius; `_MAX_CM=0` disables the clamp |
 | `PIMAX_ROOMMAP_IR_FRAMES` | 0 | IR frame tap (0004) |
 
 ## Adding a patch

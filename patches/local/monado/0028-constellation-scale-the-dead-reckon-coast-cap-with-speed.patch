@@ -1,0 +1,92 @@
+2026-12-07 06:40 log (pkgrel 73): device 0 reached the 0.2 s dead-reckon threshold in 97/633 sampled seconds and device 1 in 99/634. The fixed 15 cm coast ceiling allowed visible low/medium-speed rubberband. Capture a speed-adaptive limit once per stale interval: half the natural damped distance, floored at 5 cm and capped at the existing 15 cm. The user selected this adaptive cap on 2026-12-07.
+diff --git a/src/xrt/tracking/constellation/optimizer/sensor_fusion.cpp b/src/xrt/tracking/constellation/optimizer/sensor_fusion.cpp
+index 509db99d8..c2818a001 100644
+--- a/src/xrt/tracking/constellation/optimizer/sensor_fusion.cpp
++++ b/src/xrt/tracking/constellation/optimizer/sensor_fusion.cpp
+@@ -231,6 +231,42 @@ deadReckonMaxCoastMeters()
+ 	return v;
+ }
+ 
++/*!
++ * Lower bound for the speed-adaptive coast limit. A slow hand needs only a few centimetres of extrapolation, while a
++ * fast hand keeps the old room to finish its swing. Override with CONSTELLATION_DEAD_RECKON_MIN_CM; 0 removes the
++ * floor. CONSTELLATION_DEAD_RECKON_MAX_CM remains the absolute ceiling and its 0 value still disables the clamp.
++ */
++static double
++deadReckonMinCoastMeters()
++{
++	static const double v = [] {
++		const char *e = getenv("CONSTELLATION_DEAD_RECKON_MIN_CM");
++		if (e == nullptr) {
++			return 0.05;
++		}
++		double d = atof(e);
++		return d >= 0.0 ? d / 100.0 : 0.05;
++	}();
++	return v;
++}
++
++/*!
++ * Distance bound for one stale interval, captured when its anchor is created. The undamped distance of the decaying
++ * velocity is approximately speed * tau. Allow half of that distance, with a 5 cm floor and the existing 15 cm
++ * ceiling: 0.5 m/s -> 5 cm, 1 m/s -> 10 cm, and speeds of 1.5 m/s or more retain 15 cm. Using the full speed * tau
++ * as the limit would almost never bind before the velocity had already decayed to the same distance.
++ */
++static double
++deadReckonCoastLimitMeters(double initial_speed_m_s, double tau)
++{
++	const double hard_max_m = deadReckonMaxCoastMeters();
++	if (hard_max_m <= 0.0) {
++		return 0.0;
++	}
++	const double speed_scaled_m = initial_speed_m_s * tau * 0.5;
++	return std::min(hard_max_m, std::max(deadReckonMinCoastMeters(), speed_scaled_m));
++}
++
+ /*!
+  * How long after the last optical solve the pose may still be reported as POSITION_TRACKED, in seconds past
+  * CONSTELLATION_MAX_DEAD_RECKON_S. The tracked bit means "observed", and during a dead reckon it is an extrapolation:
+@@ -1434,9 +1470,15 @@ integrateToTimestampHistory(const xrt_vec3_f64 &world_gravity,
+ 					    sample_start_position.y(),
+ 					    sample_start_position.z(),
+ 					};
++					const double limit_m = deadReckonCoastLimitMeters(sample_start_velocity.norm(), tau);
++					if (limit_m > 0.0) {
++						inout_solve.stale_coast_limit_m = limit_m;
++					} else {
++						inout_solve.stale_coast_limit_m.reset();
++					}
+ 				}
+-				const double max_coast_m = deadReckonMaxCoastMeters();
+-				if (max_coast_m > 0.0) {
++				if (inout_solve.stale_coast_limit_m.has_value()) {
++					const double max_coast_m = *inout_solve.stale_coast_limit_m;
+ 					const Vector3d anchor = map_vec3_f64(*inout_solve.stale_anchor);
+ 					const Vector3d offset = T_world_device - anchor;
+ 					const double travelled = offset.norm();
+@@ -1450,6 +1492,7 @@ integrateToTimestampHistory(const xrt_vec3_f64 &world_gravity,
+ 			}
+ 		} else {
+ 			inout_solve.stale_anchor.reset();
++			inout_solve.stale_coast_limit_m.reset();
+ 			inout_solve.coast_bounded = false;
+ 		}
+ 
+diff --git a/src/xrt/tracking/constellation/optimizer/sensor_fusion.hpp b/src/xrt/tracking/constellation/optimizer/sensor_fusion.hpp
+index 75ba961aa..6c2710d35 100644
+--- a/src/xrt/tracking/constellation/optimizer/sensor_fusion.hpp
++++ b/src/xrt/tracking/constellation/optimizer/sensor_fusion.hpp
+@@ -257,6 +257,13 @@ struct DeviceSolveState
+ 	 */
+ 	std::optional<xrt_vec3_f64> stale_anchor{std::nullopt};
+ 
++	/*!
++	 * Speed-adaptive radius of the stale_anchor sphere, captured from the velocity at the start of this stale
++	 * interval. Keeping the resolved limit prevents the decaying velocity from shrinking the bound every IMU sample.
++	 * Nullopt disables the distance bound.
++	 */
++	std::optional<double> stale_coast_limit_m{std::nullopt};
++
+ 	//! Set once the damped dead reckon has hit its distance bound, so the pose is no longer reported as tracked.
+ 	bool coast_bounded{false};
+ };

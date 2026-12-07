@@ -1,0 +1,62 @@
+Preserve one spatial cluster's ambiguous gap-lock pair.
+
+The opt-in IMU selector received locks 0/0 whenever spatial clustering was enabled, because the cluster branch discarded both alternatives before tryDevicePose could evaluate them. Evaluate best/second runs per cluster and, only when there are no accepted clusters and exactly one ambiguous cluster, remap that cluster's pair to the original blob indices and return it with the ambiguity flag. Two valid clusters or two ambiguous clusters remain hard rejections, and a unique valid cluster keeps the existing success path. The legacy wrapper without a second output preserves its empty-lock cluster behavior. Tests cover one ambiguous cluster preserving both locks, two ambiguous clusters still rejecting, legacy empty locks, early-return initialization and non-contiguous remapping under ASan/UBSan. Selection and default-off behavior are otherwise unchanged.
+
+diff --git a/src/xrt/tracking/constellation/pose_gap_lock.cpp b/src/xrt/tracking/constellation/pose_gap_lock.cpp
+index 993733af5..dbb4ffb4a 100644
+--- a/src/xrt/tracking/constellation/pose_gap_lock.cpp
++++ b/src/xrt/tracking/constellation/pose_gap_lock.cpp
+@@ -155,8 +155,11 @@ pose_gap_lock_propose_with_second(struct t_blob *blobs,
+ 	if (cluster_px > 0.0) {
+ 		const auto clusters = gap_spatial_clusters(blobs, num_blobs, cluster_px);
+ 		int accepted = 0;
++		int ambiguous_pairs = 0;
+ 		bool saw_ambiguous = false;
+ 		struct pose_metrics_gap_lock accepted_lock{};
++		struct pose_metrics_gap_lock ambiguous_lock{};
++		struct pose_metrics_gap_lock ambiguous_second{};
+ 		for (const auto &indices : clusters) {
+ 			if (indices.size() < 4) {
+ 				continue;
+@@ -167,9 +170,18 @@ pose_gap_lock_propose_with_second(struct t_blob *blobs,
+ 				subset.push_back(blobs[index]);
+ 			}
+ 			struct pose_metrics_gap_lock candidate;
++			struct pose_metrics_gap_lock candidate_second;
+ 			bool cluster_ambiguous = false;
+-			if (!pose_gap_lock_propose(subset.data(), (int)subset.size(), led_model, tol_percent,
+-			                           ambiguity_tol_percent, &candidate, &cluster_ambiguous, 0.0)) {
++			if (!pose_gap_lock_propose_with_second(subset.data(), (int)subset.size(), led_model, tol_percent,
++			                                       ambiguity_tol_percent, &candidate, &candidate_second,
++			                                       &cluster_ambiguous, 0.0)) {
++				if (cluster_ambiguous && candidate.num_locked >= 4 && candidate_second.num_locked >= 4) {
++					ambiguous_pairs++;
++					if (ambiguous_pairs == 1) {
++						pose_gap_lock_remap(candidate, indices.data(), (int)indices.size(), ambiguous_lock);
++						pose_gap_lock_remap(candidate_second, indices.data(), (int)indices.size(), ambiguous_second);
++					}
++				}
+ 				saw_ambiguous |= cluster_ambiguous;
+ 				continue;
+ 			}
+@@ -195,6 +207,20 @@ pose_gap_lock_propose_with_second(struct t_blob *blobs,
+ 			}
+ 			return true;
+ 		}
++		/*
++		 * One spatially isolated ring can still have two nearly equivalent gap runs. Preserve that pair for the
++		 * opt-in IMU selector instead of reducing it to the same empty locks as a multi-cluster ambiguity. More
++		 * than one ambiguous cluster remains a hard rejection: this API offers only two alternatives and choosing
++		 * a cluster before the prior sees it would recreate the arbitrary whole-frame choice.
++		 */
++		if (accepted == 0 && ambiguous_pairs == 1 && out_second_lock != nullptr) {
++			*out_lock = ambiguous_lock;
++			*out_second_lock = ambiguous_second;
++			if (out_ambiguous != nullptr) {
++				*out_ambiguous = true;
++			}
++			return false;
++		}
+ 		if (out_ambiguous != nullptr) {
+ 			*out_ambiguous = saw_ambiguous || accepted > 1;
+ 		}

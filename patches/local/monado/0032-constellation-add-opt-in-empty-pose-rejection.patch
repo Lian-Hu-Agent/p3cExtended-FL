@@ -1,0 +1,208 @@
+Add opt-in rejection of observation-free final poses.
+
+Both CONSTELLATION_GAP_CLUSTER_PX=0 and 75 produced accepted CSV rows with optimized=1 and used_blobs=0. The restricted matcher can return success with zero matches, was_optimized can skip the ordinary refinement guard, and a stuck rescue requested a fusion reset before candidate validation. Add CONSTELLATION_REJECT_EMPTY_POSE, default 0 to preserve legacy behavior. When enabled, reject empty ordinary/rescue/final poses before logging, fusion updates or exposure-cache writes; restore ordinary-path blob labels; and move stuck-rescue reset after observation checks but before finalizePose. Accepted/replaced rescue logs are emitted only after actual acceptance in opt-in mode. This deliberately does not restore the reverted 0029 per-point correspondence checks.
+
+diff --git a/src/xrt/tracking/constellation/t_constellation_tracker.cpp b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
+index 01d3f7a70..1c558e9cc 100644
+--- a/src/xrt/tracking/constellation/t_constellation_tracker.cpp
++++ b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
+@@ -280,6 +280,11 @@ DEBUG_GET_ONCE_NUM_OPTION(constellation_gap_cluster_px, "CONSTELLATION_GAP_CLUST
+  * as the first valid IMU sample arrives.
+  */
+ DEBUG_GET_ONCE_BOOL_OPTION(constellation_require_imu, "CONSTELLATION_REQUIRE_IMU", false)
++/*
++ * Refuse poses whose restricted/final match has no observations. Also move a stuck rescue's fusion reset after
++ * candidate validation, so an empty candidate cannot clear a usable prior. 0 preserves the legacy accept/reset order.
++ */
++DEBUG_GET_ONCE_BOOL_OPTION(constellation_reject_empty_pose, "CONSTELLATION_REJECT_EMPTY_POSE", false)
+ 
+ // Unconditionally present to allow warning that the feature is not enabled.
+ DEBUG_GET_ONCE_BOOL_OPTION(constellation_tracker_enable_rerun, "CONSTELLATION_TRACKER_RERUN_ENABLE", false)
+@@ -3149,6 +3154,13 @@ Camera::pushPose(CameraSample &camera_sample,
+ 		    NULL);                                       //
+ 	}
+ 
++	// was_optimized can skip the refinement block above, so its zero-label check is not sufficient on its own.
++	if (debug_get_bool_option_constellation_reject_empty_pose() &&
++	    (score.matched_blobs == 0 || num_blobs_for_device(camera_sample, device->id) == 0)) {
++		restore_rejected_blobs();
++		return false;
++	}
++
+ 	// The head pose for the distance sanity check: a solve far from it is more likely a bad correspondence than a
+ 	// real move. Not available when the head itself is not tracked; the check is then skipped.
+ 	std::optional<xrt_pose> Txr_world_origin;
+@@ -3257,6 +3269,21 @@ Camera::finalizePose(CameraSample &camera_sample,
+ 		average_brightness /= used_blobs;
+ 	}
+ 
++	// Last line of defence before an observation-free solve can reach the log, fusion or last-known pose.
++	if (debug_get_bool_option_constellation_reject_empty_pose() &&
++	    (score.matched_blobs == 0 || used_blobs == 0)) {
++		static std::atomic<uint64_t> refused[8];
++		const size_t slot = std::min<size_t>((size_t)device->id, 7);
++		const uint64_t n = ++refused[slot];
++		if (n <= 5 || (n & (n - 1)) == 0) {
++			CT_WARN(tracker,
++			        "Refused empty pose #%" PRIu64 " of device %d at ts %" PRIi64
++			        ": score blobs %u, labelled blobs %u",
++			        n, (int)device->id, camera_sample.timestamp_ns, score.matched_blobs, used_blobs);
++		}
++		return false;
++	}
++
+ 	// CONSTELLATION_POSE_LOG=<file>: one CSV line per accepted camera-space pose (diagnostics).
+ 	{
+ 		static std::mutex log_mutex;
+@@ -3582,7 +3609,11 @@ Camera::rescueSearchBest(CameraSample &sample, DeviceState &device_state, Device
+ }
+ 
+ bool
+-Camera::rescueAcceptBest(CameraSample &sample, DeviceState &device_state, Device *device, const RescueBest &best)
++Camera::rescueAcceptBest(CameraSample &sample,
++                         DeviceState &device_state,
++                         Device *device,
++                         const RescueBest &best,
++                         bool reset_fusion_after_validation)
+ {
+ 	ConstellationTracker *tracker = this->tracker;
+ 
+@@ -3603,6 +3634,9 @@ Camera::rescueAcceptBest(CameraSample &sample, DeviceState &device_state, Device
+ 	        sample.device_ids_by_distance.data(), &this->model, &full_lock, &blob_match_info)) {
+ 		return false;
+ 	}
++	if (debug_get_bool_option_constellation_reject_empty_pose() && blob_match_info.matched_blobs == 0) {
++		return false;
++	}
+ 	pose_metrics score{};
+ 	score.matched_blobs = blob_match_info.matched_blobs;
+ 	score.unmatched_blobs = blob_match_info.unmatched_blobs;
+@@ -3617,6 +3651,16 @@ Camera::rescueAcceptBest(CameraSample &sample, DeviceState &device_state, Device
+ 	}
+ 
+ 	sample.markMatchingBlobs(tracker, device->params.led_model, device->id, blob_match_info);
++	if (debug_get_bool_option_constellation_reject_empty_pose() &&
++	    num_blobs_for_device(sample, device->id) == 0) {
++		return false;
++	}
++
++	// All observation checks come before this side effect. The reset still precedes finalizePose(), so the accepted
++	// sample seeds the fresh fusion instead of being pushed into the old one and then erased.
++	if (reset_fusion_after_validation) {
++		device->sensor_fusion->requestReset();
++	}
+ 
+ 	return this->finalizePose(sample, device_state, device, score, best.pose, blob_match_info,
+ 	                          /*was_optimized=*/true, /*from_multicam_seed=*/false);
+@@ -3632,25 +3676,34 @@ Camera::rescueDevicePose(CameraSample &sample, DeviceState &device_state, Device
+ 		return false;
+ 	}
+ 
+-	static std::atomic<uint64_t> rescue_accepted[8];
+-	const uint64_t n = ++rescue_accepted[std::min<size_t>((size_t)device->id, 7)];
+-	if (n <= 5 || (n & (n - 1)) == 0) {
+-		CT_WARN(tracker,
+-		        "Accepted rescue solve #%" PRIu64
+-		        " of device %d: %.1f px over %u blobs at %.0f deg from the IMU prediction",
+-		        n, (int)device->id, best->rms, (unsigned)best->count, best->imu_deg);
+-	}
++	auto log_accepted = [&]() {
++		static std::atomic<uint64_t> rescue_accepted[8];
++		const uint64_t n = ++rescue_accepted[std::min<size_t>((size_t)device->id, 7)];
++		if (n <= 5 || (n & (n - 1)) == 0) {
++			CT_WARN(tracker,
++			        "Accepted rescue solve #%" PRIu64
++			        " of device %d: %.1f px over %u blobs at %.0f deg from the IMU prediction",
++			        n, (int)device->id, best->rms, (unsigned)best->count, best->imu_deg);
++		}
++	};
+ 
+-	if (ignore_imu) {
++	const bool reject_empty = debug_get_bool_option_constellation_reject_empty_pose();
++	if (!reject_empty) {
++		log_accepted(); // Preserve the legacy candidate-selected log position when the guard is disabled.
++	}
++	const bool reset_after_validation = ignore_imu && reject_empty;
++	if (ignore_imu && !reset_after_validation) {
+ 		/*
+-		 * This run only happens because the device has been refused for CONSTELLATION_ESCAPE_STUCK_S, so the
+-		 * fusion itself is what has to change: pushing one more sample into a filter that still believes the
+-		 * old state only averages the answer away, which is why 64 rescues in a row changed nothing. Drop the
+-		 * fusion first, then let this sample seed it.
++		 * Legacy order. With CONSTELLATION_REJECT_EMPTY_POSE=1 this happens inside rescueAcceptBest(), after its
++		 * observation checks, instead of letting an empty candidate clear the prior.
+ 		 */
+ 		device->sensor_fusion->requestReset();
+ 	}
+-	return this->rescueAcceptBest(sample, device_state, device, *best);
++	const bool accepted = this->rescueAcceptBest(sample, device_state, device, *best, reset_after_validation);
++	if (reject_empty && accepted) {
++		log_accepted();
++	}
++	return accepted;
+ }
+ 
+ bool
+@@ -3670,16 +3723,26 @@ Camera::rescueDevicePoseCompetitor(
+ 		return false;
+ 	}
+ 
+-	static std::atomic<uint64_t> rescue_replaced[8];
+-	const uint64_t n = ++rescue_replaced[std::min<size_t>((size_t)device->id, 7)];
+-	if (n <= 5 || (n & (n - 1)) == 0) {
+-		CT_WARN(tracker,
+-		        "Replaced fast-path solve #%" PRIu64
+-		        " of device %d: rescue %.1f px vs fast %.1f px (%d blobs vs %u)",
+-		        n, (int)device->id, best->rms, fast_rms, best->count, fast_blobs);
+-	}
++	auto log_replaced = [&]() {
++		static std::atomic<uint64_t> rescue_replaced[8];
++		const uint64_t n = ++rescue_replaced[std::min<size_t>((size_t)device->id, 7)];
++		if (n <= 5 || (n & (n - 1)) == 0) {
++			CT_WARN(tracker,
++			        "Replaced fast-path solve #%" PRIu64
++			        " of device %d: rescue %.1f px vs fast %.1f px (%d blobs vs %u)",
++			        n, (int)device->id, best->rms, fast_rms, best->count, fast_blobs);
++		}
++	};
+ 
+-	return this->rescueAcceptBest(sample, device_state, device, *best);
++	const bool reject_empty = debug_get_bool_option_constellation_reject_empty_pose();
++	if (!reject_empty) {
++		log_replaced();
++	}
++	const bool accepted = this->rescueAcceptBest(sample, device_state, device, *best, false);
++	if (reject_empty && accepted) {
++		log_replaced();
++	}
++	return accepted;
+ }
+ 
+ /*
+@@ -4257,6 +4320,7 @@ log_option_overrides()
+ 	    {"CONSTELLATION_RESCUE_MAX_CANDIDATES", 3}, {"CONSTELLATION_RESCUE_WEAK_BLOBS", 6},
+ 	    {"CONSTELLATION_RESCUE_MARGIN_PX", 2},      {"CONSTELLATION_RESCUE_MAX_PER_S", 20},
+ 	    {"CONSTELLATION_REQUIRE_IMU", 0},           {"CONSTELLATION_GAP_CLUSTER_PX", 0},
++	    {"CONSTELLATION_REJECT_EMPTY_POSE", 0},
+ 	};
+ 	for (const auto &o : opts) {
+ 		const char *e = getenv(o.name);
+diff --git a/src/xrt/tracking/constellation/t_constellation_tracker_internal.hpp b/src/xrt/tracking/constellation/t_constellation_tracker_internal.hpp
+index 6e6d01a9b..1bcb77616 100644
+--- a/src/xrt/tracking/constellation/t_constellation_tracker_internal.hpp
++++ b/src/xrt/tracking/constellation/t_constellation_tracker_internal.hpp
+@@ -383,8 +383,13 @@ private: // Rescue internals (t_constellation_tracker.cpp)
+ 	rescueSearchBest(CameraSample &sample, DeviceState &device_state, Device *device, bool ignore_imu);
+ 
+ 	//! Finalizes @p best as the device's accepted solve (full lock, restricted match, score, finalize).
++	//! When @p reset_fusion_after_validation is true, reset only after the candidate has usable observations.
+ 	bool
+-	rescueAcceptBest(CameraSample &sample, DeviceState &device_state, Device *device, const RescueBest &best);
++	rescueAcceptBest(CameraSample &sample,
++	                 DeviceState &device_state,
++	                 Device *device,
++	                 const RescueBest &best,
++	                 bool reset_fusion_after_validation);
+ 
+ 	/*!
+ 	 * Runs the rescue as a competitor to an accepted fast-path solve. Returns true when the rescue's locked RMS

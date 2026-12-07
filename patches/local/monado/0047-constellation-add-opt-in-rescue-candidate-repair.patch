@@ -1,0 +1,170 @@
+Add opt-in rescue candidate repair and slow-failure fallback.
+
+Two code gaps leave valid observations without a guarded recovery candidate. First, rescueSearchBest builds labels for each candidate but its legacy cross-model check reads the original sample, where a lost device often owns zero blobs, and its anti-steal check uses a zero other-device freshness window. Second, when shallow/deep correspondence search returns no candidate, pushPose and its rescue paths are never entered.
+
+CONSTELLATION_RESCUE_CANDIDATE_GUARDS=1 enables the candidate repair. Copy CameraSample once per rescue, populate it with each candidate's own labelled blobs, and use it for cross-model and anti-steal checks with the same 150 ms freshness window as strict final validation. Rejected candidates now continue to the next candidate instead of becoming the lowest-RMS best. This mode also replaces the legacy single-slot rescue deduplication with a per-CameraSample/device attempted flag that survives fast-to-slow copies and cannot be overwritten by another device or a newer sample.
+
+CONSTELLATION_RESCUE_AFTER_SLOW_FAILURE=1, requiring CANDIDATE_GUARDS=1, gives an unresolved device one existing prior-independent rescue after normal slow processing. Deep-delay skips remain eligible because they dominate the reproduced short gaps; cameras skipped because another camera recently saw the device stay skipped. Use ignore_imu=false and strict_validation=true, preserving IMU presence and orientation checks, per-candidate and post-mark ownership checks, a hard four-final-observation floor, cross-camera consistency, rollback, and existing rate limits. Duplicate attempts are suppressed by the per-sample/device marker.
+
+Both options default to 0, retaining pkgrel 92 legacy behavior for explicit A/B. No protection is disabled and no default is changed.
+
+diff --git a/src/xrt/tracking/constellation/t_constellation_tracker.cpp b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
+index 56dae9735..56a4ce471 100644
+--- a/src/xrt/tracking/constellation/t_constellation_tracker.cpp
++++ b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
+@@ -302,6 +302,10 @@ DEBUG_GET_ONCE_OPTION(constellation_dropout_snapshot_dir, "CONSTELLATION_DROPOUT
+ DEBUG_GET_ONCE_BOOL_OPTION(constellation_rescue_unclaimed, "CONSTELLATION_RESCUE_UNCLAIMED", false)
+ // Minimum final observations after restricted ownership filtering; 0 preserves the legacy rescue admission behavior.
+ DEBUG_GET_ONCE_NUM_OPTION(constellation_rescue_min_final_blobs, "CONSTELLATION_RESCUE_MIN_FINAL_BLOBS", 4)
++// After slow processing still has no accepted pose, give the existing guarded prior-independent rescue one chance.
++DEBUG_GET_ONCE_BOOL_OPTION(constellation_rescue_after_slow_failure, "CONSTELLATION_RESCUE_AFTER_SLOW_FAILURE", false)
++// Evaluate rescue candidates against their own labels and a real other-device freshness window before selecting best.
++DEBUG_GET_ONCE_BOOL_OPTION(constellation_rescue_candidate_guards, "CONSTELLATION_RESCUE_CANDIDATE_GUARDS", false)
+ 
+ // Unconditionally present to allow warning that the feature is not enabled.
+ DEBUG_GET_ONCE_BOOL_OPTION(constellation_tracker_enable_rerun, "CONSTELLATION_TRACKER_RERUN_ENABLE", false)
+@@ -2112,6 +2116,32 @@ Camera::processSampleSlow(CameraSample &sample)
+ 		this->shallow_searches_failed.store(0);
+ 	}
+ 
++	if (debug_get_bool_option_constellation_rescue_after_slow_failure() &&
++	    debug_get_bool_option_constellation_rescue_candidate_guards() &&
++	    debug_get_bool_option_constellation_rescue_search()) {
++		for (uint32_t device_iter = 0; device_iter < device_count; device_iter++) {
++			Device *device = devices[device_iter];
++			if (!device->enabled.load()) {
++				continue;
++			}
++			auto device_state = sample.getDeviceState(device->id);
++			if (!device_state.has_value() || !device_state.value()->needs_slow_processing ||
++			    device_state.value()->found_pose.has_value() ||
++			    (device_state.value()->trace_flags & TRACE_SLOW_SKIP_RECENT) != 0) {
++				continue;
++			}
++			/*
++			 * No accepted candidate means pushPose may never have run, so its rescue fallbacks cannot run either.
++			 * Deep-delay skips are intentionally eligible: those dominate the reproduced short gaps. A camera
++			 * skipped only because another camera saw the device recently stays skipped to avoid redundant work.
++			 * Use strict validation for IMU presence and post-mark ownership checks in addition to candidate guards,
++			 * the four-observation floor and cross-camera consistency. found_pose records success; the common
++			 * slow-processing cleanup below clears needs_slow_processing for either outcome.
++			 */
++			this->rescueDevicePose(sample, *device_state.value(), device, false, true);
++		}
++	}
++
+ 	for (uint32_t i = 0; i < sample.device_count; i++) {
+ 		auto &device = sample.device_states[i];
+ 
+@@ -3913,6 +3943,7 @@ Camera::rescueSearchBest(CameraSample &sample,
+ 	if (out_searched != nullptr) {
+ 		*out_searched = false;
+ 	}
++	const bool candidate_guards = debug_get_bool_option_constellation_rescue_candidate_guards();
+ 
+ 	const int max_candidates = (int)debug_get_num_option_constellation_rescue_max_candidates();
+ 	if (max_candidates <= 0) {
+@@ -3924,8 +3955,13 @@ Camera::rescueSearchBest(CameraSample &sample,
+ 	}
+ 
+ 	// Do not run the rescue twice for the same sample and device: a refused solve's rescue is not re-run as a
+-	// competitor against a later accepted solve of the same exposure.
+-	if (this->rescue_last_sample_ns == sample.timestamp_ns && this->rescue_last_device_id == device->id) {
++	// competitor against a later accepted solve of the same exposure. The experiment uses per-sample state so
++	// another device or a newer sample cannot overwrite the marker; legacy mode keeps the pkgrel-92 single slot.
++	if (candidate_guards) {
++		if (device_state.rescue_attempted) {
++			return std::nullopt;
++		}
++	} else if (this->rescue_last_sample_ns == sample.timestamp_ns && this->rescue_last_device_id == device->id) {
+ 		return std::nullopt;
+ 	}
+ 
+@@ -3943,8 +3979,12 @@ Camera::rescueSearchBest(CameraSample &sample,
+ 		this->rescue_window_count++;
+ 	}
+ 
+-	this->rescue_last_sample_ns = sample.timestamp_ns;
+-	this->rescue_last_device_id = device->id;
++	if (candidate_guards) {
++		device_state.rescue_attempted = true;
++	} else {
++		this->rescue_last_sample_ns = sample.timestamp_ns;
++		this->rescue_last_device_id = device->id;
++	}
+ 
+ 	// Prior-independent search: candidates are formed from this camera's blobs alone, never from the prior's
+ 	// labels.
+@@ -3965,6 +4005,10 @@ Camera::rescueSearchBest(CameraSample &sample,
+ 
+ 	// Scratch blob buffer reused across candidates.
+ 	std::vector<t_blob> labelled((size_t)XRT_CONSTELLATION_MAX_BLOBS_PER_FRAME);
++	std::optional<CameraSample> candidate_sample;
++	if (candidate_guards) {
++		candidate_sample.emplace(sample);
++	}
+ 
+ 	const rescue_search_candidate *best = nullptr;
+ 	xrt_pose best_pose = XRT_POSE_IDENTITY;
+@@ -3991,6 +4035,16 @@ Camera::rescueSearchBest(CameraSample &sample,
+ 			lock.num_locked++;
+ 		}
+ 
++		const CameraSample *guard_sample = &sample;
++		if (candidate_guards) {
++			candidate_sample->blob_count = (uint32_t)k;
++			for (int j = 0; j < k; j++) {
++				candidate_sample->blobs[j] = labelled[(size_t)j];
++			}
++			// Current guard callees do not consume device_ids_by_distance; its original ordering is intentional.
++			guard_sample = &candidate_sample.value();
++		}
++
+ 		xrt_pose optimized;
+ 		if (!optimizePose(tracker->log_level, tracker->deterministic, this->model, neutral_seed,
+ 		                  labelled.data(), (uint32_t)k, &device->params.led_model, device->id, optimized)) {
+@@ -4044,16 +4098,19 @@ Camera::rescueSearchBest(CameraSample &sample,
+ 		 *
+ 		 * Tested here, per candidate, so a stolen one can never become `best`: the caller resets the fusion
+ 		 * before it finalises, and a candidate that is going to be refused must not cost the device its prior.
++		 * With RESCUE_CANDIDATE_GUARDS=1, guard_sample carries this candidate's own labels and the other-device
++		 * freshness window is 150 ms. The legacy original-sample/zero-window behavior is retained only for opt-in A/B.
+ 		 */
+ 		{
+-			bool stolen = cross_model_refuses(tracker, this, sample, device, optimized);
++			bool stolen = cross_model_refuses(tracker, this, *guard_sample, device, optimized);
+ 			if (!stolen && sample.Txr_world_cam.has_value()) {
+ 				xrt_pose Txr_cam_device;
+ 				xrt_pose Txr_world_device;
+ 				math_pose_convert_from_opencv(&optimized, &Txr_cam_device);
+ 				math_pose_transform(&sample.Txr_world_cam.value(), &Txr_cam_device, &Txr_world_device);
+-				stolen = reacquire_lands_on_other_device(tracker, sample, device_state, device,
+-				                                         Txr_world_device, &this->model, 0, true);
++				stolen = reacquire_lands_on_other_device(
++				    tracker, *guard_sample, device_state, device, Txr_world_device, &this->model,
++				    candidate_guards ? U_TIME_1MS_IN_NS * 150LL : 0, true);
+ 			}
+ 			if (stolen) {
+ 				static std::atomic<uint64_t> rescue_steal_refused[8];
+@@ -4924,6 +4981,8 @@ log_option_overrides()
+ 	    {"CONSTELLATION_REJECT_EMPTY_POSE", 1},     {"CONSTELLATION_SKIP_UNPROJECTABLE_LEDS", 0},
+ 	    {"CONSTELLATION_GAP_IMU_SELECT", 0},          {"CONSTELLATION_DROPOUT_TRACE", 0},
+ 	    {"CONSTELLATION_RESCUE_UNCLAIMED", 0},        {"CONSTELLATION_RESCUE_MIN_FINAL_BLOBS", 4},
++	    {"CONSTELLATION_RESCUE_AFTER_SLOW_FAILURE", 0},
++	    {"CONSTELLATION_RESCUE_CANDIDATE_GUARDS", 0},
+ 	};
+ 	for (const auto &o : opts) {
+ 		const char *e = getenv(o.name);
+diff --git a/src/xrt/tracking/constellation/t_constellation_tracker_internal.hpp b/src/xrt/tracking/constellation/t_constellation_tracker_internal.hpp
+index 4c1b3f7a8..ba8837ce1 100644
+--- a/src/xrt/tracking/constellation/t_constellation_tracker_internal.hpp
++++ b/src/xrt/tracking/constellation/t_constellation_tracker_internal.hpp
+@@ -122,6 +122,8 @@ struct DeviceState
+ 	uint32_t trace_flags{0};
+ 	bool slow_requested{false};
+ 	uint8_t slow_search_count{0};
++	//! Per-sample/device rescue attempt marker used by the opt-in candidate-repair path across fast/slow copies.
++	bool rescue_attempted{false};
+ };
+ 
+ struct CameraSample

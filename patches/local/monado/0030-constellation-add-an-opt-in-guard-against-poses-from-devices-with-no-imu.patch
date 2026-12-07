@@ -1,0 +1,53 @@
+Add an opt-in guard against poses from devices with no IMU.
+
+A left-only capture on 2026-12-07 kept device 0 at a 40 ms p99 solve interval for 72.5 s. The right controller was connected:false throughout, yet device 1 still received an accepted optical pose at 73.05 s. Track the existing per-device IMU write count and, only when CONSTELLATION_REQUIRE_IMU=1, refuse a pose while that count is zero. The first valid IMU sample immediately re-enables normal acquisition. Defaults preserve 74 behaviour and do not alter rescue, correspondence, or any geometric gate.
+
+diff --git a/src/xrt/tracking/constellation/t_constellation_tracker.cpp b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
+index 8b888378b..d004ef9a7 100644
+--- a/src/xrt/tracking/constellation/t_constellation_tracker.cpp
++++ b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
+@@ -268,6 +268,13 @@ DEBUG_GET_ONCE_NUM_OPTION(constellation_rescue_weak_blobs, "CONSTELLATION_RESCUE
+ DEBUG_GET_ONCE_NUM_OPTION(constellation_rescue_margin_px, "CONSTELLATION_RESCUE_MARGIN_PX", 2)
+ // At most this many rescue searches per camera per second (0 disables the rate limit).
+ DEBUG_GET_ONCE_NUM_OPTION(constellation_rescue_max_per_s, "CONSTELLATION_RESCUE_MAX_PER_S", 20)
++/*
++ * A controller that has never delivered a valid IMU sample cannot be re-acquired optically. This is opt-in so the
++ * default behaviour is unchanged; enable with CONSTELLATION_REQUIRE_IMU=1 to suppress phantom poses from devices
++ * that are powered off or whose radio link has not produced a usable sample yet. Acquisition starts normally as soon
++ * as the first valid IMU sample arrives.
++ */
++DEBUG_GET_ONCE_BOOL_OPTION(constellation_require_imu, "CONSTELLATION_REQUIRE_IMU", false)
+ 
+ // Unconditionally present to allow warning that the feature is not enabled.
+ DEBUG_GET_ONCE_BOOL_OPTION(constellation_tracker_enable_rerun, "CONSTELLATION_TRACKER_RERUN_ENABLE", false)
+@@ -2990,6 +2997,22 @@ Camera::pushPose(CameraSample &camera_sample,
+ 
+ 	ConstellationTracker *tracker = this->tracker;
+ 
++	if (debug_get_bool_option_constellation_require_imu() && device->sensor_fusion != nullptr) {
++		const uint64_t imu_count = device->sensor_fusion->device.imu_write_count.load(std::memory_order_acquire);
++		if (imu_count == 0) {
++			static std::atomic<uint64_t> refused[8];
++			const size_t slot = std::min<size_t>((size_t)device->id, 7);
++			const uint64_t n = ++refused[slot];
++			if (n <= 5 || (n & (n - 1)) == 0) {
++				CT_WARN(tracker,
++				        "Refused pose #%" PRIu64
++				        " of device %d at ts %" PRIi64 ": no valid IMU samples have ever been received",
++				        n, (int)device->id, camera_sample.timestamp_ns);
++			}
++			return false;
++		}
++	}
++
+ 	uint32_t blobs_marked_before_update = num_blobs_for_device(camera_sample, device->id);
+ 
+ 	// Save prior blob labels so a rejected pose restores any labels that belonged to another device.
+@@ -4225,6 +4248,7 @@ log_option_overrides()
+ 	    {"CONSTELLATION_CROSS_MODEL_MARGIN_PX", 2}, {"CONSTELLATION_RESCUE_SEARCH", 1},
+ 	    {"CONSTELLATION_RESCUE_MAX_CANDIDATES", 3}, {"CONSTELLATION_RESCUE_WEAK_BLOBS", 6},
+ 	    {"CONSTELLATION_RESCUE_MARGIN_PX", 2},      {"CONSTELLATION_RESCUE_MAX_PER_S", 20},
++	    {"CONSTELLATION_REQUIRE_IMU", 0},
+ 	};
+ 	for (const auto &o : opts) {
+ 		const char *e = getenv(o.name);

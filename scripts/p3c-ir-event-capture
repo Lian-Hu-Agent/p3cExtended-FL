@@ -1,0 +1,2078 @@
+#!/usr/bin/env python3
+"""p3c-ir-event-capture - capture P3C IR bands around controller pose gaps.
+
+The tool spawns one Envision/Pimax command, watches the IR frame ring written by
+the Pimax P3C frame tap, watches the constellation pose CSV, and stores a small
+number of IR "events" (bands around a lost/recovered controller) for later
+offline analysis.  It never kills Envision when capture fails.
+
+Ring layout (little endian, from pimax_p3c tap.rs):
+    header 32 B: magic 0x33464350 ("PCF3"), version 1, seq, pid,
+                 n_cams, width, height, slots
+    slot: 16 B (ts_ns u64, seq u32, pad u32) + n_cams * width * height bytes
+
+The tap advances the slot seq by 3 for every frame (3, 6, 9, ...).  While
+a band is being written the header seq is odd (busy).  After a successful
+write the header seq is even (done = (slot_seq + 1) & ~1).  A failed/poisoned
+write leaves the header odd.  This reader polls every 1-2 ms and only reads
+slots while the header is even; force drains never read an odd header either,
+so a torn band is never exposed.  Slots are sorted by seq; duplicates and
+regressions are handled.  A header that already existed before the capture
+spawned is ignored until the writer rebuilds it (the tap runs inside
+monado-service, so its pid is not required to equal the game pid).
+
+Event semantics:
+    trigger:  IR timestamp - device max accepted pose at that timestamp > gap
+    start:    trigger timestamp - pre (1 s), clamped to retained frames
+    end:      last recovery pose timestamp + post (2 s)
+    merge:    devices whose windows overlap share one event
+    caps:     per event max bands (360), global max events (16) / bytes (4 GB)
+    missing:  a controller that never recovers is finalized at max_bands or
+              max_active_s (10 s) and suppressed until a new pose arrives
+
+Known limitations:
+    * The pose CSV is truncated before spawn only when it is an explicitly
+      named regular file.  Any older pose that survives is discarded at the
+      first IR frame when it is older than gap_ms, so a 5 s stale row cannot
+      trigger an event.
+    * Post-roll cannot invent frames.  If the game exits or IR frames stop
+      before recovery + post, end_ts is clamped to the last written frame and
+      post_roll_clamped/complete=false is reported.
+    * Any band drop (seq gap) inside an event makes that event complete=false.
+    * A session that produces 0 IR frames, or a pose-enabled session with 0
+      pose rows, is a capture error; the game itself is never killed.
+    * The ring is assumed to have a single active writer generation.  A
+      pre-existing header is rejected until it changes (inode, pid or bytes).
+
+Output:
+    metadata.json   devices, timings, frame counts, dropped bands, truncation
+    index.csv       one row per event with byte offset/length in frames.bin
+    frames.bin      32 B header + records of 16 B (ts_ns u64, seq u32, pad u32)
+                    followed by n_cams*width*height bytes of camera data
+
+Exit codes:
+    0  normal session end or graceful SIGINT/SIGTERM (game exit code is not a
+       capture failure)
+    2  usage error / command not found
+    3  capture could not start (bad output dir, bad ring header, ...)
+    4  capture failed while running (I/O error, internal error)
+"""
+
+from __future__ import annotations
+
+import argparse
+import bisect
+import csv
+import datetime as _dt
+import json
+import math
+import os
+import signal
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import traceback
+from collections import deque
+
+TOOL_NAME = "p3c-ir-event-capture"
+TOOL_VERSION = 1
+
+RING_MAGIC = 0x33464350  # "PCF3"
+RING_VERSION = 1
+RING_HDR = struct.Struct("<IIIIIIII")  # 32 bytes
+SLOT_HDR = struct.Struct("<QII")  # 16 bytes
+
+FRAMES_MAGIC = 0x43524950  # "PIRC" in little-endian bytes
+FRAMES_VERSION = 1
+FRAMES_HDR = struct.Struct("<IIIII12x")  # 32 bytes: magic, version, n_cams, w, h, pad
+RECORD_HDR = struct.Struct("<QII")  # 16 bytes: ts_ns, seq, pad
+
+DEFAULT_GAP_MS = 200.0
+DEFAULT_PRE_S = 1.0
+DEFAULT_POST_S = 2.0
+DEFAULT_POLL_MS = 1.5
+DEFAULT_MAX_EVENTS = 16
+DEFAULT_MAX_BYTES = 4_000_000_000
+DEFAULT_MAX_BANDS = 360
+DEFAULT_RETENTION_S = 1.5
+DEFAULT_RETENTION_BYTES = 120_000_000
+DEFAULT_MAX_ACTIVE_S = 10.0
+POST_COVER_SLACK_NS = 50_000_000
+READINESS_WARN_NS = 2_000_000_000
+MAX_SHAPE_BYTES = 64 * 1024 * 1024
+MAX_DROPPED_ENTRIES = 512
+MAX_RESETS = 256
+
+_SIGNAL = {"signum": 0}
+
+
+def log(msg: str) -> None:
+    print(f"[{TOOL_NAME}] {msg}", file=sys.stderr, flush=True)
+
+
+def iso_now() -> str:
+    return _dt.datetime.now().astimezone().isoformat(timespec="milliseconds")
+
+
+def u32_dist(a: int, b: int) -> int:
+    """Forward distance from b to a in uint32 space."""
+    return (a - b) & 0xFFFFFFFF
+
+
+def missing_between(prev_seq: int, seq: int, stride: int = 3) -> int:
+    """Number of frames missing between two frame sequence numbers."""
+    if stride <= 0:
+        return 0
+    d = u32_dist(seq, prev_seq)
+    if d <= stride:
+        return 0
+    return d // stride - 1
+
+
+class CaptureError(Exception):
+    pass
+
+
+class UsageError(Exception):
+    pass
+
+
+class Frame:
+    __slots__ = ("ts_ns", "seq", "rel", "data")
+
+    def __init__(self, ts_ns: int, seq: int, rel: int, data: bytes):
+        self.ts_ns = ts_ns
+        self.seq = seq
+        self.rel = rel
+        self.data = data
+
+
+class Event:
+    def __init__(self, ev_id: int, trigger_ts: int, start_ns: int, devices, spool_dir: str):
+        self.ev_id = ev_id
+        self.trigger_ts = int(trigger_ts)
+        self.start_ns = int(start_ns)
+        self.end_ns = int(trigger_ts)
+        self.devices = set(devices)
+        self.device_trigger = {d: int(trigger_ts) for d in devices}
+        self.device_recover = {}
+        self.active = set(devices)
+        self.recovered_ts = None
+        self.last_seen_ts = None
+        self.last_written_ts = None
+        self.frames = 0
+        self.bytes = 0
+        self.truncated = False
+        self.interrupted = False
+        self.complete = True
+        self.recovered = False
+        self.deadline_mono = None
+        self.spool = tempfile.TemporaryFile(mode="w+b", dir=spool_dir)
+        self.prefixes = []
+        self.dropped = []
+        self.dropped_count = 0
+        self.offset = None
+        self.length = 0
+        self.ended_by = None
+        self.pre_roll_clamped = False
+        self.post_roll_clamped = False
+        self.stop_reason = None
+
+    def close_spools(self) -> None:
+        for sp in self.prefixes:
+            try:
+                sp.close()
+            except OSError:
+                pass
+        self.prefixes = []
+        try:
+            self.spool.close()
+        except OSError:
+            pass
+
+
+class OutputWriter:
+    def __init__(self, outdir: str):
+        self.outdir = outdir
+        self.frames_path = os.path.join(outdir, "frames.bin")
+        self.index_path = os.path.join(outdir, "index.csv")
+        self.metadata_path = os.path.join(outdir, "metadata.json")
+        self.fp = open(self.frames_path, "w+b")
+        self.fp.write(FRAMES_HDR.pack(FRAMES_MAGIC, FRAMES_VERSION, 0, 0, 0))
+        self.fp.flush()
+        self.fmt = None
+        self.records_bytes = 0
+
+    def set_format(self, n_cams: int, width: int, height: int) -> None:
+        if self.fmt is not None:
+            if self.fmt != (n_cams, width, height):
+                raise CaptureError(
+                    f"IR frame shape changed from {self.fmt} to {(n_cams, width, height)}"
+                )
+            return
+        if self.records_bytes > 0:
+            raise CaptureError("IR frame shape became available after records were written")
+        self.fmt = (n_cams, width, height)
+        self.fp.seek(0)
+        self.fp.write(FRAMES_HDR.pack(FRAMES_MAGIC, FRAMES_VERSION, n_cams, width, height))
+        self.fp.flush()
+
+    def append_spools(self, ev: Event):
+        """Append an event's spool chunks; return (offset, length)."""
+        self.fp.seek(0, os.SEEK_END)
+        offset = self.fp.tell()
+        length = 0
+        chunks = list(reversed(ev.prefixes)) + [ev.spool]
+        try:
+            for sp in chunks:
+                sp.seek(0)
+                while True:
+                    chunk = sp.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    self.fp.write(chunk)
+                    length += len(chunk)
+            self.fp.flush()
+        except OSError:
+            try:
+                self.fp.truncate(offset)
+                self.fp.flush()
+            except OSError:
+                pass
+            raise
+        finally:
+            ev.close_spools()
+        return offset, length
+
+    def finish(self) -> None:
+        try:
+            self.fp.flush()
+            os.fsync(self.fp.fileno())
+        except OSError:
+            pass
+        try:
+            self.fp.close()
+        except OSError:
+            pass
+
+    def write_index(self, events) -> None:
+        tmp = self.index_path + ".tmp"
+        with open(tmp, "w", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(
+                [
+                    "id",
+                    "devices",
+                    "trigger_ts",
+                    "start_ts",
+                    "end_ts",
+                    "duration_ns",
+                    "frames",
+                    "record_bytes",
+                    "offset",
+                    "length",
+                    "dropped_frames",
+                    "truncated",
+                    "recovered",
+                    "complete",
+                    "ended_by",
+                ]
+            )
+            for ev in events:
+                w.writerow(
+                    [
+                        ev.ev_id,
+                        ";".join(sorted(ev.devices)),
+                        ev.trigger_ts,
+                        ev.start_ns,
+                        ev.end_ns,
+                        max(0, ev.end_ns - ev.start_ns),
+                        ev.frames,
+                        ev.bytes,
+                        ev.offset if ev.offset is not None else "",
+                        ev.length,
+                        ev.dropped_count,
+                        int(ev.truncated),
+                        int(ev.recovered),
+                        int(ev.complete),
+                        ev.ended_by or "",
+                    ]
+                )
+        os.replace(tmp, self.index_path)
+
+    def write_metadata(self, meta: dict) -> None:
+        tmp = self.metadata_path + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(meta, f, indent=2, sort_keys=False)
+            f.write("\n")
+            f.flush()
+            try:
+                os.fsync(f.fileno())
+            except OSError:
+                pass
+        os.replace(tmp, self.metadata_path)
+
+
+class PoseReader:
+    """Incremental reader for CONSTELLATION_POSE_LOG CSV.
+
+    Expected fields: ts_ns,camera,device,...  (header optional).  Every row in
+    the log is an accepted pose.
+
+    Poses are stored per device in timestamp order and queried with
+    last_at_or_before(device, ts).  A pose that is newer than the IR frame
+    being evaluated is buffered; it cannot overwrite the last pose that is
+    actually in the frame's past.  This is what keeps a recovery pose read
+    early by the main loop from masking the gap that triggered the event.
+
+    A reset (file replaced, cleared or truncated) drops all state, resets
+    min_ts and notifies the capture layer so it can end an active event.
+    """
+
+    def __init__(self, path, enabled: bool = True, on_reset=None):
+        self.path = path
+        self.enabled = enabled and bool(path)
+        self.on_reset = on_reset
+        self.fd = None
+        self.ident = None
+        self.size = 0
+        self.read_pos = 0
+        self.partial = b""
+        self.columns = None
+        self.header_seen = False
+        self.device_last = {}
+        self.device_rows = {}
+        self.history = {}
+        self.seen_devices = set()
+        self.rows_total = 0
+        self.rows_used = 0
+        self.rows_ignored = 0
+        self.min_ts = None
+        self.resets = 0
+        self.error_count = 0
+        self.probe = b""
+        self.ever_opened = False
+        self.max_history = 20000
+
+    def reset_devices(self) -> None:
+        self.device_last.clear()
+        self.device_rows.clear()
+        self.history.clear()
+
+    def reset_file(self) -> None:
+        had_state = self.ever_opened or bool(self.device_last) or bool(self.history)
+        self.read_pos = 0
+        self.partial = b""
+        self.size = 0
+        self.columns = None
+        self.header_seen = False
+        self.reset_devices()
+        self.probe = b""
+        self.min_ts = None
+        self.resets += 1
+        if had_state and self.on_reset is not None:
+            self.on_reset()
+
+    def prune_before(self, ts: int) -> None:
+        """Drop pose state older than ts and refuse older rows from now on."""
+        if self.min_ts is None or ts > self.min_ts:
+            self.min_ts = ts
+        for dev in list(self.history):
+            hist = self.history[dev]
+            i = bisect.bisect_left(hist, ts)
+            if i:
+                del hist[:i]
+            if not hist:
+                del self.history[dev]
+        for d in list(self.device_last):
+            if self.device_last[d] < ts:
+                del self.device_last[d]
+                self.device_rows.pop(d, None)
+
+    def last_at_or_before(self, dev: str, ts: int):
+        hist = self.history.get(dev)
+        if not hist:
+            return None
+        i = bisect.bisect_right(hist, ts) - 1
+        return hist[i] if i >= 0 else None
+
+    def _drop_file(self) -> None:
+        if self.fd is not None:
+            try:
+                os.close(self.fd)
+            except OSError:
+                pass
+            self.fd = None
+        self.ident = None
+        self.reset_file()
+
+    def _ensure_open(self) -> bool:
+        if not self.enabled:
+            return False
+        try:
+            st = os.stat(self.path)
+        except OSError:
+            if self.fd is not None or self.ident is not None:
+                self._drop_file()
+            return False
+        ident = (st.st_dev, st.st_ino)
+        if self.fd is not None and ident == self.ident:
+            if st.st_size < self.read_pos:
+                self.reset_file()
+            return True
+        if self.fd is not None:
+            self._drop_file()
+        try:
+            self.fd = os.open(self.path, os.O_RDONLY)
+        except OSError:
+            self.fd = None
+            return False
+        self.ident = ident
+        self.size = st.st_size
+        self.ever_opened = True
+        return True
+
+    def poll(self):
+        """Read newly appended complete lines.
+
+        Returns [(ts, device), ...] for every accepted row, including rows
+        whose timestamp is newer than the newest IR frame processed so far.
+        Callers buffer those and query them when frames reach that timestamp.
+        """
+        out = []
+        if not self.enabled or not self._ensure_open():
+            return out
+        try:
+            st = os.fstat(self.fd)
+        except OSError:
+            return out
+        if st.st_size < self.read_pos:
+            self.reset_file()
+        elif self.probe and st.st_size >= len(self.probe):
+            try:
+                if os.pread(self.fd, len(self.probe), 0) != self.probe:
+                    # Same inode and size, but the beginning changed: the file
+                    # was cleared and rewritten between polls.
+                    self.reset_file()
+            except OSError:
+                pass
+        if st.st_size == self.read_pos and not self.partial:
+            return out
+        try:
+            os.lseek(self.fd, self.read_pos, os.SEEK_SET)
+            data = os.read(self.fd, max(1, st.st_size - self.read_pos))
+        except OSError:
+            self.error_count += 1
+            return out
+        if not data:
+            return out
+        self.read_pos += len(data)
+        if not self.probe:
+            try:
+                self.probe = os.pread(self.fd, min(256, st.st_size), 0)
+            except OSError:
+                self.probe = b""
+        buf = self.partial + data
+        lines = buf.split(b"\n")
+        self.partial = lines.pop()
+        for raw in lines:
+            line = raw.decode("utf-8", "replace").strip()
+            if not line:
+                continue
+            try:
+                self._parse_line(line, out)
+            except Exception:
+                self.rows_ignored += 1
+                if self.error_count < 5:
+                    log(f"pose: skipped malformed line: {line[:160]!r}")
+                self.error_count += 1
+        return out
+
+    def flush_partial(self):
+        """Parse a final CSV line that was written without a trailing newline."""
+        out = []
+        if not self.enabled or not self.partial:
+            return out
+        raw = self.partial
+        self.partial = b""
+        line = raw.decode("utf-8", "replace").strip()
+        if line:
+            try:
+                self._parse_line(line, out)
+            except Exception:
+                self.rows_ignored += 1
+        return out
+
+    def _parse_line(self, line: str, out) -> None:
+        if not self.header_seen:
+            low = line.lower()
+            if ("ts_ns" in low or "timestamp" in low or low.startswith("ts,")) and "device" in low:
+                try:
+                    fields = next(csv.reader([line]))
+                except Exception:
+                    fields = line.split(",")
+                self.columns = {}
+                for i, name in enumerate(fields):
+                    self.columns[name.strip().lower()] = i
+                self.header_seen = True
+                return
+            self.header_seen = True
+        try:
+            fields = next(csv.reader([line]))
+        except Exception:
+            fields = line.split(",")
+        cols = self.columns or {}
+        ts_idx = cols.get("ts_ns", cols.get("timestamp_ns", cols.get("ts", cols.get("timestamp", 0))))
+        dev_idx = cols.get("device", cols.get("device_id"))
+        cam_idx = cols.get("camera", cols.get("camera_id", 1))
+        if dev_idx is None:
+            dev_idx = 2
+        if ts_idx >= len(fields) or dev_idx >= len(fields):
+            self.rows_ignored += 1
+            return
+        status_idx = cols.get("status")
+        accepted_idx = cols.get("accepted")
+        if accepted_idx is not None and accepted_idx < len(fields):
+            v = fields[accepted_idx].strip().lower()
+            if v in ("0", "false", "no", "rejected", "n", "off"):
+                self.rows_ignored += 1
+                return
+        if status_idx is not None and status_idx < len(fields):
+            v = fields[status_idx].strip().lower()
+            if v in ("rejected", "failed", "invalid", "lost"):
+                self.rows_ignored += 1
+                return
+        ts_s = fields[ts_idx].strip()
+        if not ts_s:
+            self.rows_ignored += 1
+            return
+        try:
+            ts = int(ts_s)
+        except ValueError:
+            try:
+                ts = int(float(ts_s))
+            except ValueError:
+                self.rows_ignored += 1
+                return
+        if ts < 0:
+            self.rows_ignored += 1
+            return
+        if self.min_ts is not None and ts < self.min_ts:
+            self.rows_ignored += 1
+            return
+        dev = fields[dev_idx].strip()
+        if not dev and cam_idx is not None and cam_idx < len(fields):
+            dev = fields[cam_idx].strip()
+        if not dev:
+            self.rows_ignored += 1
+            return
+        self.rows_total += 1
+        self.rows_used += 1
+        self.device_rows[dev] = self.device_rows.get(dev, 0) + 1
+        self.seen_devices.add(dev)
+        hist = self.history.setdefault(dev, [])
+        if not hist or ts >= hist[-1]:
+            hist.append(ts)
+        else:
+            bisect.insort_right(hist, ts)
+        if len(hist) > self.max_history:
+            del hist[: len(hist) - self.max_history]
+        prev = self.device_last.get(dev)
+        if prev is None or ts > prev:
+            self.device_last[dev] = ts
+        out.append((ts, dev))
+
+    def close(self) -> None:
+        if self.fd is not None:
+            try:
+                os.close(self.fd)
+            except OSError:
+                pass
+            self.fd = None
+
+
+class RingReader:
+    """Incremental reader for the P3C IR ring.
+
+    Writer protocol:
+      * slot sequence numbers start at 3 and advance by 3 per band;
+      * while a band is being written the header sequence is odd (busy);
+      * after a successful write the header is even (done =
+        (slot_seq + 1) & ~1);
+      * a failed/poisoned write leaves the header odd.
+
+    This reader only reads slots while the header is even.  force=True (used
+    for the final drain) also refuses odd headers, so a torn band can never be
+    emitted.  A header that was already present before the capture spawned is
+    ignored until the writer rebuilds it (new inode, pid or header bytes).
+    """
+
+    def __init__(self, path: str, on_frame, on_format, on_reset, on_error=None,
+                 startup=None):
+        self.path = path
+        self.on_frame = on_frame
+        self.on_format = on_format
+        self.on_reset = on_reset
+        self.on_error = on_error
+        self.startup = startup
+        self.startup_pending = startup is not None
+        self.startup_rejects = 0
+        self.ring_start_pid = None
+        self.fd = None
+        self.ident = None
+        self.last_size = 0
+        self.h = None
+        self.nslots = 8
+        self.band = 0
+        self.slot_size = 16
+        self.last_seq = None
+        self.base_seq = None
+        self.last_header_seq = None
+        self.ever_valid = False
+        self.invalid_since = None
+        self.invalid_count = 0
+        self.retries = 0
+        self.frames_read = 0
+        self.scan_count = 0
+
+    def _slot_offset(self, i: int) -> int:
+        return RING_HDR.size + i * self.slot_size
+
+    def _close(self) -> None:
+        if self.fd is not None:
+            try:
+                os.close(self.fd)
+            except OSError:
+                pass
+            self.fd = None
+
+    def _reset_state(self) -> None:
+        self.h = None
+        self.last_seq = None
+        self.base_seq = None
+        self.last_header_seq = None
+
+    def _reset_session(self, reason: str, old_pid=None) -> None:
+        was_valid = self.ever_valid
+        self._reset_state()
+        if was_valid and self.on_reset is not None:
+            self.on_reset(reason, old_pid)
+
+    def _open(self) -> bool:
+        try:
+            st = os.stat(self.path)
+        except OSError:
+            self._close()
+            self.ident = None
+            return False
+        ident = (st.st_dev, st.st_ino)
+        if self.fd is not None and ident == self.ident:
+            if st.st_size < self.last_size:
+                self._reset_session("truncated", self.h.get("pid") if self.h else None)
+            self.last_size = st.st_size
+            return True
+        old_pid = self.h.get("pid") if self.h else None
+        had_valid = self.ever_valid and self.h is not None
+        if self.fd is not None:
+            self._close()
+        if had_valid:
+            self._reset_session("replaced", old_pid)
+        else:
+            self._reset_state()
+        try:
+            self.fd = os.open(self.path, os.O_RDONLY)
+        except OSError:
+            self.fd = None
+            return False
+        self.ident = ident
+        self.last_size = st.st_size
+        return True
+
+    def _read_header(self):
+        try:
+            buf = os.pread(self.fd, RING_HDR.size, 0)
+        except OSError:
+            return None
+        if len(buf) < RING_HDR.size:
+            return None
+        magic, version, seq, pid, n_cams, width, height, slots = RING_HDR.unpack(buf)
+        return {
+            "magic": magic,
+            "version": version,
+            "seq": seq,
+            "pid": pid,
+            "n_cams": n_cams,
+            "width": width,
+            "height": height,
+            "slots": slots,
+        }
+
+    def _read_header_raw(self):
+        try:
+            return os.pread(self.fd, RING_HDR.size, 0)
+        except OSError:
+            return b""
+
+    def _startup_still_old(self, raw: bytes) -> bool:
+        if not self.startup_pending:
+            return False
+        startup = self.startup or {}
+        if self.ident != startup.get("ident"):
+            self.startup_pending = False
+            return False
+        if raw != startup.get("raw"):
+            self.startup_pending = False
+            return False
+        self.startup_rejects += 1
+        if self.startup_rejects == 1:
+            log(
+                "ring: ignoring pre-spawn header "
+                f"(pid={startup.get('pid')} seq={startup.get('seq')}); "
+                "waiting for the writer to rebuild it"
+            )
+        return True
+
+    def _valid_shape(self, h) -> bool:
+        if h["n_cams"] < 1 or h["n_cams"] > 16:
+            return False
+        if h["width"] < 1 or h["height"] < 1 or h["width"] > 8192 or h["height"] > 8192:
+            return False
+        if h["slots"] < 1 or h["slots"] > 64:
+            return False
+        band = h["n_cams"] * h["width"] * h["height"]
+        if band > MAX_SHAPE_BYTES:
+            return False
+        return True
+
+    def _init_from_header(self, h) -> None:
+        self.h = h
+        if self.ring_start_pid is None:
+            self.ring_start_pid = h["pid"]
+        self.nslots = h["slots"]
+        self.band = h["n_cams"] * h["width"] * h["height"]
+        self.slot_size = SLOT_HDR.size + self.band
+        self.ever_valid = True
+        self.invalid_since = None
+        self.on_format(h["n_cams"], h["width"], h["height"], h["slots"])
+        # Find the newest slot seq present in the file.  This makes the first
+        # poll ignore frames from a previous session and learns the ring's
+        # sequence phase.
+        best = None
+        for i in range(self.nslots):
+            try:
+                sh = os.pread(self.fd, SLOT_HDR.size, self._slot_offset(i))
+            except OSError:
+                break
+            if len(sh) < SLOT_HDR.size:
+                continue
+            _ts, seq, _pad = SLOT_HDR.unpack(sh)
+            if seq == 0 and _ts == 0:
+                continue
+            age = u32_dist(h["seq"], seq)
+            if age <= 2:
+                if best is None or age < u32_dist(h["seq"], best):
+                    best = seq
+        self.last_seq = best if best is not None else h["seq"]
+        self.base_seq = best
+        self.last_header_seq = None  # force the next poll to scan
+        log(
+            f"ring: pid={h['pid']} {h['n_cams']}x{h['width']}x{h['height']} "
+            f"slots={h['slots']} seq={h['seq']} last={self.last_seq}"
+        )
+
+    def poll(self, force: bool = False) -> None:
+        if not self._open():
+            return
+        raw = self._read_header_raw()
+        h = self._read_header()
+        if h is None:
+            return
+        if self._startup_still_old(raw):
+            return
+        if self.startup_pending:
+            self.startup_pending = False
+        if h["magic"] != RING_MAGIC or h["version"] != RING_VERSION:
+            now = time.monotonic()
+            if self.invalid_since is None:
+                self.invalid_since = now
+            self.invalid_count += 1
+            if self.ever_valid:
+                self._reset_session("magic_lost", self.h.get("pid") if self.h else None)
+            if now - self.invalid_since > 5.0:
+                raise CaptureError(
+                    f"ring header is not {TOOL_NAME} v{RING_VERSION} data "
+                    f"(magic=0x{h['magic']:08x}, version={h['version']})"
+                )
+            return
+        if not self._valid_shape(h):
+            raise CaptureError(
+                f"invalid ring shape n_cams={h['n_cams']} w={h['width']} "
+                f"h={h['height']} slots={h['slots']}"
+            )
+        if self.h is not None:
+            if h["pid"] != self.h["pid"]:
+                self._reset_session("pid", self.h["pid"])
+                self._init_from_header(h)
+                return
+            if u32_dist(h["seq"], self.h["seq"]) > 0x80000000:
+                if self.h["seq"] & 1:
+                    # The reader first opened while the writer was busy; the
+                    # first even done header can be one lower.  Re-init
+                    # quietly instead of treating it as a new writer.
+                    self._init_from_header(h)
+                    return
+                # Header went backwards; a new writer reused the file.
+                self._reset_session("seq_regression", self.h["pid"])
+                self._init_from_header(h)
+                return
+            old_shape = (self.h["n_cams"], self.h["width"], self.h["height"], self.h["slots"])
+            new_shape = (h["n_cams"], h["width"], h["height"], h["slots"])
+            if old_shape != new_shape:
+                self._reset_session("format", self.h["pid"])
+                self._init_from_header(h)
+                return
+        if self.h is None:
+            self._init_from_header(h)
+            return
+
+        if h["seq"] & 1:
+            # Busy (or poisoned) header: no slot can be trusted yet.  Never
+            # read odd headers, not even for a forced drain.
+            return
+        if not force and self.last_header_seq == h["seq"]:
+            self.h = h
+            return
+
+        # Read all slot headers first (cheap), then payloads for new frames.
+        candidates = {}
+        for i in range(self.nslots):
+            off = self._slot_offset(i)
+            try:
+                sh = os.pread(self.fd, SLOT_HDR.size, off)
+            except OSError:
+                return
+            if len(sh) < SLOT_HDR.size:
+                continue
+            ts, seq, _pad = SLOT_HDR.unpack(sh)
+            if seq == 0 and ts == 0:
+                continue
+            age = u32_dist(h["seq"], seq)
+            if age > 3 * self.nslots:
+                continue
+            if self.base_seq is not None:
+                if u32_dist(seq, self.base_seq) % 3 != 0:
+                    continue
+            if self.last_seq is not None:
+                d = u32_dist(seq, self.last_seq)
+                if d == 0 or d >= 0x80000000:
+                    continue
+            candidates[seq] = (i, ts)
+
+        if not candidates:
+            self.h = h
+            self.last_header_seq = h["seq"]
+            return
+
+        if self.base_seq is None:
+            self.base_seq = min(candidates)
+        ordered = sorted(candidates, key=lambda s: u32_dist(s, self.base_seq))
+
+        payloads = []
+        for seq in ordered:
+            i, _ts = candidates[seq]
+            off = self._slot_offset(i)
+            try:
+                sh = os.pread(self.fd, SLOT_HDR.size, off)
+                if len(sh) < SLOT_HDR.size:
+                    continue
+                ts, seq2, _pad = SLOT_HDR.unpack(sh)
+                if seq2 != seq:
+                    continue
+                payload = os.pread(self.fd, self.band, off + SLOT_HDR.size)
+                if len(payload) != self.band:
+                    continue
+                sh2 = os.pread(self.fd, SLOT_HDR.size, off)
+                if len(sh2) < SLOT_HDR.size:
+                    continue
+                ts2, seq3, _pad2 = SLOT_HDR.unpack(sh2)
+                if seq3 != seq:
+                    continue
+                payloads.append((int(ts2), seq, payload))
+            except OSError:
+                continue
+
+        if not payloads:
+            self.h = h
+            self.last_header_seq = h["seq"]
+            return
+
+        # If the writer advanced while we were reading payloads, one of them
+        # may have been overwritten mid-copy.  Slots live for at least eight
+        # frames, so simply try again on the next poll.  Only an even done
+        # header is trusted.
+        h2 = self._read_header()
+        if h2 is None:
+            return
+        if h2["seq"] != h["seq"]:
+            self.retries += 1
+            return
+        if h2["seq"] & 1:
+            self.retries += 1
+            return
+
+        payloads.sort(key=lambda p: u32_dist(p[1], self.base_seq))
+        for ts, seq, payload in payloads:
+            rel = u32_dist(seq, self.base_seq)
+            self.last_seq = seq
+            self.frames_read += 1
+            self.on_frame(Frame(ts, seq, rel, payload))
+        self.scan_count += 1
+        self.h = h2
+        self.last_header_seq = h2["seq"]
+
+    def close(self) -> None:
+        self._close()
+
+
+def _ring_startup_snapshot(path):
+    """Record the header that existed before the capture spawned.
+
+    The tap runs inside monado-service, so its pid is not the launched game
+    pid.  A pre-existing header is instead identified by (inode, raw bytes);
+    the reader ignores it until the writer rebuilds the file or rewrites the
+    header.
+    """
+    try:
+        st = os.stat(path)
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            raw = os.pread(fd, RING_HDR.size, 0)
+        finally:
+            os.close(fd)
+    except OSError:
+        return None
+    if len(raw) < RING_HDR.size:
+        return None
+    try:
+        magic, version, seq, pid, _nc, _w, _h, _slots = RING_HDR.unpack(raw)
+    except struct.error:
+        return None
+    return {
+        "ident": (st.st_dev, st.st_ino),
+        "raw": raw,
+        "magic": magic,
+        "version": version,
+        "seq": seq,
+        "pid": pid,
+    }
+
+
+class Capture:
+    def __init__(self, args, ring_path: str, pose_path, command):
+        self.args = args
+        self.ring_path = ring_path
+        self.pose_path = pose_path
+        self.command = command
+        self.pre_ns = int(round(args.pre * 1e9))
+        self.post_ns = int(round(args.post * 1e9))
+        self.gap_ns = int(round(args.gap_ms * 1e6))
+        self.poll_s = max(0.0005, args.poll_ms / 1000.0)
+        self.retention_ns = int(round(args.retention * 1e9))
+        self.retention_bytes_cap = max(1_000_000, int(args.retention_bytes))
+        self.max_events = max(1, int(args.max_events))
+        self.max_bytes = max(0, int(args.max_bytes))
+        self.max_bands = max(1, int(args.max_bands))
+        self.max_active_ns = int(
+            round(max(0.0, float(getattr(args, "max_active_s", DEFAULT_MAX_ACTIVE_S))) * 1e9)
+        )
+        self.retention = deque()
+        self.retention_bytes = 0
+        self.event = None
+        self.events = []
+        self.event_count = 0
+        self.events_skipped = 0
+        self.skip_seen = set()
+        self.skip_after = {}
+        self.last_frame = None
+        self.last_frame_ts = None
+        self.first_ir_ts = None
+        self.frames_seen = 0
+        self.frames_captured = 0
+        self.dropped_total = 0
+        self.global_dropped = []
+        self.global_dropped_count = 0
+        self.total_bytes = 0
+        self.global_truncated = False
+        self.raw_stopped = False
+        self.capture_active = True
+        self.error = None
+        self.error_is_init = False
+        self.interrupted = False
+        self.child = None
+        self.ring_resets = []
+        self.ring_pid = None
+        self.start_wall = iso_now()
+        self.started_mono = time.monotonic_ns()
+        self.out = None
+        self.pose_truncation = None
+        self.pose_truncated_bytes = 0
+        self.disk_free_bytes = None
+        self.max_bytes_configured = self.max_bytes
+        self.max_bytes_reduced = False
+        self.readiness_warning = None
+        self.readiness_warned = False
+        self.startup_ring = _ring_startup_snapshot(ring_path)
+        self.pose = PoseReader(
+            pose_path, enabled=pose_path is not None, on_reset=self._on_pose_reset
+        )
+        self.ring = RingReader(
+            ring_path,
+            on_frame=self._on_frame,
+            on_format=self._on_format,
+            on_reset=self._on_ring_reset,
+            on_error=None,
+            startup=self.startup_ring,
+        )
+
+    # ------------------------------------------------------------------ startup
+    def prepare_pose_log(self) -> None:
+        """Truncate an explicitly named regular pose CSV before the spawn."""
+        if not self.pose_path:
+            return
+        try:
+            st = os.lstat(self.pose_path)
+        except FileNotFoundError:
+            self.pose_truncation = "absent"
+            return
+        except OSError as exc:
+            self.pose_truncation = f"stat_failed: {exc}"
+            log(f"pose: cannot stat {self.pose_path}: {exc}; relying on stale-pose filter")
+            return
+        if not stat.S_ISREG(st.st_mode):
+            self.pose_truncation = "skipped_non_regular"
+            log(f"pose: not truncating non-regular file {self.pose_path}")
+            return
+        self.pose_truncated_bytes = int(st.st_size)
+        try:
+            fd = os.open(
+                self.pose_path,
+                os.O_WRONLY | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC,
+            )
+            os.close(fd)
+        except OSError as exc:
+            self.pose_truncation = f"failed: {exc}"
+            log(f"pose: cannot truncate {self.pose_path}: {exc}; relying on stale-pose filter")
+            return
+        self.pose_truncation = "truncated"
+        log(f"pose: truncated stale log {self.pose_path} ({self.pose_truncated_bytes} bytes)")
+
+    def check_readiness_warning(self) -> None:
+        if self.readiness_warned:
+            return
+        if time.monotonic_ns() - self.started_mono < READINESS_WARN_NS:
+            return
+        self.readiness_warned = True
+        problems = []
+        if self.frames_seen == 0:
+            problems.append(f"no IR frames after {READINESS_WARN_NS / 1e9:.1f}s")
+        if self.pose.enabled and self.pose.rows_total == 0:
+            problems.append("pose log enabled but no rows")
+        if problems:
+            self.readiness_warning = "; ".join(problems)
+            log("readiness warning: " + self.readiness_warning)
+
+    def end_session_readiness(self) -> None:
+        if self.error is not None:
+            return
+        problems = []
+        if self.frames_seen == 0:
+            problems.append("session produced 0 IR frames")
+        if self.pose.enabled and self.pose.rows_total == 0:
+            problems.append("pose log enabled but produced 0 rows")
+        if problems:
+            self._fail("capture readiness: " + "; ".join(problems), init=True)
+
+    # ------------------------------------------------------------------ output
+    def _on_format(self, n_cams: int, width: int, height: int, slots: int) -> None:
+        if self.ring_pid is None and self.ring.h is not None:
+            self.ring_pid = self.ring.h.get("pid")
+        if self.out is not None:
+            self.out.set_format(n_cams, width, height)
+
+    def _on_ring_reset(self, reason: str, old_pid) -> None:
+        if len(self.ring_resets) < MAX_RESETS:
+            self.ring_resets.append(
+                {
+                    "reason": reason,
+                    "pid": old_pid,
+                    "at": iso_now(),
+                    "mono_ns": time.monotonic_ns(),
+                }
+            )
+        log(f"ring reset ({reason}); finalizing event and clearing retained bands")
+        self._finalize_event("ring_reset", interrupted=True)
+        self.retention.clear()
+        self.retention_bytes = 0
+        self.last_frame = None
+        self.pose.reset_devices()
+        self.skip_seen.clear()
+        self.skip_after.clear()
+
+    def _on_pose_reset(self) -> None:
+        if self.event is not None:
+            log("pose log reset; finalizing active event")
+            self._finalize_event("pose_reset", interrupted=True)
+
+    # ------------------------------------------------------------------ frames
+    def _prune_retention(self) -> None:
+        if not self.retention:
+            return
+        newest = self.retention[-1].ts_ns
+        cutoff = newest - self.retention_ns
+        while self.retention:
+            fr = self.retention[0]
+            over_time = fr.ts_ns < cutoff
+            over_bytes = self.retention_bytes > self.retention_bytes_cap and len(self.retention) > 8
+            if over_time or over_bytes:
+                self.retention.popleft()
+                self.retention_bytes -= len(fr.data)
+            else:
+                break
+
+    def _record_gap(self, prev: Frame, cur: Frame) -> None:
+        missing = missing_between(prev.seq, cur.seq)
+        if missing <= 0:
+            return
+        self.dropped_total += missing
+        entry = {
+            "after_seq": prev.seq,
+            "seq": cur.seq,
+            "missing": missing,
+            "prev_ts": prev.ts_ns,
+            "next_ts": cur.ts_ns,
+        }
+        ev = self.event
+        if ev is not None and prev.ts_ns >= ev.start_ns:
+            if len(ev.dropped) < MAX_DROPPED_ENTRIES:
+                ev.dropped.append(entry)
+            ev.dropped_count += missing
+        else:
+            if len(self.global_dropped) < MAX_DROPPED_ENTRIES:
+                self.global_dropped.append(entry)
+            self.global_dropped_count += missing
+
+    def _migrate_dropped(self, ev: Event) -> None:
+        keep = []
+        for e in self.global_dropped:
+            if e["next_ts"] >= ev.start_ns:
+                if len(ev.dropped) < MAX_DROPPED_ENTRIES:
+                    ev.dropped.append(e)
+                ev.dropped_count += e["missing"]
+            else:
+                keep.append(e)
+        self.global_dropped = keep
+
+    def _spool_write(self, ev: Event, target, fr: Frame) -> bool:
+        rec_len = RECORD_HDR.size + len(fr.data)
+        if self.max_bytes and self.total_bytes + ev.bytes + rec_len > self.max_bytes:
+            ev.truncated = True
+            self.global_truncated = True
+            self.raw_stopped = True
+            if ev.stop_reason is None:
+                ev.stop_reason = "max_bytes"
+            return False
+        if ev.frames >= self.max_bands:
+            ev.truncated = True
+            if ev.stop_reason is None:
+                ev.stop_reason = "max_bands"
+            return False
+        try:
+            target.write(RECORD_HDR.pack(fr.ts_ns & 0xFFFFFFFFFFFFFFFF, fr.seq & 0xFFFFFFFF, 0))
+            target.write(fr.data)
+        except OSError as exc:
+            raise CaptureError(f"writing event spool: {exc}") from exc
+        ev.frames += 1
+        ev.bytes += rec_len
+        if ev.last_written_ts is None or fr.ts_ns > ev.last_written_ts:
+            ev.last_written_ts = fr.ts_ns
+        return True
+
+    def _note_band_cap(self, ev: Event) -> None:
+        if ev.stop_reason is None and ev.frames >= self.max_bands:
+            ev.truncated = True
+            ev.stop_reason = "max_bands"
+
+    def _stop_event(self, ev: Event, suppress: bool = True) -> None:
+        reason = ev.stop_reason or "limit"
+        log(f"event {ev.ev_id} limit reached: {reason}")
+        self._finalize_event(reason, suppress=suppress)
+
+    def _suppress_device(self, dev: str, after_ts: int) -> None:
+        self.skip_seen.add(dev)
+        prev = self.skip_after.get(dev)
+        if prev is None or after_ts > prev:
+            self.skip_after[dev] = int(after_ts)
+
+    def _make_event(self, fr: Frame, devs) -> None:
+        devs = set(devs) - self.skip_seen
+        if not devs:
+            return
+        if self.event_count >= self.max_events or self.raw_stopped:
+            self.events_skipped += 1
+            for d in devs:
+                self._suppress_device(d, fr.ts_ns)
+            return
+        start = fr.ts_ns - self.pre_ns
+        clamped = False
+        if self.retention:
+            earliest = self.retention[0].ts_ns
+            if earliest > start:
+                start = earliest
+                clamped = True
+        self.event_count += 1
+        ev = Event(self.event_count, fr.ts_ns, start, devs, self.out.outdir)
+        ev.pre_roll_clamped = clamped
+        self.event = ev
+        self._migrate_dropped(ev)
+        # Pre-roll from the in-memory retention.
+        for old in list(self.retention):
+            if old.ts_ns >= ev.start_ns and old.ts_ns < fr.ts_ns:
+                if not self._spool_write(ev, ev.spool, old):
+                    break
+        if ev.stop_reason is None:
+            self._spool_write(ev, ev.spool, fr)
+        ev.last_seen_ts = fr.ts_ns
+        self._note_band_cap(ev)
+        log(
+            f"event {ev.ev_id} start: trigger={fr.ts_ns} devices={','.join(sorted(devs))} "
+            f"start={ev.start_ns} pre_frames={ev.frames}"
+        )
+        if ev.stop_reason is not None:
+            self._stop_event(ev)
+
+    def _merge_earlier_start(self, ev: Event, new_start: int) -> None:
+        if new_start >= ev.start_ns:
+            return
+        if self.retention:
+            earliest = self.retention[0].ts_ns
+            if earliest > new_start:
+                new_start = earliest
+        if new_start >= ev.start_ns:
+            return
+        prefix = tempfile.TemporaryFile(mode="w+b", dir=self.out.outdir)
+        wrote = False
+        for fr in list(self.retention):
+            if fr.ts_ns >= new_start and fr.ts_ns < ev.start_ns:
+                if not self._spool_write(ev, prefix, fr):
+                    break
+                wrote = True
+        if wrote and ev.stop_reason is None:
+            ev.prefixes.append(prefix)
+            ev.start_ns = min(ev.start_ns, new_start)
+            ev.pre_roll_clamped = ev.pre_roll_clamped or (
+                bool(self.retention) and self.retention[0].ts_ns > new_start
+            )
+        else:
+            try:
+                prefix.close()
+            except OSError:
+                pass
+
+    def _missing_devices(self, ts: int):
+        out = set()
+        for dev in self.pose.device_last:
+            last = self.pose.last_at_or_before(dev, ts)
+            if last is not None and ts - last > self.gap_ns:
+                out.add(dev)
+        return out
+
+    def _apply_recoveries(self, ev: Event, frame_ts: int) -> None:
+        for dev in list(ev.active):
+            last = self.pose.last_at_or_before(dev, frame_ts)
+            trigger = ev.device_trigger.get(dev, ev.trigger_ts)
+            if last is None or last <= trigger:
+                continue
+            ev.active.discard(dev)
+            ev.device_recover[dev] = last
+            if ev.recovered_ts is None or last > ev.recovered_ts:
+                ev.recovered_ts = last
+            ev.end_ns = max(ev.end_ns, last + self.post_ns)
+            log(f"event {ev.ev_id} device {dev} recovered at {last}")
+        if not ev.active and ev.deadline_mono is None:
+            ev.deadline_mono = time.monotonic_ns() + self.post_ns + 20_000_000
+
+    def _on_frame(self, fr: Frame) -> None:
+        if not self.capture_active:
+            return
+        if self.first_ir_ts is None:
+            self.first_ir_ts = fr.ts_ns
+            if self.pose.enabled:
+                # A stale pose from an earlier session must not make the first
+                # IR frame look like a controller gap.
+                self.pose.prune_before(fr.ts_ns - self.gap_ns)
+        self.frames_seen += 1
+        if self.last_frame_ts is None or fr.ts_ns > self.last_frame_ts:
+            self.last_frame_ts = fr.ts_ns
+        if self.last_frame is not None:
+            self._record_gap(self.last_frame, fr)
+        self.retention.append(fr)
+        self.retention_bytes += len(fr.data)
+        self._prune_retention()
+
+        ev = self.event
+        if ev is not None and ev.active:
+            self._apply_recoveries(ev, fr.ts_ns)
+        if ev is not None and not ev.active:
+            # Tail after recovery: stop at the absolute end.
+            if fr.ts_ns > ev.end_ns + 50_000_000:
+                self._finalize_event("post_window")
+                ev = None
+
+        missing = self._missing_devices(fr.ts_ns)
+        for d in list(self.skip_seen):
+            if d not in missing:
+                last = self.pose.last_at_or_before(d, fr.ts_ns)
+                if last is not None and last > self.skip_after.get(d, -1):
+                    self.skip_seen.discard(d)
+                    self.skip_after.pop(d, None)
+
+        if ev is None:
+            if missing:
+                self._make_event(fr, missing)
+            self.last_frame = fr
+            return
+
+        # Devices that are in a gap again (or joined late) become active.
+        new_active = (missing - ev.active) - self.skip_seen
+        if new_active:
+            cand_start = fr.ts_ns - self.pre_ns
+            self._merge_earlier_start(ev, cand_start)
+            if ev.stop_reason is None:
+                for d in new_active:
+                    ev.devices.add(d)
+                    ev.device_trigger.setdefault(d, fr.ts_ns)
+                    ev.active.add(d)
+                ev.deadline_mono = None
+                log(
+                    f"event {ev.ev_id} merge: devices={','.join(sorted(ev.devices))} "
+                    f"new={','.join(sorted(new_active))}"
+                )
+
+        # Append frames that belong to the window.
+        if fr.ts_ns >= ev.start_ns:
+            if ev.stop_reason is None and (ev.active or fr.ts_ns <= ev.end_ns):
+                self._spool_write(ev, ev.spool, fr)
+            if ev.last_seen_ts is None or fr.ts_ns > ev.last_seen_ts:
+                ev.last_seen_ts = fr.ts_ns
+            if ev.active:
+                # Provisional end while the gap continues (used at session end).
+                ev.end_ns = max(ev.end_ns, fr.ts_ns + self.post_ns)
+
+        self._note_band_cap(ev)
+        if ev.stop_reason is not None:
+            self._stop_event(ev)
+        elif (
+            ev.active
+            and self.max_active_ns > 0
+            and fr.ts_ns - ev.trigger_ts >= self.max_active_ns
+        ):
+            ev.truncated = True
+            self._finalize_event("max_active", suppress=True)
+        self.last_frame = fr
+
+    # ------------------------------------------------------------------ pose
+    def _on_pose(self, ts: int, dev: str) -> None:
+        if (
+            dev in self.skip_seen
+            and self.last_frame_ts is not None
+            and ts <= self.last_frame_ts
+            and ts > self.skip_after.get(dev, -1)
+        ):
+            # Only a pose newer than the event that suppressed the device and
+            # already reached by the IR timeline lifts the suppression.  A
+            # buffered future pose is applied when frames advance (see
+            # _on_frame).
+            self.skip_seen.discard(dev)
+            self.skip_after.pop(dev, None)
+        ev = self.event
+        if ev is None or dev not in ev.active:
+            return
+        if self.last_frame_ts is None:
+            return
+        # Only a pose that the processed IR timeline has reached may recover a
+        # device; newer poses stay buffered in the PoseReader and are applied
+        # when frames advance.
+        if ts <= ev.device_trigger.get(dev, ev.trigger_ts) or ts > self.last_frame_ts:
+            return
+        ev.active.discard(dev)
+        ev.device_recover[dev] = ts
+        if ev.recovered_ts is None or ts > ev.recovered_ts:
+            ev.recovered_ts = ts
+        ev.end_ns = max(ev.end_ns, ts + self.post_ns)
+        log(f"event {ev.ev_id} device {dev} recovered at {ts}")
+        if not ev.active:
+            ev.deadline_mono = time.monotonic_ns() + self.post_ns + 20_000_000
+
+    # ------------------------------------------------------------------ events
+    def _finalize_event(self, reason: str, interrupted: bool = False,
+                        suppress: bool = False) -> None:
+        ev = self.event
+        if ev is None:
+            return
+        self.event = None
+        if suppress:
+            for d in ev.active:
+                self._suppress_device(d, ev.device_trigger.get(d, ev.trigger_ts))
+        if interrupted:
+            ev.interrupted = True
+        if ev.active:
+            # No recovery before the session ended / capture stopped: the
+            # event ends with the last captured frame.  With no written frame
+            # at all it must not claim any captured time.
+            if ev.last_written_ts is not None:
+                ev.end_ns = ev.last_written_ts
+            else:
+                ev.end_ns = ev.start_ns
+        else:
+            intended = ev.end_ns
+            if ev.recovered_ts is not None:
+                intended = max(intended, ev.recovered_ts + self.post_ns)
+            if ev.last_written_ts is None:
+                ev.end_ns = ev.start_ns
+                ev.post_roll_clamped = True
+            elif ev.last_written_ts < intended:
+                ev.end_ns = ev.last_written_ts
+                if intended - ev.last_written_ts > POST_COVER_SLACK_NS:
+                    ev.post_roll_clamped = True
+            else:
+                ev.end_ns = intended
+        if ev.end_ns < ev.start_ns:
+            ev.end_ns = ev.start_ns
+        ev.recovered = not ev.active
+        ev.complete = (
+            (not ev.truncated)
+            and (not ev.interrupted)
+            and self.error is None
+            and ev.dropped_count == 0
+            and not ev.post_roll_clamped
+        )
+        ev.ended_by = reason
+        try:
+            if self.out is not None:
+                ev.offset, ev.length = self.out.append_spools(ev)
+                self.total_bytes += ev.length
+        except OSError as exc:
+            ev.complete = False
+            ev.close_spools()
+            raise CaptureError(f"writing frames.bin: {exc}") from exc
+        self.events.append(ev)
+        self.frames_captured += ev.frames
+        log(
+            f"event {ev.ev_id} end: {reason} frames={ev.frames} bytes={ev.length} "
+            f"dropped={ev.dropped_count} truncated={ev.truncated} "
+            f"clamped={ev.post_roll_clamped} recovered={ev.recovered}"
+        )
+
+    # ------------------------------------------------------------------ errors
+    def _fail(self, msg: str, init: bool = False) -> None:
+        if self.error is not None:
+            return
+        self.error = msg
+        self.error_is_init = init
+        self.capture_active = False
+        log(f"capture error: {msg}")
+        try:
+            self._finalize_event("capture_error", interrupted=True)
+        except Exception:
+            log("capture error while finalizing: " + traceback.format_exc().strip())
+        # Persist what we have immediately; the game keeps running and this
+        # process continues as a watch-only parent until it exits.
+        self.flush_outputs(3 if init else 4)
+
+    def flush_outputs(self, exit_code: int) -> None:
+        if self.out is None:
+            return
+        child_rc = None
+        if self.child is not None:
+            try:
+                child_rc = self.child.poll()
+            except Exception:
+                child_rc = None
+        try:
+            self.out.write_index(self.events)
+            self.out.write_metadata(
+                self._metadata(child_rc, exit_code, self.interrupted)
+            )
+        except OSError as exc:
+            log(f"cannot write metadata/index: {exc}")
+
+    # ------------------------------------------------------------------ meta
+    def _metadata(self, child_rc, exit_code: int, interrupted: bool) -> dict:
+        params = {
+            "pre_s": self.args.pre,
+            "post_s": self.args.post,
+            "gap_ms": self.args.gap_ms,
+            "poll_ms": self.args.poll_ms,
+            "max_events": self.max_events,
+            "max_bytes": self.max_bytes,
+            "max_bytes_configured": self.max_bytes_configured,
+            "max_bands": self.max_bands,
+            "max_active_s": getattr(self.args, "max_active_s", DEFAULT_MAX_ACTIVE_S),
+            "retention_s": self.args.retention,
+            "retention_bytes": self.args.retention_bytes,
+        }
+        fmt = None
+        if self.out is not None and self.out.fmt is not None:
+            n_cams, width, height = self.out.fmt
+            fmt = {
+                "n_cams": n_cams,
+                "width": width,
+                "height": height,
+                "band_bytes": n_cams * width * height,
+                "slots": self.ring.nslots,
+            }
+        preheader = None
+        if self.startup_ring:
+            preheader = {
+                "pid": self.startup_ring.get("pid"),
+                "seq": self.startup_ring.get("seq"),
+                "magic": self.startup_ring.get("magic"),
+                "version": self.startup_ring.get("version"),
+                "inode": list(self.startup_ring.get("ident", ())),
+            }
+        events = []
+        for ev in self.events:
+            events.append(
+                {
+                    "id": ev.ev_id,
+                    "devices": sorted(ev.devices),
+                    "device_details": {
+                        d: {
+                            "trigger_ts": ev.device_trigger.get(d),
+                            "recover_ts": ev.device_recover.get(d),
+                        }
+                        for d in sorted(ev.devices)
+                    },
+                    "trigger_ts": ev.trigger_ts,
+                    "start_ts": ev.start_ns,
+                    "end_ts": ev.end_ns,
+                    "duration_ns": max(0, ev.end_ns - ev.start_ns),
+                    "recovered": ev.recovered,
+                    "recovered_ts": ev.recovered_ts,
+                    "frames": ev.frames,
+                    "frame_count": ev.frames,
+                    "record_bytes": ev.length,
+                    "offset": ev.offset,
+                    "dropped_frames": ev.dropped_count,
+                    "dropped": ev.dropped,
+                    "truncated": ev.truncated,
+                    "interrupted": ev.interrupted,
+                    "complete": ev.complete,
+                    "ended_by": ev.ended_by,
+                    "pre_roll_clamped": ev.pre_roll_clamped,
+                    "post_roll_clamped": ev.post_roll_clamped,
+                }
+            )
+        events_complete = all(e["complete"] for e in events)
+        complete = bool(
+            self.error is None
+            and not interrupted
+            and not self.global_truncated
+            and not self.raw_stopped
+            and self.events_skipped == 0
+            and events_complete
+        )
+        meta = {
+            "tool": TOOL_NAME,
+            "tool_version": TOOL_VERSION,
+            "started_at": self.start_wall,
+            "finished_at": iso_now(),
+            "output_dir": self.out.outdir if self.out else None,
+            "command": self.command,
+            "exit": {
+                "code": exit_code,
+                "child_returncode": child_rc,
+                "capture_error": self.error,
+                "capture_error_is_init": self.error_is_init,
+                "interrupted": interrupted,
+                "watch_only": not self.capture_active,
+            },
+            "params": params,
+            "startup": {
+                "disk_free_bytes": self.disk_free_bytes,
+                "max_bytes_reduced": self.max_bytes_reduced,
+                "pose_truncation": self.pose_truncation,
+                "pose_truncated_bytes": self.pose_truncated_bytes,
+                "ring_preheader": preheader,
+            },
+            "paths": {
+                "ring": self.ring_path,
+                "pose": self.pose_path,
+            },
+            "format": fmt,
+            "session": {
+                "initial_pid": self.ring_pid,
+                "final_pid": self.ring.h.get("pid") if self.ring.h else self.ring_pid,
+                "ring_start_pid": self.ring.ring_start_pid,
+                "resets": self.ring_resets,
+                "frames_seen": self.frames_seen,
+                "frames_captured": self.frames_captured,
+                "frames_dropped": self.dropped_total,
+                "global_dropped": self.global_dropped,
+                "pose_rows": self.pose.rows_total,
+                "pose_rows_used": self.pose.rows_used,
+                "pose_rows_ignored": self.pose.rows_ignored,
+                "pose_devices": sorted(self.pose.seen_devices),
+                "pose_resets": self.pose.resets,
+                "ring_retries": self.ring.retries,
+                "ring_startup_rejects": self.ring.startup_rejects,
+                "readiness_warning": self.readiness_warning,
+                "watch_only": not self.capture_active,
+            },
+            "events": events,
+            "events_count": len(events),
+            "events_complete": events_complete,
+            "events_skipped": self.events_skipped,
+            "truncated_global": self.global_truncated,
+            "raw_capture_stopped": self.raw_stopped,
+            "total_record_bytes": self.total_bytes,
+            "frames_file": "frames.bin",
+            "frames_file_bytes": (32 + self.total_bytes) if self.out else 0,
+            "index_file": "index.csv",
+            "frames_format": {
+                "magic": FRAMES_MAGIC,
+                "version": FRAMES_VERSION,
+                "header_bytes": FRAMES_HDR.size,
+                "record_header": "u64 ts_ns, u32 seq, u32 pad",
+                "payload": "n_cams*width*height bytes, camera 0 first",
+            },
+            "complete": complete,
+        }
+        return meta
+
+
+def _install_signals() -> None:
+    def handler(signum, _frame):
+        _SIGNAL["signum"] = signum
+
+    try:
+        signal.signal(signal.SIGINT, handler)
+        signal.signal(signal.SIGTERM, handler)
+    except (ValueError, OSError):
+        pass
+
+
+def _stop_requested() -> int:
+    return int(_SIGNAL["signum"])
+
+
+def _spawn(command, env):
+    try:
+        return subprocess.Popen(command, env=env)
+    except FileNotFoundError as exc:
+        raise UsageError(f"command not found: {command[0]}") from exc
+    except OSError as exc:
+        raise UsageError(f"cannot run {command[0]}: {exc}") from exc
+
+
+def _lower_max_bytes(requested: int, free_bytes):
+    """Return a byte cap that leaves room for frames.bin plus spool files."""
+    requested = max(0, int(requested))
+    if requested <= 0 or free_bytes is None:
+        return requested
+    if free_bytes >= 2 * requested:
+        return requested
+    return max(1, int(free_bytes) // 2)
+
+
+def _run_session(args, ring_path, pose_path, command) -> int:
+    try:
+        os.makedirs(args.output, exist_ok=True)
+    except OSError as exc:
+        raise UsageError(f"cannot create output directory {args.output}: {exc}") from exc
+
+    disk_free = None
+    try:
+        st = os.statvfs(args.output)
+        disk_free = st.f_bavail * st.f_frsize
+    except OSError:
+        pass
+    configured_bytes = max(0, int(args.max_bytes))
+    effective_bytes = _lower_max_bytes(configured_bytes, disk_free)
+    reduced = effective_bytes != configured_bytes
+    if reduced:
+        log(
+            f"disk free {disk_free} < 2*max_bytes {2 * configured_bytes}; "
+            f"lowering --max-bytes to {effective_bytes}"
+        )
+        args.max_bytes = effective_bytes
+
+    cap = Capture(args, ring_path, pose_path, command)
+    cap.disk_free_bytes = disk_free
+    cap.max_bytes_configured = configured_bytes
+    cap.max_bytes_reduced = reduced
+    try:
+        cap.out = OutputWriter(args.output)
+    except OSError as exc:
+        log(f"cannot create frames.bin: {exc}")
+        return 3
+
+    env = os.environ.copy()
+    env["PIMAX_ROOMMAP_IR_FRAMES"] = "1"
+    env["PIMAX_ROOMMAP_IR"] = "1"
+    env["PIMAX_ROOMMAP_IR_FRAMES_FILE"] = ring_path
+    if pose_path:
+        env["CONSTELLATION_POSE_LOG"] = pose_path
+
+    # Drop stale pose rows before the game starts.  Only an explicitly named
+    # regular file is touched; anything else relies on the first-frame floor.
+    cap.prepare_pose_log()
+
+    _install_signals()
+    if _stop_requested():
+        log("stop requested before launch; not starting the command")
+        cap.out.finish()
+        return 0
+    try:
+        child = _spawn(command, env)
+    except UsageError:
+        cap.out.finish()
+        raise
+    cap.child = child
+
+    log(f"started pid {child.pid}: {' '.join(command)}")
+    log(f"ring={ring_path} pose={pose_path or '(disabled)'} out={args.output}")
+
+    forwarded = 0
+    forward_deadline = 0.0
+    kill_deadline = 0.0
+    interrupted = False
+    while True:
+        sig = _stop_requested()
+        now = time.monotonic()
+        if sig and not forwarded:
+            forwarded = sig
+            interrupted = True
+            cap.interrupted = True
+            log(f"forwarding signal {sig} to pid {child.pid}; finalizing capture")
+            try:
+                child.send_signal(sig)
+            except OSError:
+                pass
+            forward_deadline = now + 5.0
+            kill_deadline = now + 7.0
+        if forwarded and child.poll() is None:
+            if kill_deadline and now > kill_deadline:
+                log("game did not exit after signal; sending SIGKILL")
+                try:
+                    child.kill()
+                except OSError:
+                    pass
+                kill_deadline = 0.0
+            elif now > forward_deadline:
+                log("game did not exit after signal; sending SIGTERM")
+                try:
+                    child.terminate()
+                except OSError:
+                    pass
+                forward_deadline = now + 2.0
+
+        rc = child.poll()
+        if rc is not None:
+            break
+
+        cap.check_readiness_warning()
+
+        if cap.capture_active:
+            try:
+                for ts, dev in cap.pose.poll():
+                    cap._on_pose(ts, dev)
+                cap.ring.poll()
+                ev = cap.event
+                if ev is not None and not ev.active and ev.deadline_mono is not None:
+                    if time.monotonic_ns() >= ev.deadline_mono:
+                        cap._finalize_event("post_window")
+            except CaptureError as exc:
+                cap._fail(str(exc), init=(cap.frames_seen == 0 and cap.out.fmt is None))
+            except Exception as exc:
+                cap._fail(f"{type(exc).__name__}: {exc}")
+                log(traceback.format_exc().strip())
+        else:
+            time.sleep(0.05)
+
+        time.sleep(cap.poll_s)
+
+    # Drain the ring once the writer is gone.  A stuck odd (busy/poisoned)
+    # header is deliberately ignored; force never reads odd headers.
+    if cap.capture_active:
+        try:
+            for _ in range(2):
+                cap.ring.poll(force=True)
+            for ts, dev in cap.pose.poll():
+                cap._on_pose(ts, dev)
+            for ts, dev in cap.pose.flush_partial():
+                cap._on_pose(ts, dev)
+        except Exception as exc:
+            cap._fail(f"final drain: {type(exc).__name__}: {exc}")
+
+    if not interrupted and cap.error is None:
+        cap.end_session_readiness()
+
+    try:
+        cap._finalize_event("session_end", interrupted=bool(interrupted))
+    except Exception as exc:
+        cap._fail(f"finalize: {type(exc).__name__}: {exc}")
+
+    exit_code = 0
+    if cap.error is not None:
+        exit_code = 3 if cap.error_is_init else 4
+
+    try:
+        cap.out.write_index(cap.events)
+        cap.out.write_metadata(cap._metadata(child.returncode, exit_code, interrupted))
+    except OSError as exc:
+        log(f"cannot write metadata/index: {exc}")
+        exit_code = 4
+    finally:
+        cap.out.finish()
+        cap.ring.close()
+        cap.pose.close()
+
+    log(
+        f"done: events={len(cap.events)} skipped={cap.events_skipped} "
+        f"frames={cap.frames_captured} bytes={cap.total_bytes} "
+        f"child_rc={child.returncode} exit={exit_code}"
+    )
+    try:
+        child.wait(timeout=2.0)
+    except Exception:
+        pass
+    return exit_code
+
+
+# ---------------------------------------------------------------------- self test
+def _self_test() -> int:
+    import unittest
+
+    class CoreTests(unittest.TestCase):
+        def test_missing_between(self):
+            self.assertEqual(missing_between(3, 3), 0)
+            self.assertEqual(missing_between(3, 6), 0)
+            self.assertEqual(missing_between(3, 9), 1)
+            self.assertEqual(missing_between(3, 12), 2)
+
+        def test_u32_dist(self):
+            self.assertEqual(u32_dist(2, 0xFFFFFFFD), 5)
+            self.assertEqual(u32_dist(3, 0), 3)
+            self.assertEqual(u32_dist(0, 3), 0xFFFFFFFD)
+
+        def test_pose_reader(self):
+            path = None
+            try:
+                fd, path = tempfile.mkstemp(suffix=".csv")
+                os.close(fd)
+                with open(path, "w") as f:
+                    f.write("ts_ns,camera,device,x,y,z\n")
+                    f.write("100,0,AA,0,0,0\n")
+                    f.write("120,1,BB,0,0,0\n")
+                    f.write("140,0,AA,0,0,0\n")
+                pr = PoseReader(path)
+                rows = pr.poll()
+                self.assertEqual(pr.device_last.get("AA"), 140)
+                self.assertEqual(pr.device_last.get("BB"), 120)
+                self.assertEqual(len(rows), 3)
+                with open(path, "a") as f:
+                    f.write("160,0,AA,0,0,0\n")
+                rows = pr.poll()
+                self.assertEqual(pr.device_last.get("AA"), 160)
+                self.assertEqual(rows, [(160, "AA")])
+                # A future row must not overwrite the pose that is still in
+                # the past when queried at 250.
+                with open(path, "a") as f:
+                    f.write("300,0,AA,0,0,0\n")
+                pr.poll()
+                self.assertEqual(pr.device_last.get("AA"), 300)
+                self.assertEqual(pr.last_at_or_before("AA", 250), 160)
+                self.assertEqual(pr.last_at_or_before("AA", 300), 300)
+                pr.close()
+            finally:
+                if path and os.path.exists(path):
+                    os.unlink(path)
+
+        def test_ring_basic(self):
+            path = None
+            try:
+                fd, path = tempfile.mkstemp(suffix=".frames")
+                os.close(fd)
+                slots = 8
+                nc, w, h = 1, 8, 4
+                band = nc * w * h
+                size = RING_HDR.size + slots * (16 + band)
+                with open(path, "wb") as f:
+                    f.write(RING_HDR.pack(RING_MAGIC, RING_VERSION, 1, 123, nc, w, h, slots))
+                    f.write(b"\x00" * (slots * (16 + band)))
+                seen = []
+                reader = RingReader(
+                    path,
+                    lambda fr: seen.append(fr),
+                    lambda *a: None,
+                    lambda *a: None,
+                )
+                reader.poll()
+                seq = 3
+                off = RING_HDR.size + (seq % slots) * (16 + band)
+                payload = bytes((seq + i) & 0xFF for i in range(band))
+                with open(path, "r+b") as f:
+                    f.seek(8)
+                    f.write(struct.pack("<I", seq | 1))
+                    f.seek(off)
+                    f.write(SLOT_HDR.pack(1000, seq, 0))
+                    f.write(payload)
+                    f.seek(8)
+                    f.write(struct.pack("<I", seq + 1))
+                reader.poll()
+                self.assertEqual(len(seen), 1)
+                self.assertEqual(seen[0].seq, 3)
+                self.assertEqual(seen[0].ts_ns, 1000)
+                self.assertEqual(seen[0].data, payload)
+                # Second frame: slot seq 6, busy header 7, done header 6.
+                seq = 6
+                off = RING_HDR.size + (seq % slots) * (16 + band)
+                payload = bytes((seq + i) & 0xFF for i in range(band))
+                with open(path, "r+b") as f:
+                    f.seek(8)
+                    f.write(struct.pack("<I", seq | 1))
+                    f.seek(off)
+                    f.write(SLOT_HDR.pack(2000, seq, 0))
+                    f.write(payload)
+                    f.seek(8)
+                    f.write(struct.pack("<I", (seq + 1) & 0xFFFFFFFE))
+                reader.poll()
+                self.assertEqual(len(seen), 2)
+                self.assertEqual(seen[1].seq, 6)
+                self.assertEqual(seen[1].ts_ns, 2000)
+                self.assertEqual(seen[1].data, payload)
+                reader.close()
+            finally:
+                if path and os.path.exists(path):
+                    os.unlink(path)
+
+    suite = unittest.defaultTestLoader.loadTestsFromTestCase(CoreTests)
+    result = unittest.TextTestRunner(verbosity=2).run(suite)
+    return 0 if result.wasSuccessful() else 1
+
+
+# ---------------------------------------------------------------------- main
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog=TOOL_NAME,
+        description=(
+            "Capture IR bands around controller pose gaps for one Envision session. "
+            "The game command must follow -- (for example: -- envision-pimax)."
+        ),
+        epilog=(
+            "Defaults: PIMAX_ROOMMAP_IR_FRAMES_FILE, or a per-session unique "
+            "path under $XDG_RUNTIME_DIR, for the ring; CONSTELLATION_POSE_LOG "
+            "for the pose CSV. The child environment always gets "
+            "PIMAX_ROOMMAP_IR_FRAMES=1 and the chosen ring path."
+        ),
+    )
+    p.add_argument("--output", "-o", help="output directory (must be empty or absent)")
+    p.add_argument("--ring", help="IR ring path (default: env or unique session file)")
+    p.add_argument("--pose", help="pose CSV path (default: CONSTELLATION_POSE_LOG)")
+    p.add_argument("--max-events", type=int, default=DEFAULT_MAX_EVENTS)
+    p.add_argument("--max-bytes", type=int, default=DEFAULT_MAX_BYTES)
+    p.add_argument("--max-bands", type=int, default=DEFAULT_MAX_BANDS)
+    p.add_argument("--max-active-s", type=float, default=DEFAULT_MAX_ACTIVE_S,
+                   help="finalize a never-recovering event after this many seconds")
+    p.add_argument("--pre", type=float, default=DEFAULT_PRE_S, help="pre-roll seconds")
+    p.add_argument("--post", type=float, default=DEFAULT_POST_S, help="post-recovery seconds")
+    p.add_argument("--gap-ms", type=float, default=DEFAULT_GAP_MS)
+    p.add_argument("--poll-ms", type=float, default=DEFAULT_POLL_MS)
+    p.add_argument("--retention", type=float, default=DEFAULT_RETENTION_S)
+    p.add_argument("--retention-bytes", type=int, default=DEFAULT_RETENTION_BYTES)
+    p.add_argument("--self-test", action="store_true", help="run the built-in unit tests")
+    return p
+
+
+def main(argv=None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if "--" in argv:
+        sep = argv.index("--")
+        own, command = argv[:sep], argv[sep + 1 :]
+    else:
+        own, command = argv, []
+    parser = build_parser()
+    args = parser.parse_args(own)
+    if args.self_test:
+        return _self_test()
+    if not args.output:
+        parser.error("--output DIR is required")
+    if not command:
+        parser.error("a game command is required after --")
+    if args.max_events < 1:
+        parser.error("--max-events must be >= 1")
+    if args.max_bytes < 0:
+        parser.error("--max-bytes must be >= 0")
+    if args.max_bands < 1:
+        parser.error("--max-bands must be >= 1")
+    for name, value in (
+        ("--pre", args.pre),
+        ("--post", args.post),
+        ("--gap-ms", args.gap_ms),
+        ("--poll-ms", args.poll_ms),
+        ("--retention", args.retention),
+        ("--max-active-s", args.max_active_s),
+    ):
+        if not math.isfinite(value):
+            parser.error(f"{name} must be a finite number")
+    if args.pre < 0 or args.post < 0 or args.gap_ms < 0:
+        parser.error("--pre, --post and --gap-ms must be >= 0")
+    if args.poll_ms <= 0:
+        parser.error("--poll-ms must be > 0")
+    if args.retention < 0:
+        parser.error("--retention must be >= 0")
+    if args.max_active_s < 0:
+        parser.error("--max-active-s must be >= 0")
+    if args.retention < args.pre:
+        args.retention = args.pre + 0.2
+
+    ring_path = args.ring or os.environ.get("PIMAX_ROOMMAP_IR_FRAMES_FILE")
+    if not ring_path:
+        # A per-session path keeps a previous session's header out of this
+        # writer generation without requiring the writer pid to match the
+        # launched game pid.
+        xdg = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
+        ring_path = os.path.join(
+            xdg, f"p3c-ir-{os.getpid()}-{time.monotonic_ns()}.frames"
+        )
+    pose_path = args.pose or os.environ.get("CONSTELLATION_POSE_LOG") or None
+
+    out = os.path.abspath(args.output)
+    if os.path.exists(out):
+        if not os.path.isdir(out):
+            log(f"output path exists and is not a directory: {out}")
+            return 2
+        try:
+            if os.listdir(out):
+                log(f"output directory is not empty: {out}")
+                return 2
+        except OSError as exc:
+            log(f"cannot inspect output directory: {exc}")
+            return 2
+    args.output = out
+
+    try:
+        return _run_session(args, ring_path, pose_path, command)
+    except UsageError as exc:
+        log(str(exc))
+        return 2
+    except KeyboardInterrupt:
+        return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

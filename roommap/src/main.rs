@@ -2,14 +2,14 @@
 
 use p3c_roommap::map::RoomMap;
 use p3c_roommap::{
-    applycmd, boundscmd, buildcmd, livebuildcmd, livecmd, reloccmd, runtime, setupcmd,
+    applycmd, boundscmd, buildcmd, livebuildcmd, livecmd, migratecmd, reloccmd, runtime, setupcmd,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 fn usage() -> ! {
     eprintln!(
-        "usage:\n  p3c-roommap build --frames DIR --tracking CSV --calib JSON --out DIR [--min-dist M] [--min-angle DEG]\n  p3c-roommap relocalize --frames DIR --tracking CSV --calib JSON --map DIR --out FILE\n  p3c-roommap apply --result FILE [--pid N] [--dry-run]\n  p3c-roommap stage-bounds --width W --depth D [--pid N] [--file PATH]\n  p3c-roommap setup capture --map DIR --calib JSON [--apply] [--floor Y] [--width W --depth D] [--seconds 20] [--min-frames 3] [--stand-seconds 5]\n  p3c-roommap setup show|clear --map DIR\n  p3c-roommap live-apply --map DIR --calib JSON [--frames shm:PATH] [--ring PATH] [--apply] [--pid N] [--seconds 6] [--min-frames 3]\n  p3c-roommap live-build --out DIR --calib JSON [--seconds 60] [--min-points 100]\n  p3c-roommap info <map.bin|dir>\n  p3c-roommap export <map.bin|dir> [out.json]"
+        "usage:\n  p3c-roommap build --frames DIR --tracking CSV --calib JSON --out DIR [--min-dist M] [--min-angle DEG]\n  p3c-roommap relocalize --frames DIR --tracking CSV --calib JSON --map DIR --out FILE\n  p3c-roommap apply --result FILE [--pid N] [--dry-run]\n  p3c-roommap stage-bounds --width W --depth D [--pid N] [--file PATH]\n  p3c-roommap setup capture --map DIR --calib JSON [--apply] [--floor Y] [--width W --depth D] [--seconds 20] [--min-frames 3] [--stand-seconds 5]\n  p3c-roommap setup show|clear --map DIR\n  p3c-roommap live-apply --map DIR --calib JSON [--frames shm:PATH] [--ring PATH] [--apply] [--pid N] [--seconds 6] [--min-frames 3]\n  p3c-roommap live-build --out DIR --calib JSON [--seconds 60] [--min-points 100]\n  p3c-roommap migrate --map DIR --calib JSON\n  p3c-roommap info <map.bin|dir>\n  p3c-roommap export <map.bin|dir> [out.json]"
     );
     std::process::exit(2);
 }
@@ -368,6 +368,13 @@ fn run(args: &[String]) -> Result<(), String> {
                 )?,
                 min_frames: integer(&f, "min-frames", Some(3))?,
                 pid: pid(&f)?,
+            })
+        }
+        "migrate" => {
+            let f = flags(rest, &["map", "calib"], &[], 0..=0)?;
+            migratecmd::run(&migratecmd::Args {
+                map: PathBuf::from(req(&f, "map")?),
+                calib: PathBuf::from(req(&f, "calib")?),
             })
         }
         "info" => {

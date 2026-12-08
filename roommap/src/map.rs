@@ -218,15 +218,7 @@ impl RoomMap {
         }
     }
 
-    /// Check that this map's descriptor/calibration fingerprint and ordered camera IDs match `rig`.
-    pub fn validate_rig(&self, rig: &Rig) -> Result<(), String> {
-        let expected = rig_device_uid(rig);
-        if self.device_uid != expected {
-            return Err(format!(
-                "room map calibration/descriptor mismatch (map `{}`, current `{expected}`)",
-                self.device_uid
-            ));
-        }
+    fn validate_camera_ids(&self, rig: &Rig) -> Result<(), String> {
         let ids: Result<Vec<u32>, String> = rig
             .cams
             .iter()
@@ -243,6 +235,39 @@ impl RoomMap {
             ));
         }
         Ok(())
+    }
+
+    /// Check that this map's descriptor/calibration fingerprint and ordered camera IDs match `rig`.
+    pub fn validate_rig(&self, rig: &Rig) -> Result<(), String> {
+        let expected = rig_device_uid(rig);
+        if self.device_uid != expected {
+            return Err(format!(
+                "room map calibration/descriptor mismatch (map `{}`, current `{expected}`)",
+                self.device_uid
+            ));
+        }
+        self.validate_camera_ids(rig)
+    }
+
+    /// Upgrade a legacy `p3c` UID after the user explicitly confirms that the headset and
+    /// calibration have not changed. Returns `false` when the map was already current.
+    pub fn migrate_legacy_uid(&mut self, rig: &Rig) -> Result<bool, String> {
+        let expected = rig_device_uid(rig);
+        if self.device_uid == expected {
+            self.validate_camera_ids(rig)?;
+            return Ok(false);
+        }
+        if self.device_uid != "p3c" {
+            return Err(format!(
+                "refusing to migrate non-legacy UID `{}`; expected `p3c` or `{expected}`",
+                self.device_uid
+            ));
+        }
+        self.validate_camera_ids(rig)?;
+        self.validate_contents()?;
+        self.device_uid = expected;
+        self.validate_rig(rig)?;
+        Ok(true)
     }
 
     /// Total map points.

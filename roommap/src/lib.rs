@@ -23,6 +23,7 @@ pub mod kb4;
 pub mod livebuildcmd;
 pub mod livecmd;
 pub mod map;
+pub mod migratecmd;
 pub mod orb;
 pub mod pngread;
 pub mod pnp;

@@ -100,6 +100,20 @@ p3c-roommap apply --result offset.toml
 Writes `$XDG_RUNTIME_DIR/pimax-anchor.offset` for Monado's `PIMAX_ANCHOR=1` hook. The Monado pid is
 read from `$XDG_RUNTIME_DIR/pimax-anchor.head` unless `--pid` is given.
 
+### Migrate legacy maps
+
+Maps built before calibration fingerprints use `device_uid = "p3c"`. If the headset and calibration
+have **not changed**, upgrade one without recapturing:
+
+```sh
+p3c-roommap migrate --map room/ --calib calib.json
+```
+
+Running the command is the explicit confirmation of that calibration history. It validates the
+ordered camera IDs, writes the original binary to `room/map.bin.legacy`, then atomically updates the
+UID and `room.json`. Keyframes, points, anchors and `room-setup.toml` are preserved. Re-running it
+is a no-op; a different UID or camera layout is rejected rather than silently accepted.
+
 ### Inspect
 
 ```sh

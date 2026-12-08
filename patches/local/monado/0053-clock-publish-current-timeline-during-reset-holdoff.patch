@@ -1,0 +1,195 @@
+From e0aeec0e44ad090872a962687a21eebeaead496c Mon Sep 17 00:00:00 2001
+From: Lian-Hu-Agent <318825373+Lian-Hu-Agent@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 03:26:57 +0800
+Subject: [PATCH] math: keep clock timeline current during reset holdoff
+
+A discontinuity reset previously kept publishing the pre-reset skew for 30 ms. During USB catch-up this produced future timestamps and made the Pimax driver discard IMU samples. Track the latest observation during holdoff without refilling the smoothing window, and add regression coverage for host stalls, catch-up, and isolated latency outliers.
+---
+ src/xrt/auxiliary/math/m_clock_tracking.c |  11 ++
+ tests/CMakeLists.txt                      |   2 +
+ tests/tests_clock_tracking.cpp            | 125 ++++++++++++++++++++++
+ 3 files changed, 138 insertions(+)
+ create mode 100644 tests/tests_clock_tracking.cpp
+
+diff --git a/src/xrt/auxiliary/math/m_clock_tracking.c b/src/xrt/auxiliary/math/m_clock_tracking.c
+index b7283b5d6..14e4de72a 100644
+--- a/src/xrt/auxiliary/math/m_clock_tracking.c
++++ b/src/xrt/auxiliary/math/m_clock_tracking.c
+@@ -117,12 +117,23 @@ m_clock_windowed_skew_tracker_push(struct m_clock_windowed_skew_tracker *t,
+ 
+ 			t->have_last_observation = true;
+ 			t->last_observation = obs;
++			/* Do not publish the stale pre-reset estimate during holdoff. */
++			t->current_skew = obs.skew;
++			t->current_min_skew = obs.skew;
++			t->current_local_anchor = local_ts;
++			t->have_skew_estimate = true;
+ 			return;
+ 		}
+ 
+ 		// After a reset, ignore all samples briefly in order to
+ 		// let the new timeline settle.
+ 		if (local_ts - t->clock_reset_ts < CLOCK_RESET_HOLDOFF) {
++			/* Track the new timeline without refilling the smoothing window. */
++			t->last_observation = obs;
++			t->current_skew = obs.skew;
++			t->current_min_skew = obs.skew;
++			t->current_local_anchor = local_ts;
++			t->have_skew_estimate = true;
+ 			return;
+ 		}
+ 		t->clock_reset_ts = 0;
+diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
+index 897b87094..48353b855 100644
+--- a/tests/CMakeLists.txt
++++ b/tests/CMakeLists.txt
+@@ -5,6 +5,7 @@
+ 
+ set(tests
+     tests_cxx_wrappers
++    tests_clock_tracking
+     tests_deque
+     tests_generic_callbacks
+     tests_glue_blob_sink
+@@ -87,6 +88,7 @@ target_link_libraries(tests_glue_frameserver PRIVATE xrt-interfaces aux_glue)
+ target_link_libraries(tests_glue_imu_sink PRIVATE xrt-interfaces aux_glue)
+ target_link_libraries(tests_glue_traits PRIVATE xrt-interfaces aux_glue)
+ target_link_libraries(tests_history_buf PRIVATE aux_math)
++target_link_libraries(tests_clock_tracking PRIVATE aux_math)
+ target_link_libraries(tests_lowpass_float PRIVATE aux_math)
+ target_link_libraries(tests_lowpass_integer PRIVATE aux_math)
+ target_link_libraries(tests_quatexpmap PRIVATE xrt-external-tinyceres aux_math)
+diff --git a/tests/tests_clock_tracking.cpp b/tests/tests_clock_tracking.cpp
+new file mode 100644
+index 000000000..338b770d0
+--- /dev/null
++++ b/tests/tests_clock_tracking.cpp
+@@ -0,0 +1,125 @@
++// Copyright 2026, Pimax Extended contributors
++// SPDX-License-Identifier: BSL-1.0
++
++#include "math/m_clock_tracking.h"
++
++#include "catch_amalgamated.hpp"
++
++#include <cstdint>
++
++namespace {
++constexpr int64_t
++ms(int64_t value)
++{
++	return value * 1000000LL;
++}
++
++struct Tracker
++{
++	m_clock_windowed_skew_tracker *value;
++
++	explicit Tracker(size_t window) : value(m_clock_windowed_skew_tracker_alloc(window))
++	{
++		REQUIRE(value != nullptr);
++	}
++
++	~Tracker()
++	{
++		m_clock_windowed_skew_tracker_destroy(value);
++	}
++
++	timepoint_ns
++	push_and_map(timepoint_ns host, timepoint_ns device)
++	{
++		m_clock_windowed_skew_tracker_push(value, host, device);
++		timepoint_ns mapped = 0;
++		REQUIRE(m_clock_windowed_skew_tracker_to_local(value, device, &mapped));
++		return mapped;
++	}
++};
++} // namespace
++
++TEST_CASE("windowed clock tracker is stable without clock discontinuities", "[clock_tracking]")
++{
++	Tracker tracker{2048};
++	timepoint_ns device = ms(1000000);
++	timepoint_ns host = device + ms(1000);
++
++	for (int i = 0; i < 1000; i++) {
++		device += ms(2);
++		host += ms(2);
++		timepoint_ns mapped = tracker.push_and_map(host, device);
++		CHECK(mapped == host);
++
++		timepoint_ns roundtrip = 0;
++		REQUIRE(m_clock_windowed_skew_tracker_to_remote(tracker.value, mapped, &roundtrip));
++		CHECK(roundtrip == device);
++	}
++}
++
++TEST_CASE("reset holdoff does not publish stale timestamps after a host stall", "[clock_tracking]")
++{
++	Tracker tracker{2048};
++	timepoint_ns device = ms(1000000);
++	timepoint_ns host = device + ms(1000);
++	timepoint_ns previous = 0;
++
++	for (int i = 0; i < 5000; i++) {
++		if (i < 3000) {
++			device += ms(2);
++			host += ms(2);
++		} else if (i == 3000) {
++			// The Pimax HMD gate drops this first stalled report.
++			device += ms(2);
++			host += 147569000;
++			continue;
++		} else if (i == 3001) {
++			device += ms(2);
++			host += ms(2);
++		} else if (i < 3101) {
++			// The host drains buffered reports much faster than they were captured.
++			device += ms(2);
++			host += 40000;
++		} else {
++			device += ms(2);
++			host += 2040000;
++		}
++
++		timepoint_ns mapped = tracker.push_and_map(host, device);
++		INFO("iteration " << i << ", mapped - host = " << (mapped - host));
++		CHECK(mapped - host <= ms(20));
++		if (previous != 0) {
++			CHECK(mapped >= previous);
++		}
++		previous = mapped;
++	}
++}
++
++TEST_CASE("a single large latency outlier does not poison the following timeline", "[clock_tracking]")
++{
++	Tracker tracker{2048};
++	timepoint_ns device = ms(1000000);
++	timepoint_ns host = device + ms(1000);
++	timepoint_ns previous = 0;
++
++	for (int i = 0; i < 1100; i++) {
++		device += ms(2);
++		if (i == 1000) {
++			host += ms(150);
++		} else {
++			host += ms(2);
++		}
++
++		timepoint_ns mapped = tracker.push_and_map(host, device);
++		INFO("iteration " << i << ", mapped - host = " << (mapped - host));
++		CHECK(mapped <= host);
++		if (previous != 0) {
++			CHECK(mapped >= previous);
++		}
++		previous = mapped;
++
++		timepoint_ns roundtrip = 0;
++		REQUIRE(m_clock_windowed_skew_tracker_to_remote(tracker.value, mapped, &roundtrip));
++		CHECK(roundtrip == device);
++	}
++}
+-- 
+2.56.1
+

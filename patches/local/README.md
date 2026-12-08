@@ -28,6 +28,7 @@ requires) and the file was deleted after the last sync. Numbers are not reused.
 | `0004` | Second frame tap on the **IR** band the LEDs are visible in (`PIMAX_ROOMMAP_IR_FRAMES=1`, off). The old tap only mirrored the visual bands that feed SLAM. Writes `$XDG_RUNTIME_DIR/p3c-ir.frames`; ~74 MB/s at 60 Hz, hence off by default. |
 | `0006` | `DEFAULT_GRIP_LEVER` becomes `[0, 0.035248, 0.035019]` (was `[0, 0.020248, -0.030019]`). Calibrated against the rendered hand: 6.7 cm correction and a z sign flip, i.e. the old default was on the wrong side of the ring. |
 | `0051` | Publish the head ring's orientation-valid relation flag in bit 1 (position stays bit 0), so room-map relocalization rejects samples whose gravity orientation is invalid instead of accepting any finite quaternion. |
+| `0053` | Keep clock conversion on the latest observation during skew-reset holdoff instead of publishing the stale pre-reset estimate for 30 ms. Prevents future timestamps during host stalls and USB catch-up; includes regression tests for stalls, outliers, and roundtrip conversion. |
 
 ### Constellation — jump / escape guards
 

@@ -108,7 +108,7 @@ requires) and the file was deleted after the last sync. Numbers are not reused.
 
 | Patch | What it does |
 |---|---|
-| `0001` | Hide the 46 environment variables the Pimax pages own from the generic lists; refuse adding them elsewhere with a log line. At start-up, compare every managed key against what the process inherited — a session value the GUI cannot see, and it wins. |
+| `0001` (in Envision) | Included in the pinned Envision history as `ef2b244`; the standalone patch was removed after verifying that its diff was byte-identical to that commit. Hide the 46 environment variables the Pimax pages own from the generic lists; refuse adding them elsewhere with a log line. At start-up, compare every managed key against what the process inherited — a session value the GUI cannot see, and it wins. |
 
 ### Slow path
 

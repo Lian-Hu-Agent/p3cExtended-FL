@@ -11,7 +11,8 @@
 //!
 //! # Pipeline
 //!
-//! 1. **Pyramid.** `n_levels` levels; level `l` is the previous level resampled bilinearly by `scale`, sampled on a
+//! 1. **Pyramid.** `n_levels` levels (one when `scale` sanitises to 1); level `l` is the previous level resampled
+//!    bilinearly by `scale`, sampled on a
 //!    corner-aligned grid: pixel `(i, j)` of level `l` is the image value at `(i * scale^l, j * scale^l)` in level-0
 //!    pixel coordinates, so a level-`l` position converts to level 0 by a plain multiplication with `scale^l`.
 //!    Levels whose valid area would be tiny are dropped.
@@ -163,6 +164,7 @@ pub struct OrbParams {
     /// Total number of keypoints wanted (upper bound of what [`extract`] returns; clamped to 1048576). Default 500.
     pub n_features: usize,
     /// Number of pyramid levels (clamped to 1..=32; levels that become too small are dropped). Default 4.
+    /// A scale that sanitises to 1 always uses one level.
     pub n_levels: usize,
     /// Scale factor between consecutive levels (clamped to 1..=8). Default 1.2.
     pub scale: f32,
@@ -243,10 +245,17 @@ struct Cfg {
 
 impl Cfg {
     fn new(p: &OrbParams) -> Self {
+        let scale = sane_scale(p.scale);
         Cfg {
             n_features: p.n_features.min(MAX_FEATURES),
-            n_levels: p.n_levels.clamp(1, MAX_LEVELS),
-            scale: sane_scale(p.scale),
+            // Equal-sized levels would contain identical corners and descriptors, making even a descriptor's own
+            // ratio match ambiguous. One full-resolution level is the complete pyramid at unit scale.
+            n_levels: if scale == 1.0 {
+                1
+            } else {
+                p.n_levels.clamp(1, MAX_LEVELS)
+            },
+            scale,
             thr: p.fast_threshold,
             min_thr: p.min_fast_threshold.min(p.fast_threshold),
             cols: p.grid_cols.clamp(1, 64),
@@ -358,14 +367,21 @@ struct Geom {
 /// Sizes of the levels that take part. Empty if level 0 is too small. `img_w, img_h > 0`.
 fn level_geometry(img_w: usize, img_h: usize, cfg: &Cfg) -> Vec<Geom> {
     let mut v = Vec::with_capacity(cfg.n_levels);
+    let (mut prev_w, mut prev_h) = (img_w, img_h);
     for l in 0..cfg.n_levels {
         let s = cfg.scale.powi(l as i32);
-        let w = ((img_w - 1) as f64 / s).floor() as usize + 1;
-        let h = ((img_h - 1) as f64 / s).floor() as usize + 1;
+        let step = if l == 0 { 1.0 } else { cfg.scale };
+        // build_pyramid resamples the immediately preceding level, so its dimensions must come from that level too.
+        // Using scale^l and the original dimensions here can otherwise ask the resize for a pixel just beyond the
+        // predecessor's final row or column, which then gets clamped to the edge.
+        let w = ((prev_w - 1) as f64 / step).floor() as usize + 1;
+        let h = ((prev_h - 1) as f64 / step).floor() as usize + 1;
         if w < MIN_LEVEL_DIM || h < MIN_LEVEL_DIM {
             break;
         }
         v.push(Geom { w, h, scale: s });
+        prev_w = w;
+        prev_h = h;
     }
     v
 }
@@ -720,7 +736,8 @@ fn far_enough(picked: &[Cand], c: &Cand) -> bool {
     picked.iter().all(|p| {
         let dx = p.x.abs_diff(c.x);
         let dy = p.y.abs_diff(c.y);
-        dx * dx + dy * dy >= MIN_KP_DIST2
+        // Besides being cheaper, this keeps the products small enough for 32-bit usize.
+        dx >= 3 || dy >= 3 || dx * dx + dy * dy >= MIN_KP_DIST2
     })
 }
 
@@ -904,10 +921,8 @@ pub fn extract(
     let mut picked: Vec<Vec<Cand>> = Vec::with_capacity(levels.len());
     let mut unused: Vec<Cand> = Vec::new();
     for (l, (im, g)) in levels.iter().zip(&geom).enumerate() {
-        if budgets[l] == 0 {
-            picked.push(Vec::new());
-            continue;
-        }
+        // Zero-budget levels still feed the unused pool: if another level is short, their corners may be the only
+        // candidates allowed by the mask.
         let cands = det.detect_level(im, l as u8, g.scale as f32, budgets[l]);
         let (sel, rest) = select_level(&cands, n_cells, budgets[l]);
         picked.push(sel);
@@ -981,7 +996,7 @@ fn match_core<F: Fn(usize, usize) -> bool>(
     ratio: f32,
     allow: F,
 ) -> Vec<(usize, usize, u32)> {
-    if a.is_empty() || b.is_empty() {
+    if a.is_empty() || b.is_empty() || !ratio.is_finite() || !(0.0..=1.0).contains(&ratio) {
         return Vec::new();
     }
     let aw: Vec<[u64; 4]> = a.iter().map(words).collect();
@@ -1015,8 +1030,9 @@ fn match_core<F: Fn(usize, usize) -> bool>(
         if j1 == usize::MAX || d1 > max_dist || col_i[j1] != i {
             continue;
         }
-        // No second candidate (d2 == MAX): nothing to be ambiguous with.
-        if d2 == u32::MAX || (d1 as f32) < ratio * d2 as f32 {
+        // No second candidate (d2 == MAX): nothing to be ambiguous with. Equal-distance candidates are ambiguous at
+        // every ratio (including zero-distance duplicates), never a tie to resolve by index.
+        if d2 == u32::MAX || (d1 != d2 && (d1 as f32) < ratio * d2 as f32) {
             out.push((i, j1, d1));
         }
     }
@@ -1026,6 +1042,7 @@ fn match_core<F: Fn(usize, usize) -> bool>(
 /// Brute-force matching a -> b: mutual nearest neighbours, distance <= max_dist, Lowe ratio best/second < ratio.
 /// Returns (index in a, index in b, distance), ordered by the index in `a`.
 ///
+/// `ratio` must be finite and in `0..=1`; an invalid ratio returns no matches.
 /// Ties are broken towards the lower index, so the result is deterministic; a descriptor with two equally close
 /// candidates in `b` is never matched (best/second = 1). The ratio test is applied on the `a -> b` side only.
 pub fn match_bf(
@@ -1383,6 +1400,40 @@ mod tests {
     }
 
     #[test]
+    fn unit_scales_use_one_level_without_duplicate_features() {
+        let data = textured_640x480(30);
+        let img = Image::new(W, H, &data).unwrap();
+        for scale in [1.0, 0.5, 0.0, -1.0, f32::NEG_INFINITY, f32::NAN] {
+            let p = OrbParams {
+                n_features: 300,
+                n_levels: 4,
+                scale,
+                ..OrbParams::default()
+            };
+            let kps = extract(&img, None, &p);
+            assert!(kps.len() >= 240, "scale {scale}: {} keypoints", kps.len());
+            let mut positions = std::collections::BTreeSet::new();
+            let mut descriptors = std::collections::BTreeSet::new();
+            for (k, d) in &kps {
+                assert_eq!(k.level, 0, "scale {scale}");
+                assert!(
+                    positions.insert((k.x.to_bits(), k.y.to_bits())),
+                    "scale {scale}: duplicate position"
+                );
+                assert!(descriptors.insert(d), "scale {scale}: duplicate descriptor");
+            }
+            let d: Vec<Descriptor> = kps.iter().map(|k| k.1).collect();
+            let m = match_bf(&d, &d, 0, 0.8);
+            assert_eq!(
+                m.len(),
+                d.len(),
+                "scale {scale}: unique features must match themselves"
+            );
+            assert!(m.iter().all(|&(i, j, dist)| i == j && dist == 0));
+        }
+    }
+
+    #[test]
     fn repeatable_across_a_scale_change() {
         // The second view shows the scene magnified by 1.2 (one pyramid step), turned by 20 degrees.
         let pair = Pair::new(4, 20f32.to_radians(), 1.2, (-5.1, 3.7), 0.8, 10.0, 2.0);
@@ -1477,6 +1528,9 @@ mod tests {
         ratio: f32,
         allow: &dyn Fn(usize, usize) -> bool,
     ) -> Matches {
+        if !ratio.is_finite() || !(0.0..=1.0).contains(&ratio) {
+            return Vec::new();
+        }
         let mut out = Vec::new();
         for (i, da) in a.iter().enumerate() {
             let cand: Vec<(u32, usize)> = (0..b.len())
@@ -1493,7 +1547,7 @@ mod tests {
                 .min();
             let mutual = back.map(|(_, k)| k) == Some(i);
             let ratio_ok = match second {
-                Some(d2) => (d1 as f32) < ratio * d2 as f32,
+                Some(d2) => d1 != d2 && (d1 as f32) < ratio * d2 as f32,
                 None => true,
             };
             if mutual && d1 <= max_dist && ratio_ok {
@@ -1533,7 +1587,7 @@ mod tests {
                 (100, 0.9),
                 (256, 1.0),
                 (30, 0.6),
-                (256, 2.0),
+                (256, 0.0),
                 (0, 0.8),
             ] {
                 let all = |_: usize, _: usize| true;
@@ -1556,6 +1610,59 @@ mod tests {
         assert!(
             total > 100,
             "the random data should produce plenty of matches to compare ({total})"
+        );
+    }
+
+    #[test]
+    fn matching_rejects_invalid_ratios_and_equal_distance_ties() {
+        let one = [nested(0)];
+        let single = [nested(10)];
+        for ratio in [
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            -1.0,
+            -f32::MIN_POSITIVE,
+            1.0 + f32::EPSILON,
+            2.0,
+        ] {
+            // A single candidate must not bypass validation of the ratio.
+            assert_eq!(
+                match_bf(&one, &single, 64, ratio),
+                Matches::new(),
+                "ratio {ratio}"
+            );
+            assert_eq!(
+                match_gated(&one, &single, 64, ratio, &|_, _| true),
+                Matches::new(),
+                "gated ratio {ratio}"
+            );
+        }
+
+        // Zero and one are valid endpoints. With one candidate there is no ambiguity; with two, the strict ratio
+        // rule still applies.
+        assert_eq!(match_bf(&one, &single, 64, 0.0), vec![(0, 0, 10)]);
+        assert_eq!(
+            match_bf(&one, &[nested(10), nested(12)], 64, 1.0),
+            vec![(0, 0, 10)]
+        );
+        assert_eq!(
+            match_bf(&one, &[nested(10), nested(12)], 64, 0.0),
+            Matches::new()
+        );
+
+        // Equal-distance candidates remain ambiguous at ratio 1, including exact duplicates at distance zero.
+        assert_eq!(
+            match_bf(&one, &[nested(10), nested(10)], 64, 1.0),
+            Matches::new()
+        );
+        assert_eq!(
+            match_bf(&one, &[nested(0), nested(0)], 64, 1.0),
+            Matches::new()
+        );
+        assert_eq!(
+            match_gated(&one, &[nested(10), nested(10)], 64, 1.0, &|_, _| true),
+            Matches::new()
         );
     }
 
@@ -1638,6 +1745,41 @@ mod tests {
         assert_eq!(all, extract(&img, None, &p));
     }
 
+    #[test]
+    fn zero_budget_coarse_level_can_supply_a_masked_keypoint() {
+        let data = textured_640x480(31);
+        let img = Image::new(W, H, &data).unwrap();
+        let discovery_params = OrbParams {
+            n_features: 100,
+            n_levels: 2,
+            scale: 8.0,
+            ..OrbParams::default()
+        };
+        let discovered = extract(&img, None, &discovery_params);
+        let target = discovered
+            .iter()
+            .filter(|(k, _)| k.level == 1)
+            .map(|(k, _)| *k)
+            .find(|target| {
+                discovered.iter().all(|(other, _)| {
+                    other.level != 0 || other.x != target.x || other.y != target.y
+                })
+            })
+            .expect("the discovery pass should find a coarse-only keypoint");
+
+        // With one feature requested, level 0 gets the whole initial budget and level 1 gets zero. The mask excludes
+        // every full-resolution candidate, so only fallback detection on the coarse level can satisfy the request.
+        let only_target = |x: f32, y: f32| x == target.x && y == target.y;
+        let p = OrbParams {
+            n_features: 1,
+            ..discovery_params
+        };
+        let kps = extract(&img, Some(&only_target), &p);
+        assert_eq!(kps.len(), 1, "the zero-budget level was not topped up");
+        assert_eq!(kps[0].0.level, 1);
+        assert_eq!((kps[0].0.x, kps[0].0.y), (target.x, target.y));
+    }
+
     // ---------------------------------------------------------------------------------------------------------------
     // Internals: pyramid, orientation, steering, pattern
     // ---------------------------------------------------------------------------------------------------------------
@@ -1657,11 +1799,14 @@ mod tests {
         let levels = level_images(img, &bufs, &geom);
         assert_eq!((levels[1].w, levels[1].h), (533, 400));
         for (l, (im, g)) in levels.iter().zip(&geom).enumerate() {
-            // The last column is inside the source, the one after it would not be.
-            assert!((im.w - 1) as f64 * g.scale <= (W - 1) as f64 + 1e-6);
-            assert!(im.w as f64 * g.scale > (W - 1) as f64);
-            assert!((im.h - 1) as f64 * g.scale <= (H - 1) as f64 + 1e-6);
-            assert!(im.h as f64 * g.scale > (H - 1) as f64);
+            if l > 0 {
+                // The last sample is inside its actual source (the preceding level), the one after it would not be.
+                let prev = &levels[l - 1];
+                assert!((im.w - 1) as f64 * cfg.scale <= (prev.w - 1) as f64 + 1e-6);
+                assert!(im.w as f64 * cfg.scale > (prev.w - 1) as f64);
+                assert!((im.h - 1) as f64 * cfg.scale <= (prev.h - 1) as f64 + 1e-6);
+                assert!(im.h as f64 * cfg.scale > (prev.h - 1) as f64);
+            }
             for (x, y) in [
                 (0, 0),
                 (im.w - 1, 0),
@@ -1678,6 +1823,37 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn nested_pyramid_edges_are_exact_and_never_clamped() {
+        // With global scale^2 sizing this used to produce a 62-pixel level whose last sample was at 61 * 1.2 = 73.2
+        // in a 74-pixel predecessor. It therefore repeated source column 73 and returned 175 instead of the ramp's 176.
+        // Deriving dimensions from the predecessor drops that unrepresentable output pixel instead of clamping it.
+        let n = 89usize;
+        let data: Vec<u8> = (0..n * n).map(|i| (2 * (i % n)) as u8).collect();
+        let img = Image::new(n, n, &data).unwrap();
+        let cfg = Cfg::new(&OrbParams::default());
+        let geom = level_geometry(n, n, &cfg);
+        assert_eq!(
+            geom.iter().map(|g| (g.w, g.h)).collect::<Vec<_>>(),
+            vec![(89, 89), (74, 74), (61, 61)]
+        );
+        let bufs = build_pyramid(&img, &geom, cfg.scale);
+        let levels = level_images(img, &bufs, &geom);
+
+        for l in 1..levels.len() {
+            let (prev, im) = (&levels[l - 1], &levels[l]);
+            let edge_x = (im.w - 1) as f64 * cfg.scale;
+            let edge_y = (im.h - 1) as f64 * cfg.scale;
+            assert!(edge_x <= (prev.w - 1) as f64);
+            assert!(edge_y <= (prev.h - 1) as f64);
+        }
+        // Exact fixed-point bilinear results on both outer edges and at the corner (the source is an x ramp).
+        assert_eq!(levels[1].data[73], 175);
+        assert_eq!(levels[2].data[60], 173);
+        assert_eq!(levels[2].data[60 * 61 + 60], 173);
+        assert_eq!(levels[2].data[59 * 61 + 60], 173);
     }
 
     #[test]
@@ -2446,6 +2622,23 @@ mod tests {
         let (p2, _) = select_level(&shuffled, 1, 1);
         assert_eq!((p1[0].x, p1[0].y), (30, 30));
         assert_eq!((p2[0].x, p2[0].y), (30, 30));
+    }
+
+    #[test]
+    fn spacing_short_circuits_before_coordinate_products_can_overflow() {
+        let origin = cand(0, 0, 1.0, 0);
+        for (x, y) in [
+            (usize::MAX, 0),
+            (0, usize::MAX),
+            (usize::MAX, usize::MAX),
+            (3, 0),
+            (0, 3),
+        ] {
+            assert!(far_enough(&[origin], &cand(x, y, 0.0, 0)), "({x}, {y})");
+        }
+        for (x, y) in [(0, 0), (2, 2), (2, 1)] {
+            assert!(!far_enough(&[origin], &cand(x, y, 0.0, 0)), "({x}, {y})");
+        }
     }
 
     #[test]

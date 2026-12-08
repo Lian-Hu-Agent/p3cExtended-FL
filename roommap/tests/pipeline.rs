@@ -1,11 +1,12 @@
-//! End-to-end test: synthesize a room, build a map, relocalize the same trajectory.
+//! End-to-end test: synthesize a room, build a map, and relocalize a separate query trajectory.
 //!
-//! No headset, no camera: `synth::Room` renders the room through the KB4 model, the map is built
-//! from a PGM frame sequence + tracking CSV, and relocalization must recover an offset close to
-//! identity (the query session uses the same trajectory as the map session).
+//! No headset, no camera: `synth::Room` renders the room through the KB4 model. The query uses a
+//! different physical trajectory and a different SLAM origin, so the test must recover a known,
+//! non-identity `room_from_slam`; a hard-coded identity result cannot pass.
 
 use p3c_roommap::geom::Pose;
-use p3c_roommap::quat::{mat_of, qyaw};
+use p3c_roommap::map::RoomMap;
+use p3c_roommap::quat::{mat_of, quat_of, qyaw, yaw_of};
 use p3c_roommap::synth::Room;
 use p3c_roommap::{buildcmd, reloccmd};
 use std::path::{Path, PathBuf};
@@ -52,6 +53,24 @@ fn trajectory() -> Vec<Pose> {
     out
 }
 
+/// A separate query path, with overlap but without copying the map trajectory frame-for-frame.
+fn query_trajectory() -> Vec<Pose> {
+    let mut out = Vec::new();
+    for i in 0..24 {
+        let yaw = (i as f64 - 12.0) * 0.018 + 0.035;
+        let t = [
+            0.14 * (i as f64 * 0.13).sin() + 0.015,
+            1.6,
+            0.14 * (i as f64 * 0.09).cos() - 0.01,
+        ];
+        out.push(Pose {
+            r: mat_of(qyaw(yaw)),
+            t,
+        });
+    }
+    out
+}
+
 /// Write `frames/<idx>/camN.pgm` and a tracking CSV; returns (frames dir, tracking file).
 /// `room_poses` place the cameras in the room; `tracking_poses` are what the tracker reports (slam frame).
 fn write_session(
@@ -60,6 +79,8 @@ fn write_session(
     tracking_poses: &[Pose],
     room: &Room,
 ) -> (PathBuf, PathBuf) {
+    assert_eq!(room_poses.len(), tracking_poses.len());
+    std::fs::create_dir_all(dir).unwrap();
     let frames = dir.join("frames");
     std::fs::create_dir_all(&frames).unwrap();
     let mut csv = String::from("time_ns,px,py,pz,qx,qy,qz,qw\n");
@@ -67,7 +88,7 @@ fn write_session(
         let d = frames.join(format!("{i:06}"));
         std::fs::create_dir_all(&d).unwrap();
         let tp = &tracking_poses[i];
-        let q = p3c_roommap::quat::quat_of(&tp.r);
+        let q = quat_of(&tp.r);
         csv.push_str(&format!(
             "{},{},{},{},{},{},{},{}\n",
             i as i64 * 33_000_000,
@@ -106,50 +127,116 @@ fn write_session(
     (frames, tracking)
 }
 
+fn result_value(text: &str, key: &str) -> f64 {
+    text.lines()
+        .find_map(|l| l.strip_prefix(&format!("{key} = ")))
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
 #[test]
-fn build_and_relocalize_same_trajectory() {
+fn build_and_relocalize_separate_query_with_non_identity_offset() {
     let dir = tmp("pipeline");
     let room = Room::default();
-    let poses = trajectory();
-    // The tracker's slam frame starts at the first frame: y = 0 there, not at the floor.
-    let first_inv = poses[0].inverse();
-    let slam: Vec<Pose> = poses.iter().map(|p| first_inv.compose(p)).collect();
-    let (frames, tracking) = write_session(&dir, &poses, &slam, &room);
+    let map_room_poses = trajectory();
+
+    // The map tracker's SLAM frame starts at the first map frame.
+    let map_first_inv = map_room_poses[0].inverse();
+    let map_slam: Vec<Pose> = map_room_poses
+        .iter()
+        .map(|p| map_first_inv.compose(p))
+        .collect();
+    let (map_frames, map_tracking) =
+        write_session(&dir.join("map-session"), &map_room_poses, &map_slam, &room);
     let calib = dir.join("calib.json");
     std::fs::write(&calib, calib_json()).unwrap();
 
     let map_dir = dir.join("map");
     buildcmd::run(&buildcmd::Args {
-        frames: frames.to_string_lossy().into_owned(),
-        tracking: tracking.clone(),
+        frames: map_frames.to_string_lossy().into_owned(),
+        tracking: map_tracking,
         calib: calib.clone(),
         out: map_dir.clone(),
         min_dist: 0.0,
         min_angle: 0.0,
     })
     .expect("build");
+    let built = RoomMap::load(&map_dir).expect("load built map");
+    assert!(
+        built.keyframes.len() >= 3,
+        "too few keyframes: {}",
+        built.keyframes.len()
+    );
+    assert!(
+        built.points() >= 100,
+        "too few landmarks: {}",
+        built.points()
+    );
+
+    // Reproduce the builder's gravity-aligned map origin to define the query in that saved map
+    // frame. The expected transform is yaw-only, exactly like the command's 4-DoF output.
+    let yaw0 = yaw_of(quat_of(&map_slam[0].r));
+    let align = mat_of(qyaw(-yaw0));
+    let map_origin = Pose {
+        r: align,
+        t: p3c_roommap::geom::scale(p3c_roommap::geom::mat_vec(&align, map_slam[0].t), -1.0),
+    };
+    let map_from_physical = map_origin.compose(&map_first_inv);
+    let expected = Pose {
+        r: mat_of(qyaw(0.55)),
+        t: [0.35, -0.25, 0.45],
+    };
+    let expected_inv = expected.inverse();
+
+    let query_room_poses = query_trajectory();
+    let query_slam: Vec<Pose> = query_room_poses
+        .iter()
+        .map(|p| {
+            // expected = map_from_query_slam, hence query_slam = expected^-1 * map_from_body.
+            expected_inv.compose(&map_from_physical.compose(p))
+        })
+        .collect();
+    let (query_frames, query_tracking) = write_session(
+        &dir.join("query-session"),
+        &query_room_poses,
+        &query_slam,
+        &room,
+    );
 
     let out = dir.join("reloc.toml");
     reloccmd::run(&reloccmd::Args {
-        frames: frames.to_string_lossy().into_owned(),
-        tracking,
+        frames: query_frames.to_string_lossy().into_owned(),
+        tracking: query_tracking,
         calib,
         map: map_dir,
         out: out.clone(),
     })
-    .expect("relocalize");
+    .expect("relocalize separate query");
 
     let text = std::fs::read_to_string(&out).unwrap();
-    let get = |k: &str| -> f64 {
-        text.lines()
-            .find_map(|l| l.strip_prefix(&format!("{k} = ")))
-            .unwrap()
-            .parse()
-            .unwrap()
-    };
-    let (yaw, tx, ty, tz) = (get("yaw"), get("tx"), get("ty"), get("tz"));
-    // Same trajectory as the map session: the offset must be (close to) identity.
-    assert!(yaw.to_degrees().abs() < 2.0, "yaw {}", yaw.to_degrees());
-    assert!(tx.abs() < 0.05 && ty.abs() < 0.05 && tz.abs() < 0.05, "t {tx} {ty} {tz}");
+    let (yaw, tx, ty, tz) = (
+        result_value(&text, "yaw"),
+        result_value(&text, "tx"),
+        result_value(&text, "ty"),
+        result_value(&text, "tz"),
+    );
+    assert!(
+        result_value(&text, "frames") >= 3.0,
+        "too few consistent frames: {text}"
+    );
+    assert!(
+        (yaw - 0.55).abs().to_degrees() < 2.0,
+        "yaw {}, expected {}",
+        yaw.to_degrees(),
+        0.55f64.to_degrees()
+    );
+    assert!(
+        (tx - expected.t[0]).abs() < 0.08
+            && (ty - expected.t[1]).abs() < 0.08
+            && (tz - expected.t[2]).abs() < 0.08,
+        "t [{tx} {ty} {tz}], expected {:?}",
+        expected.t
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -11,6 +11,8 @@
 use crate::geom::Pose;
 use crate::map::RoomMap;
 use crate::quat::{mat_of, qyaw};
+use crate::runtime;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 /// File name in the map directory.
@@ -85,20 +87,61 @@ impl RoomSetup {
     /// Load; `Ok(None)` when the file is absent.
     pub fn load(dir: &Path) -> Result<Option<RoomSetup>, String> {
         let p = Self::path(dir);
-        match std::fs::read_to_string(&p) {
-            Ok(s) => Ok(Some(RoomSetup::parse(&s)?)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(format!("{}: {e}", p.display())),
+        let f = match std::fs::File::open(&p) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(format!("{}: {e}", p.display())),
+        };
+        let mut bytes = Vec::new();
+        f.take(64 * 1024 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| format!("{}: {e}", p.display()))?;
+        if bytes.len() > 64 * 1024 {
+            return Err(format!("{}: setup exceeds 65536 bytes", p.display()));
         }
+        let s = String::from_utf8(bytes)
+            .map_err(|_| format!("{}: setup is not valid UTF-8", p.display()))?;
+        Ok(Some(RoomSetup::parse(&s)?))
+    }
+
+    /// Validate every persisted field before the setup is used or saved.
+    pub fn validate(&self) -> Result<(), String> {
+        if !self
+            .centre
+            .iter()
+            .all(|v| v.is_finite() && v.abs() <= 1000.0)
+            || !self.yaw.is_finite()
+            || !self.floor_y.is_finite()
+            || self.floor_y.abs() > 1000.0
+        {
+            return Err(format!("{FILE}: non-finite or implausible room transform"));
+        }
+        if !self
+            .play_area
+            .iter()
+            .all(|v| v.is_finite() && (0.3..=50.0).contains(v))
+        {
+            return Err(format!(
+                "{FILE}: play_area must be finite and in 0.3..=50 m"
+            ));
+        }
+        if !self.head_m.is_finite() || !(0.3..=3.0).contains(&self.head_m) {
+            return Err(format!("{FILE}: head_m must be finite and in 0.3..=3.0 m"));
+        }
+        if self.label.contains(['\n', '\r']) || self.mode.contains(['\n', '\r']) {
+            return Err(format!(
+                "{FILE}: label and mode must be single-line strings"
+            ));
+        }
+        Ok(())
     }
 
     /// Save atomically.
     pub fn save(&self, dir: &Path) -> Result<(), String> {
+        self.validate()?;
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let p = Self::path(dir);
-        let tmp = dir.join(format!("{FILE}.tmp"));
-        std::fs::write(&tmp, self.to_toml()).map_err(|e| format!("{}: {e}", tmp.display()))?;
-        std::fs::rename(&tmp, &p).map_err(|e| format!("{}: {e}", p.display()))
+        runtime::atomic_write(&p, self.to_toml())
     }
 
     /// Remove the file (no error when absent).
@@ -132,67 +175,96 @@ impl RoomSetup {
     /// Parse the simple TOML subset written by `to_toml`.
     pub fn parse(s: &str) -> Result<RoomSetup, String> {
         let mut r = RoomSetup::new("", "fast");
-        let mut have_centre = false;
-        let mut have_yaw = false;
-        let mut have_floor = false;
-        let nums = |v: &str| -> Vec<f64> {
-            v.split(['[', ']', ','])
-                .filter_map(|x| x.trim().parse::<f64>().ok())
-                .collect()
-        };
-        for line in s.lines() {
+        let mut seen = std::collections::HashSet::new();
+        fn nums(v: &str) -> Result<[f64; 2], String> {
+            let inner = v
+                .trim()
+                .strip_prefix('[')
+                .and_then(|v| v.strip_suffix(']'))
+                .ok_or("expected an array of two numbers")?;
+            let fields: Vec<&str> = inner.split(',').collect();
+            if fields.len() != 2 {
+                return Err("expected exactly two numbers".into());
+            }
+            let mut out = [0.0; 2];
+            for (i, field) in fields.iter().enumerate() {
+                out[i] = field
+                    .trim()
+                    .parse::<f64>()
+                    .map_err(|e| format!("bad number: {e}"))?;
+                if !out[i].is_finite() {
+                    return Err("number must be finite".into());
+                }
+            }
+            Ok(out)
+        }
+        fn quoted(v: &str) -> Result<String, String> {
+            if v.len() < 2 || !v.starts_with('"') || !v.ends_with('"') {
+                return Err("expected a quoted string".into());
+            }
+            let inner = &v[1..v.len() - 1];
+            if inner.contains(['"', '\\', '\n', '\r']) {
+                return Err("escaped or embedded quotes are not supported".into());
+            }
+            Ok(inner.to_string())
+        }
+        for (line_no, line) in s.lines().enumerate() {
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
             let Some((k, v)) = line.split_once('=') else {
-                continue;
+                return Err(format!("{FILE}: line {} has no `=`", line_no + 1));
             };
             let (k, v) = (k.trim(), v.trim());
+            if !matches!(
+                k,
+                "label"
+                    | "mode"
+                    | "centre"
+                    | "yaw_deg"
+                    | "floor_y"
+                    | "play_area"
+                    | "head_m"
+                    | "when"
+            ) {
+                return Err(format!("{FILE}: unknown field `{k}`"));
+            }
+            if !seen.insert(k.to_string()) {
+                return Err(format!("{FILE}: duplicate field `{k}`"));
+            }
             match k {
-                "label" => r.label = v.trim_matches('"').to_string(),
-                "mode" => r.mode = v.trim_matches('"').to_string(),
-                "centre" => {
-                    let n = nums(v);
-                    if n.len() == 2 {
-                        r.centre = [n[0], n[1]];
-                        have_centre = true;
-                    }
-                }
+                "label" => r.label = quoted(v).map_err(|e| format!("label: {e}"))?,
+                "mode" => r.mode = quoted(v).map_err(|e| format!("mode: {e}"))?,
+                "centre" => r.centre = nums(v).map_err(|e| format!("centre: {e}"))?,
                 "yaw_deg" => {
                     r.yaw = v
                         .parse::<f64>()
                         .map_err(|e| format!("yaw_deg: {e}"))?
                         .to_radians();
-                    have_yaw = true;
                 }
-                "floor_y" => {
-                    r.floor_y = v.parse::<f64>().map_err(|e| format!("floor_y: {e}"))?;
-                    have_floor = true;
-                }
-                "play_area" => {
-                    let n = nums(v);
-                    if n.len() == 2 {
-                        r.play_area = [n[0], n[1]];
-                    }
-                }
-                "head_m" => r.head_m = v.parse().unwrap_or(f64::NAN),
-                "when" => r.when = v.parse().unwrap_or(0),
-                _ => {}
+                "floor_y" => r.floor_y = v.parse::<f64>().map_err(|e| format!("floor_y: {e}"))?,
+                "play_area" => r.play_area = nums(v).map_err(|e| format!("play_area: {e}"))?,
+                "head_m" => r.head_m = v.parse().map_err(|e| format!("head_m: {e}"))?,
+                "when" => r.when = v.parse().map_err(|e| format!("when: {e}"))?,
+                _ => unreachable!(),
             }
         }
-        if !have_centre || !have_yaw || !have_floor {
-            return Err(format!(
-                "{}: centre, yaw_deg and floor_y are required",
-                FILE
-            ));
+        for key in [
+            "label",
+            "mode",
+            "centre",
+            "yaw_deg",
+            "floor_y",
+            "play_area",
+            "head_m",
+            "when",
+        ] {
+            if !seen.contains(key) {
+                return Err(format!("{FILE}: missing required field `{key}`"));
+            }
         }
-        if !r.centre.iter().all(|v| v.is_finite())
-            || !r.yaw.is_finite()
-            || !r.floor_y.is_finite()
-        {
-            return Err(format!("{}: non-finite value", FILE));
-        }
+        r.validate()?;
         Ok(r)
     }
 
@@ -212,7 +284,11 @@ impl RoomSetup {
 ///
 /// `floor_shift` moves the floor in the room frame to y = 0. Without a setup only the floor is
 /// applied; without a floor (NaN) the room is left at the map origin.
-pub fn final_offset(room_from_slam: &Pose, floor_y: Option<f64>, setup: Option<&RoomSetup>) -> Pose {
+pub fn final_offset(
+    room_from_slam: &Pose,
+    floor_y: Option<f64>,
+    setup: Option<&RoomSetup>,
+) -> Pose {
     let mut a = *room_from_slam;
     if let Some(fy) = floor_y {
         if fy.is_finite() {
@@ -269,7 +345,7 @@ pub fn floor_layers(map: &RoomMap, head_y: f64) -> Vec<FloorLayer> {
     }
     // Every bin that could be the centre of a layer, with the support of its band.
     let mut bands: Vec<(i64, usize)> = Vec::new();
-    for (&b, _n) in &counts {
+    for &b in counts.keys() {
         let support: usize = (-BAND_BINS..=BAND_BINS)
             .filter_map(|d| counts.get(&(b + d)))
             .sum();
@@ -330,10 +406,20 @@ pub fn detect_floor(map: &RoomMap, head_y: f64) -> Option<FloorLayer> {
     floor_layers(map, head_y).into_iter().next()
 }
 
-/// Free play area from the map points (Fast setup): a rectangle along the setup axes, each side
-/// grown from 0.4 m in 5 cm steps up to 2.5 m while the strip it adds holds fewer than 3 obstacle
-/// points between `floor_y + 0.15` and `floor_y + 2.0` m and within 4 m of the centre.
-pub fn free_area(map: &RoomMap, centre: [f64; 2], yaw: f64, floor_y: f64) -> [f64; 2] {
+/// Infer a play area only when known geometry bounds all four sides.
+///
+/// Feature-point absence is not evidence of free physical space.  The initial 0.8 x 0.8 m region
+/// and every expanded candidate are checked in full; a single known obstacle stops a side.  Empty,
+/// sparse, or one-sided coverage is an error and requires explicit `--width`/`--depth` instead.
+pub fn free_area(
+    map: &RoomMap,
+    centre: [f64; 2],
+    yaw: f64,
+    floor_y: f64,
+) -> Result<[f64; 2], String> {
+    if !centre.iter().all(|v| v.is_finite()) || !yaw.is_finite() || !floor_y.is_finite() {
+        return Err("cannot infer a play area from a non-finite setup".into());
+    }
     let (s, c) = yaw.sin_cos();
     let to_setup = |p: [f64; 3]| -> [f64; 2] {
         let (dx, dz) = (p[0] - centre[0], p[2] - centre[1]);
@@ -345,6 +431,9 @@ pub fn free_area(map: &RoomMap, centre: [f64; 2], yaw: f64, floor_y: f64) -> [f6
         .iter()
         .flat_map(|k| k.points.iter().map(|p| p.p))
     {
+        if !p.iter().all(|v| v.is_finite()) {
+            continue;
+        }
         if p[1] < floor_y + 0.15 || p[1] > floor_y + 2.0 {
             continue;
         }
@@ -354,37 +443,44 @@ pub fn free_area(map: &RoomMap, centre: [f64; 2], yaw: f64, floor_y: f64) -> [f6
         }
     }
     if obs.is_empty() {
-        return [2.0, 2.0];
+        return Err("map has no obstacle coverage; pass --width and --depth explicitly".into());
     }
     let mut h = [0.4f64; 4];
+    let contains =
+        |h: &[f64; 4], p: &[f64; 2]| p[0] >= -h[0] && p[0] <= h[1] && p[1] >= -h[2] && p[1] <= h[3];
+    if obs.iter().any(|p| contains(&h, p)) {
+        return Err(
+            "known obstacle lies inside the minimum 0.8 x 0.8 m play area; move the centre or pass an explicit safe size"
+                .into(),
+        );
+    }
     let mut open = [true; 4];
+    let mut bounded = [false; 4];
     while open.iter().any(|o| *o) {
         for side in 0..4 {
             if !open[side] {
                 continue;
             }
             let nh = h[side] + 0.05;
-            let (x0, x1, z0, z1) = (-h[0], h[1], -h[2], h[3]);
-            let strip = match side {
-                0 => (-nh, x0, z0, z1),
-                1 => (x1, nh, z0, z1),
-                2 => (x0, x1, -nh, z0),
-                _ => (x0, x1, z1, nh),
-            };
-            let n = obs
-                .iter()
-                .filter(|p| {
-                    p[0] >= strip.0 && p[0] <= strip.1 && p[1] >= strip.2 && p[1] <= strip.3
-                })
-                .count();
-            if n >= 3 || nh > 2.5 + 1e-9 {
+            let mut candidate = h;
+            candidate[side] = nh;
+            if obs.iter().any(|p| contains(&candidate, p)) {
+                open[side] = false;
+                bounded[side] = true;
+            } else if nh > 2.5 + 1e-9 {
                 open[side] = false;
             } else {
                 h[side] = nh;
             }
         }
     }
-    [h[0] + h[1], h[2] + h[3]]
+    if !bounded.iter().all(|v| *v) {
+        return Err(
+            "map does not show obstacles on all four sides; pass --width and --depth explicitly"
+                .into(),
+        );
+    }
+    Ok([h[0] + h[1], h[2] + h[3]])
 }
 
 /// A setup in a map directory: loaded values, or the plain room offset when the file is absent.
@@ -507,6 +603,33 @@ mod tests {
     }
 
     #[test]
+    fn toml_rejects_bad_tokens_missing_area_and_duplicates() {
+        let valid = RoomSetup {
+            label: "room".into(),
+            mode: "fast".into(),
+            centre: [0.0, 0.0],
+            yaw: 0.0,
+            floor_y: -1.6,
+            play_area: [2.0, 2.0],
+            head_m: 1.6,
+            when: 1,
+        }
+        .to_toml();
+        assert!(RoomSetup::parse(&valid.replace("0.0000, 0.0000", "1, not-a-number, 2")).is_err());
+        let without_area: String = valid
+            .lines()
+            .filter(|l| !l.starts_with("play_area"))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        assert!(RoomSetup::parse(&without_area).is_err());
+        assert!(RoomSetup::parse(&format!("{valid}when = 2\n")).is_err());
+        assert!(RoomSetup::parse(
+            &valid.replace("play_area = [2.000, 2.000]", "play_area = [NaN, 2.000]")
+        )
+        .is_err());
+    }
+
+    #[test]
     fn free_area_shrinks_around_obstacles() {
         let mut m = RoomMap::default();
         // Four walls 1 m from the centre, 1.5 m high.
@@ -538,7 +661,7 @@ mod tests {
             });
         }
         m.keyframes.push(kf);
-        let a = free_area(&m, [0.0, 0.0], 0.0, -1.6);
+        let a = free_area(&m, [0.0, 0.0], 0.0, -1.6).unwrap();
         assert!(
             a[0] < 2.2 && a[0] > 1.8,
             "width {a:?} should stop at the walls"
@@ -547,6 +670,27 @@ mod tests {
             a[1] < 2.2 && a[1] > 1.8,
             "depth {a:?} should stop at the walls"
         );
+    }
+
+    #[test]
+    fn free_area_fails_closed_for_unknown_or_occupied_space() {
+        let empty = RoomMap::default();
+        assert!(free_area(&empty, [0.0, 0.0], 0.0, -1.6).is_err());
+
+        let mut occupied = RoomMap::default();
+        occupied.keyframes.push(crate::map::Keyframe {
+            id: 0,
+            ts_ns: 0,
+            session: 0,
+            pose: Pose::IDENTITY,
+            points: (0..3)
+                .map(|i| crate::map::MapPoint {
+                    p: [0.1, -1.0 + i as f64 * 0.1, 0.1],
+                    desc: [0; 32],
+                })
+                .collect(),
+        });
+        assert!(free_area(&occupied, [0.0, 0.0], 0.0, -1.6).is_err());
     }
 
     #[test]

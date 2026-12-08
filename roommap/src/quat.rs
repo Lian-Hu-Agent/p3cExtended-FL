@@ -1,7 +1,6 @@
 //! Quaternion helpers shared by the room map (ported from omarchyvr, MIT/Apache-2.0).
 use crate::geom::{self, Mat3, Vec3};
 
-
 /// Quaternion `[x, y, z, w]`.
 pub type Quat = [f64; 4];
 
@@ -64,6 +63,11 @@ pub fn yaw_of(q: Quat) -> f64 {
     if d[0].abs() < 1e-9 && d[2].abs() < 1e-9 {
         // Looking straight up/down: use the up vector's tilt direction instead.
         let u = qrot(q, [0.0, 1.0, 0.0]);
+        if d[1] > 0.0 {
+            // Straight up, Ry(yaw) * Rx(+90 deg) maps up to [sin(yaw), 0, cos(yaw)].
+            return u[0].atan2(u[2]);
+        }
+        // Straight down has the opposite up-vector convention.
         return (-u[0]).atan2(-u[2]);
     }
     (-d[0]).atan2(-d[2])
@@ -82,3 +86,37 @@ pub fn mat_of(q: Quat) -> Mat3 {
     geom::from_cols(c0, c1, c2)
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::f64::consts::PI;
+
+    fn yaw_pitch(yaw: f64, pitch_deg: f64) -> Quat {
+        qmul(qyaw(yaw), quat_of(&geom::rot_x(pitch_deg)))
+    }
+
+    fn assert_yaw(actual: f64, expected: f64, eps: f64) {
+        let err = (actual - expected + PI).rem_euclid(2.0 * PI) - PI;
+        assert!(err.abs() < eps, "yaw {actual}, expected {expected}");
+    }
+
+    #[test]
+    fn straight_up_and_down_preserve_yaw() {
+        for yaw in [-2.8, -1.2, 0.0, 0.4, 2.8] {
+            assert_yaw(yaw_of(yaw_pitch(yaw, 90.0)), yaw, 1e-10);
+            assert_yaw(yaw_of(yaw_pitch(yaw, -90.0)), yaw, 1e-10);
+        }
+    }
+
+    #[test]
+    fn yaw_is_continuous_as_forward_approaches_vertical() {
+        for yaw in [-1.2, 0.4] {
+            for pitch in [80.0, 89.0, 89.999999, 90.0] {
+                assert_yaw(yaw_of(yaw_pitch(yaw, pitch)), yaw, 1e-7);
+            }
+            for pitch in [-80.0, -89.0, -89.999999, -90.0] {
+                assert_yaw(yaw_of(yaw_pitch(yaw, pitch)), yaw, 1e-7);
+            }
+        }
+    }
+}

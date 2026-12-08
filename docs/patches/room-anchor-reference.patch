@@ -30,7 +30,7 @@ index 000000000..0b9e9a6e9
 + *    origin is new every run, an old offset would be wrong) and the head ring ($PIMAX_ANCHOR_HEAD_FILE or
 + *    $XDG_RUNTIME_DIR/pimax-anchor.head) is created: 16 byte header (u32 magic 0x434E4150, u32 version 1, u32 seq (odd
 + *    while writing), u32 pid), 128 slots of 40 bytes (u64 ts_ns, f32 pos[3], f32 quat[4] xyzw, u32 flags bit0 =
-+ *    position valid), round robin, raw (before the offset) poses, at most one every 3 ms;
++ *    position valid, bit1 = orientation valid), round robin, raw (before the offset) poses, at most one every 3 ms;
 + *  - `pimax-anchor apply` writes the offset file ("pimax-anchor-offset 1", "pid N", "pose px py pz qx qy qz qw");
 + *    it is re-read when it changes (checked every 250 ms) and applied as app_from_slam = offset * slam to the head
 + *    pose, so controllers, hands-in-head-frame and the gaze ray move with it. Ignored unless pid is this process.
@@ -188,7 +188,8 @@ index 000000000..0b9e9a6e9
 +	uint64_t ts = (uint64_t)at_ns;
 +	float f[7] = {rel->pose.position.x,    rel->pose.position.y,     rel->pose.position.z,   rel->pose.orientation.x,
 +	              rel->pose.orientation.y, rel->pose.orientation.z, rel->pose.orientation.w};
-+	uint32_t flags = (rel->relation_flags & XRT_SPACE_RELATION_POSITION_VALID_BIT) ? 1u : 0u;
++	uint32_t flags = ((rel->relation_flags & XRT_SPACE_RELATION_POSITION_VALID_BIT) ? 1u : 0u) |
++	                 ((rel->relation_flags & XRT_SPACE_RELATION_ORIENTATION_VALID_BIT) ? 2u : 0u);
 +	memcpy(slot, &ts, 8);
 +	memcpy(slot + 8, f, 28);
 +	memcpy(slot + 36, &flags, 4);

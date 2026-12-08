@@ -196,7 +196,8 @@ p3c-roommap stage-bounds --width 2.0 --depth 2.5
   `$XDG_RUNTIME_DIR/pimax-anchor.offset` every 250 ms when it changes and applies
   `app_from_slam = offset * slam` to the head pose (pid must match the driver process).
 - It publishes the raw head poses before the offset to `$XDG_RUNTIME_DIR/pimax-anchor.head`
-  (16-byte header + 128 x 40-byte slots, layout kept in sync with `omarchyvr-anchor`).
+  (16-byte header + 128 x 40-byte slots, layout kept in sync with `omarchyvr-anchor`). Slot flags
+  use bit 0 for position validity and bit 1 for orientation validity; room mapping requires both.
 
 It compiles with the p3c driver (`cargo rustc --features=pimax_p3c`). Patch `0106` applies the
 same offset to controller poses, so they stay consistent with the head; gaze is head-relative.

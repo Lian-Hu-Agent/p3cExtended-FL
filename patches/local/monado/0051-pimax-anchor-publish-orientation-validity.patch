@@ -1,0 +1,49 @@
+Publish head-orientation validity in the room-anchor ring.
+
+The room-map relocalizer consumes both head position and gravity orientation, but the ring previously recorded only the position-valid bit. A finite quaternion alone cannot distinguish a valid pose from an orientation-invalid tracking sample. Record the existing OpenXR orientation-valid relation flag in bit 1 while retaining bit 0 for position validity. Old readers keep the same slot layout; new readers can fail closed instead of consuming an orientation the producer marked invalid.
+
+diff --git a/src/xrt/drivers/pimax_p3c/src/device/anchor.rs b/src/xrt/drivers/pimax_p3c/src/device/anchor.rs
+index 70a57fa9c..9d4e8f2a1 100644
+--- a/src/xrt/drivers/pimax_p3c/src/device/anchor.rs
++++ b/src/xrt/drivers/pimax_p3c/src/device/anchor.rs
+@@ -9,7 +9,7 @@
+ //! * `pimax-anchor.head` (written here): the raw head poses before the offset, so the room map can
+ //!   pair a camera frame with the pose at that instant. 16-byte header (u32 magic `0x434E4150`,
+ //!   u32 version 1, u32 seq, u32 pid) then 128 slots of 40 bytes (u64 ts_ns, f32 pos[3], f32
+-//!   quat[4] x y z w, u32 flags bit 0 = position valid), round robin.
++//!   quat[4] x y z w, u32 flags bit 0 = position valid, bit 1 = orientation valid), round robin.
+ //!
+ //! Layout kept in sync with `omarchyvr-anchor/src/world.rs`.
+ 
+@@ -126,7 +127,7 @@ impl HeadRing {
+         Some(HeadRing { file, seq: 1 })
+     }
+ 
+-    fn push(&mut self, ts_ns: i64, pose: &xrt_pose, valid: bool) {
++    fn push(&mut self, ts_ns: i64, pose: &xrt_pose, position_valid: bool, orientation_valid: bool) {
+         self.seq = self.seq.wrapping_add(2); // leave the writer bit set
+         let seq_odd = self.seq | 1;
+         let _ = self.file.seek(SeekFrom::Start(8));
+@@ -141,7 +142,8 @@ impl HeadRing {
+         b[24..28].copy_from_slice(&pose.orientation.y.to_le_bytes());
+         b[28..32].copy_from_slice(&pose.orientation.z.to_le_bytes());
+         b[32..36].copy_from_slice(&pose.orientation.w.to_le_bytes());
+-        b[36..40].copy_from_slice(&(valid as u32).to_le_bytes());
++        let flags = (position_valid as u32) | ((orientation_valid as u32) << 1);
++        b[36..40].copy_from_slice(&flags.to_le_bytes());
+         let _ = self
+             .file
+             .seek(SeekFrom::Start((HDR + slot * SLOT) as u64));
+@@ -207,8 +209,9 @@ impl Anchor {
+ 
+     /// Raw pose (before the offset) for the head ring.
+     pub fn record(&self, ts_ns: i64, relation: &xrt_space_relation) {
+-        let valid = (relation.relation_flags.0 & 0x2) != 0; // POSITION_VALID
++        let position_valid = (relation.relation_flags.0 & 0x2) != 0; // POSITION_VALID
++        let orientation_valid = (relation.relation_flags.0 & 0x1) != 0; // ORIENTATION_VALID
+         if let Ok(mut ring) = self.ring.lock() {
+-            ring.push(ts_ns, &relation.pose, valid);
++            ring.push(ts_ns, &relation.pose, position_valid, orientation_valid);
+         }
+     }
+ 

@@ -1,238 +1,443 @@
-//! `p3c-roommap`: build, relocalize against, and apply a persistent room map.
-//!
-//! ```text
-//! p3c-roommap build     --frames DIR --tracking CSV --calib JSON --out DIR
-//!                       [--min-dist 0.20] [--min-angle 15]
-//! p3c-roommap relocalize --frames DIR --tracking CSV --calib JSON --map DIR --out FILE
-//! p3c-roommap apply     --result FILE [--pid N] [--dry-run]
-//! p3c-roommap stage-bounds --width W --depth D [--pid N] [--file PATH]
-//! p3c-roommap setup     capture --map DIR --calib JSON [--apply] [--floor Y] [--width W --depth D]
-//! p3c-roommap setup     show|clear --map DIR
-//! p3c-roommap live-apply --map DIR --calib JSON [--frames shm:PATH] [--ring PATH] [--apply] [--pid N]
-//! p3c-roommap live-build --out DIR --calib JSON [--seconds 60] [--min-dist M] [--min-angle DEG] [--min-points N]
-//! p3c-roommap info      <map.bin|dir>
-//! p3c-roommap export    <map.bin|dir> [out.json]
-//! ```
+//! Command-line interface for room-map construction, relocalization, and runtime application.
 
 use p3c_roommap::map::RoomMap;
-use p3c_roommap::{applycmd, boundscmd, buildcmd, livebuildcmd, livecmd, reloccmd, setupcmd};
-use std::collections::HashMap;
+use p3c_roommap::{
+    applycmd, boundscmd, buildcmd, livebuildcmd, livecmd, reloccmd, runtime, setupcmd,
+};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 fn usage() -> ! {
     eprintln!(
-        "usage:\n  p3c-roommap build --frames DIR --tracking CSV --calib JSON --out DIR [--min-dist M] [--min-angle DEG]\n  p3c-roommap relocalize --frames DIR --tracking CSV --calib JSON --map DIR --out FILE\n  p3c-roommap apply --result FILE [--pid N] [--dry-run]\n  p3c-roommap stage-bounds --width W --depth D [--pid N] [--file PATH]\n  p3c-roommap setup capture --map DIR --calib JSON [--apply] [--floor Y] [--width W --depth D] [--seconds 20] [--min-frames 3] [--stand-seconds 5]\n  p3c-roommap setup show|clear --map DIR\n  p3c-roommap live-apply --map DIR --calib JSON [--frames shm:PATH] [--ring PATH] [--apply] [--seconds 6] [--min-frames 3]\n  p3c-roommap live-build --out DIR --calib JSON [--seconds 60] [--min-points 100]\n  p3c-roommap info <map.bin|dir>\n  p3c-roommap export <map.bin|dir> [out.json]"
+        "usage:\n  p3c-roommap build --frames DIR --tracking CSV --calib JSON --out DIR [--min-dist M] [--min-angle DEG]\n  p3c-roommap relocalize --frames DIR --tracking CSV --calib JSON --map DIR --out FILE\n  p3c-roommap apply --result FILE [--pid N] [--dry-run]\n  p3c-roommap stage-bounds --width W --depth D [--pid N] [--file PATH]\n  p3c-roommap setup capture --map DIR --calib JSON [--apply] [--floor Y] [--width W --depth D] [--seconds 20] [--min-frames 3] [--stand-seconds 5]\n  p3c-roommap setup show|clear --map DIR\n  p3c-roommap live-apply --map DIR --calib JSON [--frames shm:PATH] [--ring PATH] [--apply] [--pid N] [--seconds 6] [--min-frames 3]\n  p3c-roommap live-build --out DIR --calib JSON [--seconds 60] [--min-points 100]\n  p3c-roommap info <map.bin|dir>\n  p3c-roommap export <map.bin|dir> [out.json]"
     );
     std::process::exit(2);
 }
 
-fn flags(args: &[String]) -> (Vec<String>, HashMap<String, String>) {
-    let mut pos = Vec::new();
-    let mut map = HashMap::new();
+#[derive(Default)]
+struct Parsed {
+    pos: Vec<String>,
+    flags: HashMap<String, String>,
+}
+
+/// Strict option parsing: every option is declared, values are mandatory, duplicates are errors.
+fn flags(
+    args: &[String],
+    valued: &[&str],
+    switches: &[&str],
+    positional: std::ops::RangeInclusive<usize>,
+) -> Result<Parsed, String> {
+    let valued: HashSet<&str> = valued.iter().copied().collect();
+    let switches: HashSet<&str> = switches.iter().copied().collect();
+    let mut out = Parsed::default();
     let mut i = 0;
     while i < args.len() {
-        let a = &args[i];
-        if let Some(k) = a.strip_prefix("--") {
-            if let Some((k, v)) = k.split_once('=') {
-                map.insert(k.to_string(), v.to_string());
-            } else if i + 1 < args.len() && !args[i + 1].starts_with("--") {
-                map.insert(k.to_string(), args[i + 1].clone());
-                i += 1;
-            } else {
-                map.insert(k.to_string(), "1".to_string());
+        let arg = &args[i];
+        if let Some(raw) = arg.strip_prefix("--") {
+            let (key, inline) = raw
+                .split_once('=')
+                .map_or((raw, None), |(k, v)| (k, Some(v)));
+            let is_switch = switches.contains(key);
+            if !valued.contains(key) && !is_switch {
+                return Err(format!("unknown option `--{key}`"));
             }
+            if out.flags.contains_key(key) {
+                return Err(format!("duplicate option `--{key}`"));
+            }
+            let value = if is_switch {
+                if inline.is_some() {
+                    return Err(format!("switch `--{key}` does not take a value"));
+                }
+                "1".to_string()
+            } else if let Some(v) = inline {
+                if v.is_empty() {
+                    return Err(format!("--{key} requires a non-empty value"));
+                }
+                v.to_string()
+            } else {
+                i += 1;
+                let v = args
+                    .get(i)
+                    .ok_or_else(|| format!("--{key} requires a value"))?;
+                if v.starts_with("--") {
+                    return Err(format!("--{key} requires a value"));
+                }
+                v.clone()
+            };
+            out.flags.insert(key.to_string(), value);
         } else {
-            pos.push(a.clone());
+            out.pos.push(arg.clone());
         }
         i += 1;
     }
-    (pos, map)
-}
-
-fn req(m: &HashMap<String, String>, k: &str) -> String {
-    m.get(k).cloned().unwrap_or_else(|| {
-        eprintln!("missing --{k}");
-        usage();
-    })
-}
-
-fn num(m: &HashMap<String, String>, k: &str, default: f64) -> f64 {
-    m.get(k)
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(default)
-}
-
-fn load(path: &str) -> RoomMap {
-    match RoomMap::load(Path::new(path)) {
-        Ok(m) => m,
-        Err(e) => {
-            eprintln!("error: {e}");
-            std::process::exit(1);
-        }
+    if !positional.contains(&out.pos.len()) {
+        return Err(format!(
+            "unexpected positional arguments (got {}, expected {:?})",
+            out.pos.len(),
+            positional
+        ));
     }
+    Ok(out)
 }
 
-fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let cmd = args.first().cloned().unwrap_or_else(|| usage());
-    let rest = &args[1..];
-    match cmd.as_str() {
-        "build" => {
-            let (_, f) = flags(rest);
-            let a = buildcmd::Args {
-                frames: req(&f, "frames"),
-                tracking: PathBuf::from(req(&f, "tracking")),
-                calib: PathBuf::from(req(&f, "calib")),
-                out: PathBuf::from(req(&f, "out")),
-                min_dist: num(&f, "min-dist", 0.20),
-                min_angle: num(&f, "min-angle", 15.0),
-            };
-            if let Err(e) = buildcmd::run(&a) {
-                eprintln!("error: {e}");
-                std::process::exit(1);
+fn req(f: &Parsed, key: &str) -> Result<String, String> {
+    f.flags
+        .get(key)
+        .cloned()
+        .ok_or_else(|| format!("missing --{key}"))
+}
+
+fn finite(f: &Parsed, key: &str, default: Option<f64>) -> Result<f64, String> {
+    let value = match f.flags.get(key) {
+        Some(v) => v
+            .parse::<f64>()
+            .map_err(|e| format!("--{key}: invalid number: {e}"))?,
+        None => default.ok_or_else(|| format!("missing --{key}"))?,
+    };
+    if !value.is_finite() {
+        return Err(format!("--{key} must be finite"));
+    }
+    Ok(value)
+}
+
+fn integer(f: &Parsed, key: &str, default: Option<usize>) -> Result<usize, String> {
+    let value = match f.flags.get(key) {
+        Some(v) => v
+            .parse::<usize>()
+            .map_err(|e| format!("--{key}: invalid non-negative integer: {e}"))?,
+        None => default.ok_or_else(|| format!("missing --{key}"))?,
+    };
+    if value == 0 {
+        return Err(format!("--{key} must be non-zero"));
+    }
+    Ok(value)
+}
+
+fn pid(f: &Parsed) -> Result<Option<u32>, String> {
+    f.flags
+        .get("pid")
+        .map(|v| {
+            let p = v
+                .parse::<u32>()
+                .map_err(|e| format!("--pid: invalid integer: {e}"))?;
+            if p == 0 {
+                return Err("--pid must be non-zero".to_string());
             }
+            Ok(p)
+        })
+        .transpose()
+}
+
+fn ranged(value: f64, name: &str, lo: f64, hi: f64, include_zero: bool) -> Result<f64, String> {
+    if value < lo || value > hi || (!include_zero && value == 0.0) {
+        let left = if include_zero { "[" } else { "(" };
+        return Err(format!("--{name} must be in {left}{lo}, {hi}]"));
+    }
+    Ok(value)
+}
+
+fn load(path: &str) -> Result<RoomMap, String> {
+    RoomMap::load(Path::new(path))
+}
+
+fn run(args: &[String]) -> Result<(), String> {
+    let cmd = args.first().map(String::as_str).unwrap_or("");
+    let rest = &args[1..];
+    match cmd {
+        "build" => {
+            let f = flags(
+                rest,
+                &[
+                    "frames",
+                    "tracking",
+                    "calib",
+                    "out",
+                    "min-dist",
+                    "min-angle",
+                ],
+                &[],
+                0..=0,
+            )?;
+            let a = buildcmd::Args {
+                frames: req(&f, "frames")?,
+                tracking: PathBuf::from(req(&f, "tracking")?),
+                calib: PathBuf::from(req(&f, "calib")?),
+                out: PathBuf::from(req(&f, "out")?),
+                min_dist: ranged(
+                    finite(&f, "min-dist", Some(0.20))?,
+                    "min-dist",
+                    0.0,
+                    100.0,
+                    true,
+                )?,
+                min_angle: ranged(
+                    finite(&f, "min-angle", Some(15.0))?,
+                    "min-angle",
+                    0.0,
+                    180.0,
+                    true,
+                )?,
+            };
+            buildcmd::run(&a)
         }
         "relocalize" => {
-            let (_, f) = flags(rest);
-            let a = reloccmd::Args {
-                frames: req(&f, "frames"),
-                tracking: PathBuf::from(req(&f, "tracking")),
-                calib: PathBuf::from(req(&f, "calib")),
-                map: PathBuf::from(req(&f, "map")),
-                out: PathBuf::from(req(&f, "out")),
-            };
-            if let Err(e) = reloccmd::run(&a) {
-                eprintln!("error: {e}");
-                std::process::exit(1);
-            }
+            let f = flags(
+                rest,
+                &["frames", "tracking", "calib", "map", "out"],
+                &[],
+                0..=0,
+            )?;
+            reloccmd::run(&reloccmd::Args {
+                frames: req(&f, "frames")?,
+                tracking: PathBuf::from(req(&f, "tracking")?),
+                calib: PathBuf::from(req(&f, "calib")?),
+                map: PathBuf::from(req(&f, "map")?),
+                out: PathBuf::from(req(&f, "out")?),
+            })
         }
         "apply" => {
-            let (_, f) = flags(rest);
-            let a = applycmd::Args {
-                result: PathBuf::from(req(&f, "result")),
-                pid: f.get("pid").and_then(|v| v.parse().ok()),
-                dry_run: f.contains_key("dry-run"),
-            };
-            if let Err(e) = applycmd::run(&a) {
-                eprintln!("error: {e}");
-                std::process::exit(1);
-            }
+            let f = flags(rest, &["result", "pid"], &["dry-run"], 0..=0)?;
+            applycmd::run(&applycmd::Args {
+                result: PathBuf::from(req(&f, "result")?),
+                pid: pid(&f)?,
+                dry_run: f.flags.contains_key("dry-run"),
+            })
         }
         "stage-bounds" => {
-            let (_, f) = flags(rest);
-            let a = boundscmd::Args {
-                width: num(&f, "width", 2.0),
-                depth: num(&f, "depth", 2.0),
-                pid: f.get("pid").and_then(|v| v.parse().ok()),
-                file: f.get("file").map(PathBuf::from),
-            };
-            if let Err(e) = boundscmd::run(&a) {
-                eprintln!("error: {e}");
-                std::process::exit(1);
-            }
+            let f = flags(rest, &["width", "depth", "pid", "file"], &[], 0..=0)?;
+            boundscmd::run(&boundscmd::Args {
+                width: finite(&f, "width", None)?,
+                depth: finite(&f, "depth", None)?,
+                pid: pid(&f)?,
+                file: f.flags.get("file").map(PathBuf::from),
+            })
         }
         "setup" => {
-            let (pos, f) = flags(rest);
-            let sub = pos.first().map(String::as_str).unwrap_or("");
+            // Parse the subcommand separately so option allow-lists cannot be bypassed.
+            let sub = rest.first().map(String::as_str).unwrap_or("");
             match sub {
                 "capture" => {
-                    let a = setupcmd::CaptureArgs {
-                        map: PathBuf::from(req(&f, "map")),
-                        calib: PathBuf::from(req(&f, "calib")),
-                        frames: f.get("frames").map(PathBuf::from),
-                        ring: f.get("ring").map(PathBuf::from),
-                        apply: f.contains_key("apply"),
-                        floor: f.get("floor").and_then(|v| v.parse().ok()),
-                        width: f.get("width").and_then(|v| v.parse().ok()),
-                        depth: f.get("depth").and_then(|v| v.parse().ok()),
-                        seconds: num(&f, "seconds", 20.0),
-                        min_frames: num(&f, "min-frames", 3.0) as usize,
-                        stand_seconds: num(&f, "stand-seconds", 5.0),
-                        pid: f.get("pid").and_then(|v| v.parse().ok()),
-                    };
-                    if let Err(e) = setupcmd::capture(&a) {
-                        eprintln!("error: {e}");
-                        std::process::exit(1);
+                    let f = flags(
+                        &rest[1..],
+                        &[
+                            "map",
+                            "calib",
+                            "frames",
+                            "ring",
+                            "floor",
+                            "width",
+                            "depth",
+                            "seconds",
+                            "min-frames",
+                            "stand-seconds",
+                            "pid",
+                        ],
+                        &["apply"],
+                        0..=0,
+                    )?;
+                    let width = f
+                        .flags
+                        .get("width")
+                        .map(|_| finite(&f, "width", None))
+                        .transpose()?;
+                    let depth = f
+                        .flags
+                        .get("depth")
+                        .map(|_| finite(&f, "depth", None))
+                        .transpose()?;
+                    if width.is_some() != depth.is_some() {
+                        return Err("--width and --depth must be supplied together".into());
+                    }
+                    let seconds = ranged(
+                        finite(&f, "seconds", Some(20.0))?,
+                        "seconds",
+                        0.0,
+                        3600.0,
+                        false,
+                    )?;
+                    let stand_seconds = ranged(
+                        finite(&f, "stand-seconds", Some(5.0))?,
+                        "stand-seconds",
+                        0.0,
+                        300.0,
+                        false,
+                    )?;
+                    setupcmd::capture(&setupcmd::CaptureArgs {
+                        map: PathBuf::from(req(&f, "map")?),
+                        calib: PathBuf::from(req(&f, "calib")?),
+                        frames: f.flags.get("frames").map(PathBuf::from),
+                        ring: f.flags.get("ring").map(PathBuf::from),
+                        apply: f.flags.contains_key("apply"),
+                        floor: f
+                            .flags
+                            .get("floor")
+                            .map(|_| finite(&f, "floor", None))
+                            .transpose()?,
+                        width,
+                        depth,
+                        seconds,
+                        min_frames: integer(&f, "min-frames", Some(3))?,
+                        stand_seconds,
+                        pid: pid(&f)?,
+                    })
+                }
+                "show" | "clear" => {
+                    let f = flags(&rest[1..], &["map"], &[], 0..=0)?;
+                    let dir = PathBuf::from(req(&f, "map")?);
+                    if sub == "show" {
+                        setupcmd::show(&dir)
+                    } else {
+                        setupcmd::clear(&dir)
                     }
                 }
-                "show" => {
-                    let dir = PathBuf::from(req(&f, "map"));
-                    if let Err(e) = setupcmd::show(&dir) {
-                        eprintln!("error: {e}");
-                        std::process::exit(1);
-                    }
-                }
-                "clear" => {
-                    let dir = PathBuf::from(req(&f, "map"));
-                    if let Err(e) = setupcmd::clear(&dir) {
-                        eprintln!("error: {e}");
-                        std::process::exit(1);
-                    }
-                }
-                _ => usage(),
+                _ => Err("expected setup capture, setup show, or setup clear".into()),
             }
         }
         "live-build" => {
-            let (_, f) = flags(rest);
-            let a = livebuildcmd::Args {
-                out: PathBuf::from(req(&f, "out")),
-                calib: PathBuf::from(req(&f, "calib")),
-                frames: f.get("frames").map(PathBuf::from),
-                ring: f.get("ring").map(PathBuf::from),
-                seconds: num(&f, "seconds", 60.0),
-                min_dist: num(&f, "min-dist", 0.20),
-                min_angle: num(&f, "min-angle", 15.0),
-                min_points: num(&f, "min-points", 100.0) as usize,
-            };
-            if let Err(e) = livebuildcmd::run(&a) {
-                eprintln!("error: {e}");
-                std::process::exit(1);
-            }
+            let f = flags(
+                rest,
+                &[
+                    "out",
+                    "calib",
+                    "frames",
+                    "ring",
+                    "seconds",
+                    "min-dist",
+                    "min-angle",
+                    "min-points",
+                ],
+                &[],
+                0..=0,
+            )?;
+            livebuildcmd::run(&livebuildcmd::Args {
+                out: PathBuf::from(req(&f, "out")?),
+                calib: PathBuf::from(req(&f, "calib")?),
+                frames: f.flags.get("frames").map(PathBuf::from),
+                ring: f.flags.get("ring").map(PathBuf::from),
+                seconds: ranged(
+                    finite(&f, "seconds", Some(60.0))?,
+                    "seconds",
+                    0.0,
+                    3600.0,
+                    false,
+                )?,
+                min_dist: ranged(
+                    finite(&f, "min-dist", Some(0.20))?,
+                    "min-dist",
+                    0.0,
+                    100.0,
+                    true,
+                )?,
+                min_angle: ranged(
+                    finite(&f, "min-angle", Some(15.0))?,
+                    "min-angle",
+                    0.0,
+                    180.0,
+                    true,
+                )?,
+                min_points: integer(&f, "min-points", Some(100))?,
+            })
         }
         "live-apply" => {
-            let (_, f) = flags(rest);
-            let a = livecmd::Args {
-                map: PathBuf::from(req(&f, "map")),
-                calib: PathBuf::from(req(&f, "calib")),
-                frames: f.get("frames").map(PathBuf::from),
-                ring: f.get("ring").map(PathBuf::from),
-                apply: f.contains_key("apply"),
-                seconds: num(&f, "seconds", 6.0),
-                min_frames: num(&f, "min-frames", 3.0) as usize,
-                pid: f.get("pid").and_then(|v| v.parse().ok()),
-            };
-            if let Err(e) = livecmd::run(&a) {
-                eprintln!("error: {e}");
-                std::process::exit(1);
-            }
+            let f = flags(
+                rest,
+                &[
+                    "map",
+                    "calib",
+                    "frames",
+                    "ring",
+                    "seconds",
+                    "min-frames",
+                    "pid",
+                ],
+                &["apply"],
+                0..=0,
+            )?;
+            livecmd::run(&livecmd::Args {
+                map: PathBuf::from(req(&f, "map")?),
+                calib: PathBuf::from(req(&f, "calib")?),
+                frames: f.flags.get("frames").map(PathBuf::from),
+                ring: f.flags.get("ring").map(PathBuf::from),
+                apply: f.flags.contains_key("apply"),
+                seconds: ranged(
+                    finite(&f, "seconds", Some(6.0))?,
+                    "seconds",
+                    0.0,
+                    3600.0,
+                    false,
+                )?,
+                min_frames: integer(&f, "min-frames", Some(3))?,
+                pid: pid(&f)?,
+            })
         }
         "info" => {
-            let (pos, _) = flags(rest);
-            let path = pos.first().cloned().unwrap_or_else(|| usage());
-            let m = load(&path);
+            let f = flags(rest, &[], &[], 1..=1)?;
+            let m = load(&f.pos[0])?;
             println!("device:    {}", m.device_uid);
             println!("cameras:   {:?}", m.cams);
             println!("sessions:  {}", m.sessions);
             println!("keyframes: {}", m.keyframes.len());
             println!("points:    {}", m.points());
             println!("anchors:   {}", m.anchors.len());
+            Ok(())
         }
         "export" => {
-            let (pos, _) = flags(rest);
-            let path = pos.first().cloned().unwrap_or_else(|| usage());
-            let m = load(&path);
-            let json = m.export_json();
-            match pos.get(1) {
+            let f = flags(rest, &[], &[], 1..=2)?;
+            let json = load(&f.pos[0])?.export_json();
+            match f.pos.get(1) {
                 Some(p) => {
-                    if let Err(e) = std::fs::write(p, json) {
-                        eprintln!("error: {e}");
-                        std::process::exit(1);
-                    }
+                    runtime::atomic_write(Path::new(p), json)?;
                     println!("wrote {p}");
                 }
                 None => println!("{json}"),
             }
+            Ok(())
         }
-        _ => usage(),
+        _ => Err("missing or unknown command (use no arguments for usage)".into()),
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.is_empty() {
+        usage();
+    }
+    if let Err(e) = run(&args) {
+        eprintln!("error: {e}");
+        std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn strict_flags_reject_unknown_duplicate_and_missing_values() {
+        assert!(flags(&args(&["--widht", "2"]), &["width"], &[], 0..=0).is_err());
+        assert!(flags(&args(&["--width"]), &["width"], &[], 0..=0).is_err());
+        assert!(flags(
+            &args(&["--width", "2", "--width=3"]),
+            &["width"],
+            &[],
+            0..=0
+        )
+        .is_err());
+        assert!(flags(&args(&["--apply=true"]), &[], &["apply"], 0..=0).is_err());
+    }
+
+    #[test]
+    fn numeric_values_never_fall_back_or_accept_nonfinite() {
+        let f = flags(&args(&["--width", "nope"]), &["width"], &[], 0..=0).unwrap();
+        assert!(finite(&f, "width", Some(2.0)).is_err());
+        for bad in ["NaN", "inf", "-inf"] {
+            let f = flags(&args(&["--width", bad]), &["width"], &[], 0..=0).unwrap();
+            assert!(finite(&f, "width", Some(2.0)).is_err());
+        }
+        assert!(finite(&Parsed::default(), "width", None).is_err());
     }
 }

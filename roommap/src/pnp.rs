@@ -176,12 +176,6 @@ impl SplitMix64 {
     fn below(&mut self, n: usize) -> usize {
         ((u128::from(self.next_u64()) * n as u128) >> 64) as usize
     }
-
-    /// Uniform float in `[0, 1)`.
-    #[cfg(test)]
-    fn unit(&mut self) -> f64 {
-        (self.next_u64() >> 11) as f64 * (1.0 / 9_007_199_254_740_992.0)
-    }
 }
 
 /// Angle wrapped to `(-pi, pi]`.
@@ -245,17 +239,26 @@ impl Ray {
     fn cos_angle(&self, c: f64, s: f64, t: Vec3) -> Option<f64> {
         let v = self.offset(c, s, t);
         let n = norm(v);
-        (n > 1e-12).then(|| dot(self.d, v) / n)
+        if !n.is_finite() || n <= 1e-12 {
+            return None;
+        }
+        let cosine = dot(self.d, v) / n;
+        cosine.is_finite().then_some(cosine)
     }
 
     /// Angle between the observed and the predicted ray in radians (`inf` if undefined).
     fn angle(&self, c: f64, s: f64, t: Vec3) -> f64 {
         let v = self.offset(c, s, t);
         let n = norm(v);
-        if n.is_nan() || n <= 1e-12 {
+        if !n.is_finite() || n <= 1e-12 {
             return f64::INFINITY;
         }
-        norm(cross(self.d, v)).atan2(dot(self.d, v))
+        let angle = norm(cross(self.d, v)).atan2(dot(self.d, v));
+        if angle.is_finite() {
+            angle
+        } else {
+            f64::INFINITY
+        }
     }
 }
 
@@ -446,23 +449,24 @@ fn local_opt(rays: &[Ray], start: &Pose4, cos_thr: f64, huber_rad: f64) -> (Pose
     (pose, best)
 }
 
-/// Samples needed so that an all-inlier pair is drawn with probability `confidence`, for inlier ratio `w`.
-fn iterations_needed(w: f64, confidence: f64) -> usize {
+/// Samples needed to draw an all-inlier pair without replacement with probability `confidence`.
+fn iterations_needed(k: usize, m: usize, confidence: f64) -> usize {
     let conf = if confidence > 0.0 && confidence < 1.0 {
         confidence
     } else {
         0.999
     };
-    let w2 = (w * w).clamp(0.0, 1.0);
-    if w2 >= 1.0 - 1e-12 {
-        return 1;
-    }
-    if w2 <= 1e-12 {
+    if m < 2 || k < 2 {
         return usize::MAX;
     }
-    let k = ((1.0 - conf).ln() / (-w2).ln_1p()).ceil();
-    if k.is_finite() && k >= 1.0 {
-        k as usize
+    if k >= m {
+        return 1;
+    }
+    // One draw is an unordered pair sampled without replacement, not two independent draws with replacement.
+    let all_inlier = (k as f64 * (k - 1) as f64) / (m as f64 * (m - 1) as f64);
+    let n = ((1.0 - conf).ln() / (-all_inlier).ln_1p()).ceil();
+    if n.is_finite() && n >= 1.0 {
+        n as usize
     } else {
         usize::MAX
     }
@@ -473,9 +477,9 @@ fn iterations_needed(w: f64, confidence: f64) -> usize {
 /// Pairs of correspondences are drawn at random (all cameras together; invalid correspondences are skipped), each
 /// hypothesis is scored by the truncated angular error over all correspondences, and promising ones are polished on
 /// their inliers. The loop stops after `p.max_iters` samples or earlier once the iteration count implied by the best
-/// inlier ratio and `p.confidence` is reached (`log(1 - confidence) / log(1 - ratio^2)`). The winner is then refined on
-/// its inliers ([`refine`], Huber scale `p.thresh_deg`), the inliers are collected again, refined once more, and
-/// collected a last time for the report.
+/// inlier count and `p.confidence` is reached (`log(1 - confidence) / log(1 - k(k-1)/(m(m-1)))`). The winner is then
+/// refined on its inliers ([`refine`], Huber scale `p.thresh_deg`), the inliers are collected again, refined once more,
+/// and collected a last time for the report.
 ///
 /// Returns `None` if there are fewer than `p.min_inliers` valid correspondences, if no hypothesis is found or the
 /// final pose has fewer than `p.min_inliers` inliers, or if `p.thresh_deg` is not positive.
@@ -522,7 +526,7 @@ pub fn ransac(
             if best.is_some_and(|(_, b)| !polished.better_than(&b)) {
                 continue;
             }
-            needed = iterations_needed(polished.count as f64 / m as f64, p.confidence);
+            needed = iterations_needed(polished.count, m, p.confidence);
             best = Some((pose, polished));
         }
     }
@@ -588,7 +592,8 @@ pub fn residual_deg(c: &Corr, body_from_cam: &[Pose], r_tilt: &Mat3, pose: &Pose
 /// and invalid correspondences are ignored.
 ///
 /// Returns the refined pose (yaw wrapped to `(-pi, pi]`) and the RMS of the plain angular residuals in degrees over
-/// the valid entries (`NaN` if there are none, in which case the pose is `init`).
+/// the valid entries (`NaN` if there are none, in which case the pose is `init`). An undefined residual, such as a
+/// point at its camera centre, makes the RMS infinite rather than being silently excluded.
 pub fn refine(
     corrs: &[Corr],
     idx: &[usize],
@@ -605,15 +610,15 @@ pub fn refine(
     };
     let pose = refine_rays(&rays, init, huber_rad);
     let (s, c) = pose.yaw.sin_cos();
-    let (sum2, n) = rays
+    let sum2: f64 = rays
         .iter()
         .map(|r| r.angle(c, s, pose.t))
-        .filter(|a| a.is_finite())
-        .fold((0.0, 0usize), |(s2, n), a| (s2 + a * a, n + 1));
-    let rms = if n == 0 {
+        .map(|a| a * a)
+        .sum();
+    let rms = if rays.is_empty() {
         f64::NAN
     } else {
-        (sum2 / n as f64).sqrt().to_degrees()
+        (sum2 / rays.len() as f64).sqrt().to_degrees()
     };
     (pose, rms)
 }
@@ -630,7 +635,7 @@ fn linearize(ray: &Ray, c: f64, s: f64, t: Vec3) -> Option<Lin> {
     let y = sub(ray.x, t);
     let v = ray.offset(c, s, t);
     let nv = norm(v);
-    if nv.is_nan() || nv <= 1e-9 {
+    if !nv.is_finite() || nv <= 1e-9 {
         return None;
     }
     let vh = scale(v, 1.0 / nv);
@@ -650,11 +655,13 @@ fn linearize(ray: &Ray, c: f64, s: f64, t: Vec3) -> Option<Lin> {
             jr[k] = col[row];
         }
     }
-    Some(Lin {
+    let lin = Lin {
         r: cross(ray.d, vh),
         j,
         cos: dot(ray.d, vh),
-    })
+    };
+    (finite3(lin.r) && lin.cos.is_finite() && lin.j.iter().flatten().all(|v| v.is_finite()))
+        .then_some(lin)
 }
 
 fn huber(rn: f64, delta: f64) -> f64 {
@@ -680,10 +687,11 @@ fn robust_cost(rays: &[Ray], pose: &Pose4, delta: f64) -> f64 {
 fn linearize_cost(ray: &Ray, c: f64, s: f64, t: Vec3) -> Option<f64> {
     let v = ray.offset(c, s, t);
     let nv = norm(v);
-    if nv.is_nan() || nv <= 1e-9 || dot(ray.d, v) <= 0.0 {
+    if !nv.is_finite() || nv <= 1e-9 || dot(ray.d, v) <= 0.0 {
         return None;
     }
-    Some((norm(cross(ray.d, v)) / nv).min(1.0))
+    let residual = norm(cross(ray.d, v)) / nv;
+    residual.is_finite().then_some(residual.min(1.0))
 }
 
 fn normal_equations(rays: &[Ray], pose: &Pose4, delta: f64) -> ([[f64; 4]; 4], [f64; 4]) {
@@ -804,3 +812,89 @@ fn refine_rays(rays: &[Ray], init: &Pose4, huber_rad: f64) -> Pose4 {
     pose
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::geom::{normalize, IDENTITY};
+
+    #[test]
+    fn adaptive_stopping_uses_exact_without_replacement_probability() {
+        // k(k-1)/(m(m-1)) = 20*19/(100*99), which requires 177 draws at confidence 0.999.
+        assert_eq!(iterations_needed(20, 100, 0.999), 177);
+        assert_eq!(iterations_needed(20, 100, f64::NAN), 177);
+        assert_eq!(iterations_needed(100, 100, 0.999), 1);
+        assert_eq!(iterations_needed(2, 2, 0.999), 1);
+        assert_eq!(iterations_needed(1, 100, 0.999), usize::MAX);
+        assert_eq!(iterations_needed(0, 100, 0.999), usize::MAX);
+        assert_eq!(iterations_needed(2, 1, 0.999), usize::MAX);
+    }
+
+    #[test]
+    fn refinement_recovers_a_known_pose() {
+        let expected = Pose4 {
+            yaw: 0.3,
+            t: [0.4, -0.2, 0.7],
+        };
+        let pose = expected.to_pose(&IDENTITY);
+        let bearings = [
+            [-0.25, 0.1, 1.0],
+            [0.3, -0.15, 1.0],
+            [0.1, 0.25, 1.0],
+            [-0.3, -0.2, 1.0],
+            [0.0, 0.0, 1.0],
+            [0.4, 0.1, 1.0],
+        ];
+        let corrs: Vec<Corr> = bearings
+            .iter()
+            .enumerate()
+            .map(|(i, &bearing)| {
+                let bearing = normalize(bearing);
+                Corr {
+                    cam: 0,
+                    bearing,
+                    point: pose.apply(scale(bearing, 2.0 + i as f64 * 0.5)),
+                }
+            })
+            .collect();
+        let idx: Vec<usize> = (0..corrs.len()).collect();
+        let init = Pose4 {
+            yaw: 0.1,
+            t: [0.1, 0.0, -0.2],
+        };
+        let (actual, rms) = refine(&corrs, &idx, &[Pose::IDENTITY], &IDENTITY, &init, 0.0);
+        assert!(
+            (actual.yaw - expected.yaw).abs() < 1e-7,
+            "yaw {}",
+            actual.yaw
+        );
+        assert!(norm(sub(actual.t, expected.t)) < 1e-6, "t {:?}", actual.t);
+        assert!(rms < 1e-6, "RMS {rms}");
+    }
+
+    #[test]
+    fn refinement_rms_does_not_hide_an_infinite_residual() {
+        let corrs = [
+            Corr {
+                cam: 0,
+                bearing: [0.0, 0.0, 1.0],
+                point: [0.0, 0.0, 0.0],
+            },
+            Corr {
+                cam: 0,
+                bearing: [0.0, 0.0, 1.0],
+                point: [0.0, 0.0, 2.0],
+            },
+        ];
+        let init = Pose4::default();
+        assert!(residual_deg(&corrs[0], &[Pose::IDENTITY], &IDENTITY, &init).is_infinite());
+        assert_eq!(
+            residual_deg(&corrs[1], &[Pose::IDENTITY], &IDENTITY, &init),
+            0.0
+        );
+        let (_, rms) = refine(&corrs, &[0, 1], &[Pose::IDENTITY], &IDENTITY, &init, 1.0);
+        assert!(
+            rms.is_infinite(),
+            "RMS concealed an infinite residual: {rms}"
+        );
+    }
+}

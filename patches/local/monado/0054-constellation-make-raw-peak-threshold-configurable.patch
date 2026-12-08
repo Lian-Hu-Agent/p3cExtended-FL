@@ -1,0 +1,107 @@
+From 2563c7ae653ae6ebb053aef009403cde03eba8e2 Mon Sep 17 00:00:00 2001
+From: Lian-Hu-Agent <318825373+Lian-Hu-Agent@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 07:19:16 +0800
+Subject: [PATCH] pimax: make raw-peak threshold configurable
+
+---
+ .../src/device/constellation/blobs.rs         | 45 +++++++++++++++++--
+ 1 file changed, 42 insertions(+), 3 deletions(-)
+
+diff --git a/src/xrt/drivers/pimax_p3c/src/device/constellation/blobs.rs b/src/xrt/drivers/pimax_p3c/src/device/constellation/blobs.rs
+index ba46c00da..338903ef0 100644
+--- a/src/xrt/drivers/pimax_p3c/src/device/constellation/blobs.rs
++++ b/src/xrt/drivers/pimax_p3c/src/device/constellation/blobs.rs
+@@ -1,4 +1,4 @@
+-use crate::util::{option_bool, option_str};
++use crate::util::{option_bool, option_num, option_str};
+ 
+ use std::fs::File;
+ use std::io::{BufWriter, Write};
+@@ -9,14 +9,26 @@ use monado_sys::{t_blob_observation, t_blob_sink, t_blobwatch, t_constellation_t
+ /// The dump's format is what `scripts/led_layout.py` reads.
+ pub const BLOB_DUMP_ENV: &str = "PIMAX_BLOB_DUMP";
+ pub const RAW_PEAK_FALLBACK_ENV: &str = "CONSTELLATION_RAW_PEAK_FALLBACK";
++pub const RAW_PEAK_THRESHOLD_ENV: &str = "CONSTELLATION_RAW_PEAK_THRESHOLD";
+ 
+ /// The lenient (CV1) end of the Rift blobwatch's range, as the frames are near black apart
+ /// from the LEDs. `PIXEL_THRESHOLD` must match `auto_exposure::IR_LIT`.
+ const PIXEL_THRESHOLD: u8 = 0x50;
++// Best zero-removal point in the 2026-12-09 same-frame 40..120 threshold sweep.
++// This is deliberately separate from the ordinary blob threshold above.
++const DEFAULT_RAW_PEAK_THRESHOLD: u8 = 75;
+ const BLOB_REQUIRED_THRESHOLD: u8 = 0x40;
+ const MAX_MATCH_DIST_PX: f32 = 50.0;
+ const MAX_BLOB_WIDTH_PX: u16 = 50;
+ 
++fn raw_peak_threshold(value: i64) -> u8 {
++    if value <= 0 {
++        DEFAULT_RAW_PEAK_THRESHOLD
++    } else {
++        value.min(u8::MAX as i64) as u8
++    }
++}
++
+ pub type DumpFile = Arc<Mutex<BufWriter<File>>>;
+ 
+ pub fn open_dump() -> Option<DumpFile> {
+@@ -44,12 +56,14 @@ pub fn create_blobwatch(
+     camera_origin: *mut t_constellation_tracker_tracking_source,
+ ) -> *mut xrt_frame_sink {
+     let recovery = option_bool(RAW_PEAK_FALLBACK_ENV, false);
++    let requested_recovery_threshold = option_num(RAW_PEAK_THRESHOLD_ENV, DEFAULT_RAW_PEAK_THRESHOLD as i64);
++    let recovery_threshold = raw_peak_threshold(requested_recovery_threshold);
+     let params = t_rift_blobwatch_params {
+         pixel_threshold: PIXEL_THRESHOLD,
+         blob_required_threshold: BLOB_REQUIRED_THRESHOLD,
+         max_match_dist: MAX_MATCH_DIST_PX,
+         max_blob_width: MAX_BLOB_WIDTH_PX,
+-        recovery_pixel_threshold: if recovery { PIXEL_THRESHOLD } else { 0 },
++        recovery_pixel_threshold: if recovery { recovery_threshold } else { 0 },
+         camera_calibration: camera.calibration,
+         camera_origin,
+         camera_pose_in_origin: camera.pose_in_origin,
+@@ -63,8 +77,13 @@ pub fn create_blobwatch(
+     }
+     if recovery {
+         info!(
+-            "raw-peak fallback secondary observations on cam {cam}: threshold {PIXEL_THRESHOLD}, normal blobs unchanged"
++            "raw-peak fallback secondary observations on cam {cam}: threshold {recovery_threshold}, normal blobs unchanged"
+         );
++        if requested_recovery_threshold != recovery_threshold as i64 {
++            warn!(
++                "{RAW_PEAK_THRESHOLD_ENV}={requested_recovery_threshold} resolved to {recovery_threshold}; use 1..=255, or 0 for the default {DEFAULT_RAW_PEAK_THRESHOLD}"
++            );
++        }
+     }
+     let mut queued: *mut xrt_frame_sink = ptr::null_mut();
+     if !unsafe { u_sink_simple_queue_create(xfctx, frame_sink, &mut queued) } || queued.is_null() {
+@@ -74,6 +93,26 @@ pub fn create_blobwatch(
+     queued
+ }
+ 
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn raw_peak_threshold_is_bounded_and_preserves_the_default() {
++        assert_eq!(PIXEL_THRESHOLD, 80);
++        assert_eq!(DEFAULT_RAW_PEAK_THRESHOLD, 75);
++        assert_eq!(raw_peak_threshold(i64::MIN), DEFAULT_RAW_PEAK_THRESHOLD);
++        assert_eq!(raw_peak_threshold(-1), DEFAULT_RAW_PEAK_THRESHOLD);
++        assert_eq!(raw_peak_threshold(0), DEFAULT_RAW_PEAK_THRESHOLD);
++        assert_eq!(raw_peak_threshold(1), 1);
++        assert_eq!(raw_peak_threshold(PIXEL_THRESHOLD as i64), PIXEL_THRESHOLD);
++        assert_eq!(raw_peak_threshold(254), 254);
++        assert_eq!(raw_peak_threshold(255), 255);
++        assert_eq!(raw_peak_threshold(256), 255);
++        assert_eq!(raw_peak_threshold(i64::MAX), 255);
++    }
++}
++
+ #[repr(C)]
+ pub struct BlobTee {
+     base: t_blob_sink,
+-- 
+2.56.1
+

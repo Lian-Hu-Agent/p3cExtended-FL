@@ -45,6 +45,7 @@ requires) and the file was deleted after the last sync. Numbers are not reused.
 | `0020` | Turn the classification cap back on (`JUMP_SCALE_MAX_DEG=60`) after the split. |
 | `0022` | Compare a confirmed jump against the IMU **pose**, not the two turn magnitudes. `0015` tested `abs(optical_deg - gyro_deg)`, which passes a mirrored solve that turns almost as far as the hand about a different axis: the 2026-12-07 04:24 log accepts "20 cm / 158° over 3 exposures" and then refuses every solve at "163° from the IMU prediction". The residual `angle(prior, solve)` is the part the gyro does not explain; the accepted-jump log now prints it and the prior sigma. |
 | `0023` | Bound a confirmed jump that has **no fused prior** to `JUMP_NO_PRIOR_MAX_DEG` (90°). The 04:50 log accepts 11 such jumps at 92–177° with "IMU residual -1"; every one leaves the fusion 92–166° away from the pose it just accepted. A refusal is recoverable through the stuck rescue (which resets the fusion and seeds it from an independent solve after `ESCAPE_STUCK_S`); accepting an unverifiable leap is not. Set 0 to restore the old unbounded behaviour. |
+| `0058` | Default-off `JUMP_IMU_COMPENSATE`: carry only a pending jump's gyro rotation into the next independent exposure, leaving its position and every acceptance guard unchanged. On the 2026-12-09 high-gyro replay, the right hand's longest gap fell 679.6→599.6 ms; dropout count stayed 23. Also fixes replay's double LED-frame conversion and adds explicit full fast→slow/timing modes. |
 
 `0002` covers, in one patch:
 
@@ -134,6 +135,7 @@ option.
 | `CONSTELLATION_JUMP_CONFIRM_CM` / `_DEG` | 25 / 25 | hold a step this large |
 | `CONSTELLATION_JUMP_AGREE_CM` / `_DEG` | 5 / 5 | second-exposure agreement |
 | `CONSTELLATION_JUMP_GYRO_AGREE_DEG` | 30 | confirmed jump must match the gyro |
+| `CONSTELLATION_JUMP_IMU_COMPENSATE` | 0 | propagate only pending-jump gyro rotation between exposures (0058) |
 | `CONSTELLATION_JUMP_SCALE_MAX_DEG` | 60 | cap on the time-scaled limit |
 | `CONSTELLATION_JUMP_SCALE_SPEED_CM_S` | 800 | scaling rate |
 | `CONSTELLATION_JUMP_SCALE_RATE_DEG_S` | 2000 | scaling rate |

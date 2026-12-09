@@ -67,7 +67,7 @@ If you already run stock Envision and want to test `p3cExtended` (`pimax_p3c`) i
 | `docs/` | Detailed feature, configuration, dev-status, room-map, roadmap, and licence docs |
 
 ## Thanks
-- Huge thanks to **[Lian-Hu-Agent](https://github.com/Lian-Hu-Agent/p3cExtended-roommap)** (building on **[omarchyvr](https://github.com/laughtt/omarchyvr)**) for contributing the room mapping & relocalization pipeline (`roommap/`) and the controller jump-confirmation & damped dead-reckoning improvements.
+- Huge thanks to **[Lian-Hu-Agent](https://github.com/Lian-Hu-Agent/p3cExtended-FL)** (building on **[omarchyvr](https://github.com/laughtt/omarchyvr)**) for contributing the room mapping & relocalization pipeline (`roommap/`) and the controller jump-confirmation & damped dead-reckoning improvements.
 
 ## Licences
 Each component keeps its own licence (see [`docs/LICENSING.md`](docs/LICENSING.md) and [`sources.lock`](sources.lock)): Monado BSL-1.0, Basalt BSD-3-Clause, Envision AGPL-3.0, kernel patch GPL-2.0, NVIDIA patch MIT/GPL-2.0. No vendor firmware, SDK, or proprietary software is included.

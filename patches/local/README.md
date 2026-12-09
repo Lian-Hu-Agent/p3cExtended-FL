@@ -30,6 +30,7 @@ requires) and the file was deleted after the last sync. Numbers are not reused.
 | `0051` | Publish the head ring's orientation-valid relation flag in bit 1 (position stays bit 0), so room-map relocalization rejects samples whose gravity orientation is invalid instead of accepting any finite quaternion. |
 | `0052` | Always publish an even head-ring sequence after a completed write; the old alternating idle parity made roommap reject roughly half of all live-apply attempts as `head ring is being written`. |
 | `0053` | Keep clock conversion on the latest observation during skew-reset holdoff instead of publishing the stale pre-reset estimate for 30 ms. Prevents future timestamps during host stalls and USB catch-up; includes regression tests for stalls, outliers, and roundtrip conversion. |
+| `0057` | Make the raw-peak fallback pixel threshold configurable via `CONSTELLATION_RAW_PEAK_THRESHOLD` (default 75). 75 is the best zero-removal point in the 2026-12-09 same-frame 40–120 threshold sweep; `0` restores the default, `1`–`255` overrides. |
 
 ### Constellation — jump / escape guards
 
@@ -162,6 +163,7 @@ option.
 | `CONSTELLATION_RESCUE_MARGIN_PX` | 2 | |
 | `CONSTELLATION_RESCUE_MAX_PER_S` | 20 | |
 | `CONSTELLATION_DEAD_RECKON_MIN_CM` / `_MAX_CM` | 5 / 15 | speed-adaptive coast radius; `_MAX_CM=0` disables the clamp |
+| `CONSTELLATION_RAW_PEAK_THRESHOLD` | 75 | raw-peak fallback pixel threshold (0057); `0` = default |
 | `PIMAX_ROOMMAP_IR_FRAMES` | 0 | IR frame tap (0004) |
 | `CONSTELLATION_SLOW_PROFILE` | 0 | per-stage slow-path profiling (0054) |
 | `CONSTELLATION_P3P_CACHE` | 0 | reuse P3P results when only the fourth pair changes (0055) |

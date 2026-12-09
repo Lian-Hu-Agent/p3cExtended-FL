@@ -13,7 +13,7 @@ order, and aborts if one does not apply:
 
 ## Consolidated Monado series
 
-The former 57-file Monado series is consolidated into five patches, applied in
+The former 57-file Monado series is consolidated into seven patches, applied in
 filename order on top of Monado commit
 `827b103c24f82f45528493396d9b4b3606c4de14`:
 
@@ -23,7 +23,9 @@ filename order on top of Monado commit
 | `0002-pimax-p3c-capture-and-runtime.patch` | Pimax P3C haptics and calibrated grip, visual/IR capture and runtime diagnostics, and head-anchor publication. |
 | `0003-clock-reset-holdoff.patch` | Current-timeline clock conversion during skew-reset holdoff, with regression tests. |
 | `0004-constellation-tests-and-replay.patch` | Constellation recovery tests and the deterministic offline replay executable. |
+| `0005-constellation-fast-motion-recovery.patch` | Enables the replay-validated fast-motion combination by default: immediate deep search, bounded temporal retries, covariance-gated few-point matches and guarded rescue after slow-search failure. Three recorded A/B comparisons reduce gap count/time without adding IMU-inconsistent rotation. |
 | `0006-hmd-clock-stall-recovery.patch` | Recover HMD tracking after host stalls without accumulating clock offset; includes clock-gate and camera-timestamp regression tests. |
+| `0007-constellation-multiview-recovery.patch` | After a cross-camera seed is refused, jointly optimize both same-exposure views using their native LED correspondences. Supports guarded single-ray recovery without replacing the complete pose history; includes synthetic multi-view tests and raw-IR blobwatch replay. |
 
 The complete series has been replayed cleanly against the pin above and the
 result verified byte-identical to the verified ported tree.
@@ -185,13 +187,21 @@ option.
 | `PIMAX_ROOMMAP_IR_FRAMES` | 0 | IR frame tap (0004) |
 | `CONSTELLATION_SLOW_PROFILE` | 0 | per-stage slow-path profiling (0054) |
 | `CONSTELLATION_P3P_CACHE` | 0 | reuse P3P results when only the fourth pair changes (0055) |
+| `CONSTELLATION_DEEP_SEARCH_DELAY_MS` / `_MIN_FAILS` | 0 / 1 | deep search starts after the first shallow failure (0005) |
+| `CONSTELLATION_TEMPORAL_HYPOTHESES` | 1 | bounded IMU-carried optical candidate retries (0005) |
+| `CONSTELLATION_FEW_POINT_PRIOR` | 1 | well-spread 3–4 LED matches still require the covariance gate (0005; 0 = legacy) |
+| `CONSTELLATION_RESCUE_AFTER_SLOW_FAILURE` | 1 | strict independent rescue after slow-search failure (0005) |
+| `CONSTELLATION_RESCUE_CANDIDATE_GUARDS` | 1 | per-candidate ownership and freshness checks (0005) |
+| `CONSTELLATION_MULTICAM_JOINT` | 1 | joint same-exposure refinement after the ordinary cross-camera seed is refused (0007) |
+| `CONSTELLATION_MULTICAM_JOINT_MIN_BLOBS` | 1 | current-view minimum; a single ray requires a full sibling view and >=5 total points (0007; 2 = stricter) |
+| `CONSTELLATION_MULTICAM_JOINT_MAX_REPROJ_PX` | 3 | maximum per-view RMS after joint refinement (0007) |
 
 ## Adding a patch
 
 1. Take the next free number; never renumber existing files (the history and this
    index refer to them). Order matters: the PKGBUILD applies them by name.
 2. Verify on a clean worktree of the pinned Monado
-   (`646158779e4708332a5a206beeabe16f0954c07e`):
+   (`827b103c24f82f45528493396d9b4b3606c4de14`):
    `git apply --check <patch>`, then apply the whole series in order.
 3. Update this file: one line in the index, plus any option in the table.
 

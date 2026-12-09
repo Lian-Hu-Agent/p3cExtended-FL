@@ -4,11 +4,11 @@ Date: Wed, 9 Dec 2026 07:19:16 +0800
 Subject: [PATCH] pimax: make raw-peak threshold configurable
 
 ---
- .../src/device/constellation/blobs.rs         | 45 +++++++++++++++++--
- 1 file changed, 42 insertions(+), 3 deletions(-)
+ .../src/device/constellation/blobs.rs         | 46 +++++++++++++++++--
+ 1 file changed, 43 insertions(+), 3 deletions(-)
 
 diff --git a/src/xrt/drivers/pimax_p3c/src/device/constellation/blobs.rs b/src/xrt/drivers/pimax_p3c/src/device/constellation/blobs.rs
-index ba46c00da..338903ef0 100644
+index ba46c00da..652cbd028 100644
 --- a/src/xrt/drivers/pimax_p3c/src/device/constellation/blobs.rs
 +++ b/src/xrt/drivers/pimax_p3c/src/device/constellation/blobs.rs
 @@ -1,4 +1,4 @@
@@ -44,11 +44,12 @@ index ba46c00da..338903ef0 100644
  pub type DumpFile = Arc<Mutex<BufWriter<File>>>;
  
  pub fn open_dump() -> Option<DumpFile> {
-@@ -44,12 +56,14 @@ pub fn create_blobwatch(
+@@ -44,12 +56,15 @@ pub fn create_blobwatch(
      camera_origin: *mut t_constellation_tracker_tracking_source,
  ) -> *mut xrt_frame_sink {
      let recovery = option_bool(RAW_PEAK_FALLBACK_ENV, false);
-+    let requested_recovery_threshold = option_num(RAW_PEAK_THRESHOLD_ENV, DEFAULT_RAW_PEAK_THRESHOLD as i64);
++    let requested_recovery_threshold =
++        option_num(RAW_PEAK_THRESHOLD_ENV, DEFAULT_RAW_PEAK_THRESHOLD as i64);
 +    let recovery_threshold = raw_peak_threshold(requested_recovery_threshold);
      let params = t_rift_blobwatch_params {
          pixel_threshold: PIXEL_THRESHOLD,
@@ -60,7 +61,7 @@ index ba46c00da..338903ef0 100644
          camera_calibration: camera.calibration,
          camera_origin,
          camera_pose_in_origin: camera.pose_in_origin,
-@@ -63,8 +77,13 @@ pub fn create_blobwatch(
+@@ -63,8 +78,13 @@ pub fn create_blobwatch(
      }
      if recovery {
          info!(
@@ -75,7 +76,7 @@ index ba46c00da..338903ef0 100644
      }
      let mut queued: *mut xrt_frame_sink = ptr::null_mut();
      if !unsafe { u_sink_simple_queue_create(xfctx, frame_sink, &mut queued) } || queued.is_null() {
-@@ -74,6 +93,26 @@ pub fn create_blobwatch(
+@@ -74,6 +94,26 @@ pub fn create_blobwatch(
      queued
  }
  

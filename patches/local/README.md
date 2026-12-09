@@ -13,7 +13,7 @@ order, and aborts if one does not apply:
 
 ## Consolidated Monado series
 
-The former 57-file Monado series is consolidated into four patches, applied in
+The former 57-file Monado series is consolidated into five patches, applied in
 filename order on top of Monado commit
 `827b103c24f82f45528493396d9b4b3606c4de14`:
 
@@ -23,6 +23,7 @@ filename order on top of Monado commit
 | `0002-pimax-p3c-capture-and-runtime.patch` | Pimax P3C haptics and calibrated grip, visual/IR capture and runtime diagnostics, and head-anchor publication. |
 | `0003-clock-reset-holdoff.patch` | Current-timeline clock conversion during skew-reset holdoff, with regression tests. |
 | `0004-constellation-tests-and-replay.patch` | Constellation recovery tests and the deterministic offline replay executable. |
+| `0006-hmd-clock-stall-recovery.patch` | Recover HMD tracking after host stalls without accumulating clock offset; includes clock-gate and camera-timestamp regression tests. |
 
 The complete series has been replayed cleanly against the pin above and the
 result verified byte-identical to the verified ported tree.
@@ -44,6 +45,7 @@ calibration evidence and tunables remain applicable.
 | `0052` | Always publish an even head-ring sequence after a completed write; the old alternating idle parity made roommap reject roughly half of all live-apply attempts as `head ring is being written`. |
 | `0053` | Keep clock conversion on the latest observation during skew-reset holdoff instead of publishing the stale pre-reset estimate for 30 ms. Prevents future timestamps during host stalls and USB catch-up; includes regression tests for stalls, outliers, and roundtrip conversion. |
 | `0057` | Make the raw-peak fallback pixel threshold configurable via `CONSTELLATION_RAW_PEAK_THRESHOLD` (default 75). 75 is the best zero-removal point in the 2026-12-09 same-frame 40–120 threshold sweep; `0` restores the default, `1`–`255` overrides. |
+| `0060` | Keep the last good HMD clock base while delayed reports drain after a host stall instead of rebasing onto them. During clock-reset holdoff, publish a lower skew immediately but do not raise it for a transient delayed observation. Prevents repeated stalls from starving SLAM with future-dated camera frames; adds host-stall/USB-catchup and camera-future-timestamp regression tests. |
 
 ### Constellation — jump / escape guards
 

@@ -103,6 +103,8 @@ requires) and the file was deleted after the last sync. Numbers are not reused.
 | `0008` | Count the gyro veto into the reject streak. The veto runs before the prior-gate bookkeeping, so refusals never advanced it and the documented stand-down was unreachable — the 08:48 log vetoed 117–120° forever and the device disappeared. |
 | `0009` | Log the two angles the veto compares. |
 | `0010` | Once a second, log how far the optical solve and the IMU propagation each moved from the last accepted fix; any disagreement is the fusion's own error, readable even with the veto off. |
+| `0054` | Add default-off `CONSTELLATION_SLOW_PROFILE` counters for ordinary/raw search, cross-camera, rescue and `pushPose`: calls, candidates/accepts, total/max time and P3P work counters. |
+| `0056` | Add a non-installed deterministic replay executable using recorded blobs, real controller IMU and calibration; restores optional raw-peak sidecars by exposure and camera. |
 
 ### Envision
 
@@ -115,6 +117,7 @@ requires) and the file was deleted after the last sync. Numbers are not reused.
 | Patch | What it does |
 |---|---|
 | `0021` | Do not queue a sample to the slow thread when fewer than 3 blobs are unclaimed. `correspondence_search.c` ignores blobs labelled for another device (nothing sets `CS_FLAG_MATCH_ALL_BLOBS`), so when the fast path gave every blob to the other controller the slow search cannot succeed; queueing it only makes the slow thread drop the next sample, which may be the one with a usable ring. The 01:44 log has 494 `Dropping slow sample` over 1522 s (peak 38/s, one 4.3 s run) and accepted-fix gaps of 0.2-2.2 s in the same windows. |
+| `0055` | Add default-off `CONSTELLATION_P3P_CACHE`: reuse exact double-precision P3P results when consecutive quadruples share the first three LED/blob pointers. Invalidate on new blobs and each public search; fourth-point checks and all acceptance guards still run. Ordinary and raw replay CSVs stayed byte-identical while processing time fell about 20%. |
 
 ## Tunables
 
@@ -160,6 +163,8 @@ option.
 | `CONSTELLATION_RESCUE_MAX_PER_S` | 20 | |
 | `CONSTELLATION_DEAD_RECKON_MIN_CM` / `_MAX_CM` | 5 / 15 | speed-adaptive coast radius; `_MAX_CM=0` disables the clamp |
 | `PIMAX_ROOMMAP_IR_FRAMES` | 0 | IR frame tap (0004) |
+| `CONSTELLATION_SLOW_PROFILE` | 0 | per-stage slow-path profiling (0054) |
+| `CONSTELLATION_P3P_CACHE` | 0 | reuse P3P results when only the fourth pair changes (0055) |
 
 ## Adding a patch
 

@@ -1,0 +1,692 @@
+constellation: unstick startup recovery from a stale IMU prior
+
+A confirmed jump refused by CONSTELLATION_JUMP_NO_PRIOR_MAX_DEG did not advance
+the rejection run. With no fused prior, rescueSearchBest also refused every
+candidate until ignore_imu was set, but ignore_imu depended on that same missing
+rejection history. The two startup guards could therefore wait for each other
+indefinitely. The confirmed-jump gyro-residual refusal had the same accounting
+gap after the all-solve IMU veto had passed or stood down.
+
+Count both final refusals and include the current exposure in the rejection age
+returned to pushPose. Also use the last accepted optical pose to recognize a
+stuck device when ordinary/deep search produces no candidate and pushPose is
+never reached. Once ESCAPE_STUCK_S=2 has elapsed, offer a strictly validated,
+prior-independent rescue after slow-search failure. The existing opt-in early
+rescue and normal short-occlusion behavior are unchanged.
+
+The stuck path deliberately stops trusting the old IMU orientation only after
+the existing timeout; candidate quality, final observation, ownership and
+cross-camera checks remain active. Add state-machine regressions plus an
+end-to-end six-LED test which proves that the timed-out frame executes rescue,
+accepts the correct pose, resets fusion and then publishes a valid fused pose
+after the next IMU interval and confirming optical keyframe.
+--- a/src/xrt/tracking/constellation/t_constellation_tracker.cpp
++++ b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
+@@ -487,6 +487,19 @@
+ 	return out_num_blobs;
+ }
+ 
++bool
++device_needs_stuck_rescue(Device *device, timepoint_ns timestamp_ns)
++{
++	const int64_t stuck_s = debug_get_num_option_constellation_escape_stuck_s();
++	if (stuck_s <= 0) {
++		return false;
++	}
++	std::unique_lock<os::Mutex> lock(device->data_lock);
++	const auto &last = device->locked_data.last_known_pose;
++	return last.has_value() && timestamp_ns >= last->timestamp_ns &&
++	       timestamp_ns - last->timestamp_ns >= stuck_s * U_TIME_1S_IN_NS;
++}
++
+ enum DeviceTraceFlag : uint32_t
+ {
+ 	TRACE_GAP_LOCK = 1u << 0,
+@@ -2714,9 +2727,7 @@
+ 		this->shallow_searches_failed.store(0);
+ 	}
+ 
+-	if (debug_get_bool_option_constellation_rescue_after_slow_failure() &&
+-	    debug_get_bool_option_constellation_rescue_candidate_guards() &&
+-	    debug_get_bool_option_constellation_rescue_search()) {
++	if (debug_get_bool_option_constellation_rescue_search()) {
+ 		for (uint32_t device_iter = 0; device_iter < device_count; device_iter++) {
+ 			Device *device = devices[device_iter];
+ 			if (!device->enabled.load()) {
+@@ -2730,13 +2741,19 @@
+ 			}
+ 			/*
+ 			 * No accepted candidate means pushPose may never have run, so its rescue fallbacks cannot run either.
+-			 * Deep-delay skips are intentionally eligible: those dominate the reproduced short gaps. A camera
+-			 * skipped only because another camera saw the device recently stays skipped to avoid redundant work.
+-			 * Use strict validation for IMU presence and post-mark ownership checks in addition to candidate guards,
+-			 * the four-observation floor and cross-camera consistency. found_pose records success; the common
+-			 * slow-processing cleanup below clears needs_slow_processing for either outcome.
++			 * Keep the opt-in early experiment unchanged, but always offer a strictly validated rescue once no
++			 * optical pose has been accepted for ESCAPE_STUCK_S. At that point a stale prior may be the reason
++			 * both ordinary and deep search have no candidate, so the stuck call must be allowed to ignore it.
++			 * Deep-delay skips remain eligible. A camera skipped because another camera recently accepted the
++			 * device stays skipped, and a newer last-known pose also makes the stuck test false.
+ 			 */
+-			this->rescueDevicePose(sample, *device_state.value(), device, false, true);
++			const bool stuck = device_needs_stuck_rescue(device, sample.timestamp_ns);
++			const bool early = debug_get_bool_option_constellation_rescue_after_slow_failure() &&
++			                   debug_get_bool_option_constellation_rescue_candidate_guards();
++			if (!early && !stuck) {
++				continue;
++			}
++			this->rescueDevicePose(sample, *device_state.value(), device, stuck, true);
+ 		}
+ 	}
+ 
+@@ -3288,7 +3305,7 @@
+  *
+  * Returns true to accept the solve, false to leave the device on its prior for this frame.
+  */
+-static bool
++bool
+ jump_confirmation_accepts(ConstellationTracker *tracker,
+                           const CameraSample &sample,
+                           Device *device,
+@@ -3299,10 +3316,10 @@
+                           uint32_t matched_blobs,
+                           bool reacquire,
+                           bool prior_untrusted,
+-                          bool *out_imu_vetoed,
++                          bool *out_recovery_rejected,
+                           bool *out_jump_candidate)
+ {
+-	*out_imu_vetoed = false;
++	*out_recovery_rejected = false;
+ 	*out_jump_candidate = false;
+ 
+ 	const float jump_cm = (float)debug_get_num_option_constellation_jump_confirm_cm();
+@@ -3494,7 +3511,7 @@
+ 					                               Txr_world_device.orientation),
+ 					        sample.timestamp_ns);
+ 				}
+-				*out_imu_vetoed = true;
++				*out_recovery_rejected = true;
+ 				return false;
+ 			}
+ 		}
+@@ -3631,6 +3648,10 @@
+ 			        "to corroborate it (limit %" PRIi64 " deg) at ts %" PRIi64,
+ 			        k, (int)device->id, moved_deg, no_prior_max_deg, sample.timestamp_ns);
+ 		}
++		// This is a final refusal, not another pending exposure. Let the stuck rescue's clock advance: with no
++		// prior, rescueSearchBest cannot pass its normal IMU test, so leaving the streak at zero would make the
++		// no-prior bound and the rescue wait for each other forever.
++		*out_recovery_rejected = true;
+ 		return false;
+ 	}
+ 	/*
+@@ -3664,6 +3685,9 @@
+ 				        k, (int)device->id, imu_residual_deg, gyro_agree_deg, optical_deg, gyro_deg,
+ 				        sample.timestamp_ns);
+ 			}
++			// The earlier all-solve veto may already have stood down. Count this stricter confirmation veto too,
++			// otherwise a persistent 30-60 degree residual can never reach the prior-independent stuck rescue.
++			*out_recovery_rejected = true;
+ 			return false;
+ 		}
+ 	}
+@@ -3678,7 +3702,7 @@
+ 	return true;
+ }
+ 
+-static bool
++bool
+ prior_gate_accepts(ConstellationTracker *tracker,
+                    const CameraSample &sample,
+                    const DeviceState &device_state,
+@@ -3688,11 +3712,11 @@
+                    const std::optional<xrt_pose> &Txr_world_origin,
+                    uint32_t matched_blobs,
+                    double rms_px,
+-                   bool *out_imu_vetoed,
++                   bool *out_recovery_rejected,
+                    bool *out_jump_candidate,
+                    int64_t *out_reject_span_ns)
+ {
+-	*out_imu_vetoed = false;
++	*out_recovery_rejected = false;
+ 	*out_jump_candidate = false;
+ 
+ 	if (t_constellation_upstream_profile()) {
+@@ -3826,14 +3850,18 @@
+ 	if (!jump_confirmation_accepts(tracker, sample, device, Txr_world_device, device_state.Txr_world_device_prior,
+ 	                               device_state.prior_rot_sigma_deg, Txr_world_origin, matched_blobs, reacquire,
+ 	                               prior_untrusted || streak_rejects >= kRejectEscapeCount || veto_standdown,
+-	                               out_imu_vetoed, out_jump_candidate)) {
+-		if (*out_imu_vetoed) {
++	                               out_recovery_rejected, out_jump_candidate)) {
++		if (*out_recovery_rejected) {
+ 			std::lock_guard<std::mutex> lock(streak_mutex);
+ 			RejectStreak &st = streaks[lost_slot];
+ 			if (st.rejects == 0) {
+ 				st.first_reject_ns = sample.timestamp_ns;
+ 			}
+ 			st.rejects++;
++			// Include this exposure in the age returned to pushPose. Otherwise the rescue that should ignore a
++			// deadlocked IMU prior is always one refused exposure late, and a sparse solve stream may never get
++			// another chance.
++			*out_reject_span_ns = sample.timestamp_ns - st.first_reject_ns;
+ 		}
+ 		return false;
+ 	}
+@@ -4341,7 +4369,7 @@
+ 		Txr_world_origin = mosaic->getTrackingOriginPose(camera_sample.timestamp_ns);
+ 	}
+ 
+-	bool imu_vetoed = false;
++	bool recovery_rejected = false;
+ 	bool jump_candidate = false;
+ 	const bool rescue_enabled = allow_rescue && debug_get_bool_option_constellation_rescue_search();
+ 	int64_t reject_span_ns = 0;
+@@ -4379,7 +4407,7 @@
+ 	                        Txr_world_origin, score.matched_blobs,
+ 	                        score.matched_blobs > 0 ? std::sqrt(score.reprojection_error / score.matched_blobs)
+ 	                                                : 0.0,
+-	                        &imu_vetoed, &jump_candidate, &reject_span_ns)) {
++	                        &recovery_rejected, &jump_candidate, &reject_span_ns)) {
+ 		restore_rejected_blobs();
+ 		/*
+ 		 * The prior gate refused the fast-path solve (not only the gyro veto): its correspondence was seeded by
+@@ -4394,7 +4422,8 @@
+ 			 * so the answer comes from the observation alone.
+ 			 */
+ 			const int64_t stuck_s = debug_get_num_option_constellation_escape_stuck_s();
+-			const bool stuck = stuck_s > 0 && reject_span_ns >= stuck_s * U_TIME_1S_IN_NS;
++			const bool stuck = (stuck_s > 0 && reject_span_ns >= stuck_s * U_TIME_1S_IN_NS) ||
++			                   device_needs_stuck_rescue(device, camera_sample.timestamp_ns);
+ 			if (this->rescueDevicePose(camera_sample, device_state, device, stuck)) {
+ 				return true;
+ 			}
+--- a/src/xrt/tracking/constellation/t_constellation_tracker_internal.hpp
++++ b/src/xrt/tracking/constellation/t_constellation_tracker_internal.hpp
+@@ -597,6 +597,39 @@
+ 	pushImu(const xrt_imu_sample &sample);
+ };
+ 
++//! True once no optical pose has been accepted for ESCAPE_STUCK_S; late/out-of-order samples do not qualify.
++bool
++device_needs_stuck_rescue(Device *device, timepoint_ns timestamp_ns);
++
++// Internal entry points exercised directly by the startup-recovery regression test.
++bool
++jump_confirmation_accepts(ConstellationTracker *tracker,
++                          const CameraSample &sample,
++                          Device *device,
++                          const xrt_pose &Txr_world_device,
++                          const std::optional<xrt_pose> &Txr_world_device_prior,
++                          float prior_rot_sigma_deg,
++                          const std::optional<xrt_pose> &Txr_world_origin,
++                          uint32_t matched_blobs,
++                          bool reacquire,
++                          bool prior_untrusted,
++                          bool *out_recovery_rejected,
++                          bool *out_jump_candidate);
++
++bool
++prior_gate_accepts(ConstellationTracker *tracker,
++                   const CameraSample &sample,
++                   const DeviceState &device_state,
++                   Device *device,
++                   const xrt_pose &Tcv_cam_device,
++                   struct camera_model *cam_model,
++                   const std::optional<xrt_pose> &Txr_world_origin,
++                   uint32_t matched_blobs,
++                   double rms_px,
++                   bool *out_recovery_rejected,
++                   bool *out_jump_candidate,
++                   int64_t *out_reject_span_ns);
++
+ struct ConstellationTracker : public util::FrameNodeBase<ConstellationTracker>
+ {
+ public: // Fields
+--- a/tests/CMakeLists.txt
++++ b/tests/CMakeLists.txt
+@@ -68,7 +68,7 @@
+ endif()
+ if(XRT_MODULE_CONSTELLATION_TRACKING)
+ 	list(APPEND tests tests_constellation_quaternion_manifold tests_constellation_raw_peak_recovery
+-	     tests_constellation_temporal_hypotheses tests_constellation_few_point)
++	     tests_constellation_temporal_hypotheses tests_constellation_few_point tests_constellation_recovery)
+ endif()
+ 
+ foreach(testname ${tests})
+@@ -153,6 +153,22 @@
+ 			aux_math
+ 			aux_tracking
+ 		)
++	target_link_libraries(
++		tests_constellation_recovery
++		PRIVATE
++			xrt-interfaces
++			xrt-external-bigceres
++			xrt-external-cjson
++			constellation
++			tracking-includes
++			aux_glue
++			aux_math
++			aux_os
++			aux_tracking
++			aux_util
++			aux_util_scribble
++			Eigen3::Eigen
++		)
+ 	add_executable(constellation_replay constellation_replay.cpp)
+ 	target_link_libraries(
+ 		constellation_replay
+--- a/tests/tests_constellation_recovery.cpp
++++ b/tests/tests_constellation_recovery.cpp
+@@ -0,0 +1,408 @@
++// Copyright 2026, Collabora, Ltd.
++// SPDX-License-Identifier: BSL-1.0
++/*! @file Regression tests for startup recovery from a stale controller prior. */
++
++#include "constellation/t_constellation_tracker_internal.hpp"
++#include "catch_amalgamated.hpp"
++
++#include <cmath>
++#include <cstdlib>
++#include <tuple>
++
++using namespace xrt::tracking::constellation;
++
++namespace {
++
++constexpr int64_t kMs = 1000 * 1000;
++constexpr int64_t kBaseNs = 1000 * kMs;
++
++xrt_pose
++rotated_z(float degrees)
++{
++	xrt_pose pose = XRT_POSE_IDENTITY;
++	const float half = degrees * (float)M_PI / 360.0f;
++	pose.orientation.z = std::sin(half);
++	pose.orientation.w = std::cos(half);
++	return pose;
++}
++
++xrt_imu_noise_calibration
++imu_calibration()
++{
++	return {
++	    .nominal_sample_interval_ns = 2 * kMs,
++	    .gyro =
++	        {
++	            .noise_density = 3.1622777e-4,
++	            .scale_factor_noise_density = 9.1287093e-5,
++	            .cross_axis_noise_density = 9.1287093e-5,
++	            .axis_saturation = 67.719,
++	            .saturated_noise_density = 0.25,
++	            .bias_random_walk = 1e-4,
++	            .bias_initial_sigma = 2e-4,
++	        },
++	    .accel =
++	        {
++	            .noise_density = 1.5811388e-3,
++	            .scale_factor_noise_density = 9.1287093e-5,
++	            .cross_axis_noise_density = 9.1287093e-5,
++	            .axis_saturation = 304.40,
++	            .saturated_noise_density = 2.5,
++	            .bias_random_walk = 1e-3,
++	            .bias_initial_sigma = 1.5e-3,
++	        },
++	    .accel_scale_random_walk = 1e-5,
++	    .accel_scale_initial_sigma = 0.05,
++	};
++}
++
++void
++stub_push_sample(t_constellation_tracker_device *, t_constellation_tracker_sample *)
++{}
++
++void
++stub_mark_blob(t_blobwatch *, const t_blob_observation *, t_constellation_device_id_t)
++{}
++
++void
++stub_destroy_blobwatch(t_blobwatch *)
++{}
++
++t_constellation_tracker_params
++make_tracker_params(bool with_camera)
++{
++	t_constellation_tracker_params params = {
++	    .flags = T_CONSTELLATION_TRACKER_FLAGS_DETERMINISTIC,
++	    .mosaics = {},
++	    .num_mosaics = with_camera ? 1u : 0u,
++	};
++	if (!with_camera) {
++		return params;
++	}
++	auto &mosaic = params.mosaics[0];
++	mosaic.tracking_origin = nullptr; // A fixed identity tracking origin.
++	mosaic.tracking_origin_gravity_m_s2 = MATH_GRAVITY_M_S2;
++	mosaic.num_cameras = 1;
++	auto &camera = mosaic.cameras[0];
++	camera.calibration.image_size_pixels = {640, 480};
++	t_camera_calibration_fill_intrinsics(&camera.calibration, 300.0, 300.0, 320.0, 240.0);
++	camera.calibration.distortion_model = T_DISTORTION_PINHOLE;
++	camera.pose_in_origin = XRT_POSE_IDENTITY;
++	camera.has_concrete_pose = true;
++	return params;
++}
++
++struct Fixture
++{
++	static constexpr uint32_t kNumLeds = 6;
++	t_constellation_tracker_led leds[kNumLeds]{};
++	t_constellation_tracker_led_model led_model{};
++	t_constellation_tracker_device stub_device{};
++	t_blobwatch blobwatch{};
++	t_constellation_tracker_params tracker_params{};
++	ConstellationTracker tracker;
++	Device *device{nullptr};
++	Camera *camera{nullptr};
++
++	explicit Fixture(bool with_camera = false)
++	    : tracker_params(make_tracker_params(with_camera)), tracker(&tracker_params)
++	{
++		// A non-uniform ring makes the correct gap-pattern run distinct from every shifted/reversed run.
++		constexpr float angles_deg[kNumLeds] = {0.0f, 47.0f, 113.0f, 181.0f, 249.0f, 307.0f};
++		for (uint32_t i = 0; i < kNumLeds; i++) {
++			const float angle = angles_deg[i] * (float)M_PI / 180.0f;
++			const float radius = 0.045f + 0.002f * (float)i;
++			const float x = radius * std::cos(angle);
++			const float y = radius * std::sin(angle);
++			const float z = (i & 1u) != 0 ? 0.001f : 0.0f;
++			leds[i].id = (t_constellation_led_id_it)i;
++			// Device's constructor converts this OpenXR model into the OpenCV frame used by Camera.
++			leds[i].position = {x, -y, -z};
++			leds[i].normal = {0.0f, 0.0f, 1.0f};
++			leds[i].radius_m = 0.004f;
++			leds[i].visibility_angle = 1.5f;
++		}
++		led_model.leds = leds;
++		led_model.led_count = kNumLeds;
++		led_model.match_parameters.min_leds_for_correspondence_search_without_prior = 5;
++		led_model.match_parameters.min_leds_for_correspondence_search_with_prior = 3;
++		stub_device.push_constellation_tracker_sample = stub_push_sample;
++		blobwatch.mark_blob_device = stub_mark_blob;
++		blobwatch.destroy = stub_destroy_blobwatch;
++		t_constellation_tracker_device_params device_params = {
++		    .led_model = led_model,
++		    .imu_sink = nullptr,
++		    .imu_extrinsics_known = true,
++		    .imu_calibration = imu_calibration(),
++		};
++		const auto id = tracker.addDevice(&device_params, &stub_device);
++		device = tracker.devices.at((size_t)id).get();
++		device->locked_data.last_known_pose = DeviceLastPose(XRT_POSE_IDENTITY, kBaseNs - 40 * kMs);
++		if (with_camera) {
++			camera = tracker.mosaics.at(0)->cameras.at(0).get();
++		}
++	}
++};
++
++struct GateResult
++{
++	bool accepted;
++	bool recovery_rejected;
++	bool jump_candidate;
++	int64_t reject_span_ns;
++};
++
++GateResult
++run_no_prior_gate(Fixture &fixture, int64_t timestamp_ns, const xrt_pose &candidate)
++{
++	CameraSample sample{};
++	sample.timestamp_ns = timestamp_ns;
++	sample.Txr_world_cam = XRT_POSE_IDENTITY;
++	DeviceState state{};
++	state.device_id = fixture.device->id;
++	GateResult result{};
++	result.accepted =
++	    prior_gate_accepts(&fixture.tracker, sample, state, fixture.device, candidate, nullptr, std::nullopt, 6,
++	                       1.0, &result.recovery_rejected, &result.jump_candidate, &result.reject_span_ns);
++	return result;
++}
++
++xrt_pose
++correct_camera_pose()
++{
++	xrt_pose pose = XRT_POSE_IDENTITY;
++	pose.position = {0.0f, 0.0f, 0.5f};
++	return pose;
++}
++
++xrt_pose
++world_from_camera(const xrt_pose &pose)
++{
++	xrt_pose world;
++	math_pose_convert_from_opencv(&pose, &world);
++	return world;
++}
++
++void
++push_imu(Fixture &fixture, int64_t timestamp_ns)
++{
++	xrt_imu_sample sample{};
++	sample.timestamp_ns = timestamp_ns;
++	sample.accel_m_s2 = {0.0f, -MATH_GRAVITY_M_S2, 0.0f};
++	sample.gyro_rad_secs = {};
++	fixture.device->sensor_fusion->pushImuSample(sample);
++}
++
++CameraSample
++make_optical_sample(Fixture &fixture, int64_t timestamp_ns)
++{
++	CameraSample sample{};
++	sample.source = &fixture.blobwatch;
++	sample.id = (uint64_t)timestamp_ns;
++	sample.sequence_id = (uint64_t)((timestamp_ns - kBaseNs) / (40 * kMs));
++	sample.timestamp_ns = timestamp_ns;
++	sample.Txr_world_cam = XRT_POSE_IDENTITY;
++	sample.mosaic_index = 0;
++	sample.camera_index = 0;
++	for (auto &id : sample.device_ids_by_distance) {
++		id = XRT_CONSTELLATION_INVALID_DEVICE_ID;
++	}
++	sample.device_ids_by_distance[0] = fixture.device->id;
++	sample.putDeviceState(fixture.device->id);
++
++	const xrt_pose correct = correct_camera_pose();
++	sample.blob_count = Fixture::kNumLeds;
++	for (uint32_t i = 0; i < Fixture::kNumLeds; i++) {
++		xrt_vec3 point;
++		math_pose_transform_point(&correct, &fixture.device->params.led_model.leds[i].position, &point);
++		t_blob blob{};
++		if (!t_camera_models_project(&fixture.camera->model.calib_pinhole, point.x, point.y, point.z,
++		                             &blob.center_undistorted.x, &blob.center_undistorted.y)) {
++			throw std::runtime_error("Synthetic LED is not projectable");
++		}
++		blob.blob_id = i;
++		blob.matched_device_id = XRT_CONSTELLATION_INVALID_DEVICE_ID;
++		blob.matched_device_led_id = XRT_CONSTELLATION_INVALID_LED_ID;
++		blob.center_distorted = blob.center_undistorted;
++		if (!t_camera_models_unproject(&fixture.camera->model.calib_true, blob.center_distorted.x,
++		                               blob.center_distorted.y, &blob.center_homogenized.x,
++		                               &blob.center_homogenized.y, &blob.center_homogenized.z)) {
++			throw std::runtime_error("Synthetic LED is not unprojectable");
++		}
++		blob.size = {4.0f, 4.0f};
++		blob.brightness = 1.0f;
++		blob.greysum = 100.0f;
++		sample.blobs[i] = blob;
++	}
++	return sample;
++}
++
++std::pair<bool, CameraSample>
++run_push(Fixture &fixture, int64_t timestamp_ns)
++{
++	CameraSample sample = make_optical_sample(fixture, timestamp_ns);
++	DeviceState &state = *sample.getDeviceState(fixture.device->id).value();
++	pose_metrics score{};
++	score.matched_blobs = Fixture::kNumLeds;
++	score.matched_leds = Fixture::kNumLeds;
++	score.visible_leds = Fixture::kNumLeds;
++	score.match_flags = POSE_MATCH_GOOD;
++	const bool accepted =
++	    fixture.camera->pushPose(sample, state, fixture.device, score, correct_camera_pose(), true);
++	return {accepted, std::move(sample)};
++}
++
++float
++pose_angle_deg(const xrt_pose &a, const xrt_pose &b)
++{
++	const float dot = std::fabs(math_quat_dot(&a.orientation, &b.orientation));
++	return 2.0f * std::acos(std::min(1.0f, dot)) * 180.0f / (float)M_PI;
++}
++
++} // namespace
++
++TEST_CASE("Startup recovery: a confirmed no-prior refusal starts and advances the stuck clock",
++          "[constellation][recovery][startup]")
++{
++	setenv("CONSTELLATION_JUMP_NO_PRIOR_MAX_DEG", "90", 1);
++	setenv("CONSTELLATION_ESCAPE_STUCK_S", "2", 1);
++	Fixture fixture;
++	const xrt_pose candidate = rotated_z(126.0f);
++
++	// Three independent exposures establish the same candidate. The 90-degree no-prior bound then makes the
++	// third one a final refusal. Before the fix it did not set recovery_rejected, so neither the rejection count
++	// nor its timestamp reached the caller and a no-prior rescue could never become eligible by itself.
++	CHECK_FALSE(run_no_prior_gate(fixture, kBaseNs, candidate).accepted);
++	CHECK_FALSE(run_no_prior_gate(fixture, kBaseNs + 40 * kMs, candidate).accepted);
++	const GateResult first = run_no_prior_gate(fixture, kBaseNs + 80 * kMs, candidate);
++	CHECK_FALSE(first.accepted);
++	CHECK(first.recovery_rejected);
++	CHECK(first.reject_span_ns == 0);
++
++	// A later, equally consistent run crosses ESCAPE_STUCK_S. The returned age includes the current exposure,
++	// allowing pushPose to run its prior-independent, non-IMU rescue immediately instead of one exposure later.
++	run_no_prior_gate(fixture, kBaseNs + 2080 * kMs, candidate);
++	run_no_prior_gate(fixture, kBaseNs + 2120 * kMs, candidate);
++	const GateResult stuck = run_no_prior_gate(fixture, kBaseNs + 2160 * kMs, candidate);
++	CHECK_FALSE(stuck.accepted);
++	CHECK(stuck.recovery_rejected);
++	CHECK(stuck.reject_span_ns >= 2 * 1000 * kMs);
++}
++
++TEST_CASE("Startup recovery: a candidate-free dropout becomes eligible from its last accepted pose",
++          "[constellation][recovery][startup][no_candidate]")
++{
++	setenv("CONSTELLATION_ESCAPE_STUCK_S", "2", 1);
++	Fixture fixture;
++
++	// This path needs no rejected PnP candidate: ordinary/deep search can fail before pushPose is reachable.
++	// The last accepted optical pose still provides a monotonic upper bound on how long the device has been lost.
++	CHECK_FALSE(device_needs_stuck_rescue(fixture.device, kBaseNs));
++	CHECK_FALSE(device_needs_stuck_rescue(fixture.device, kBaseNs + 1959 * kMs));
++	CHECK(device_needs_stuck_rescue(fixture.device, kBaseNs + 1960 * kMs));
++	CHECK_FALSE(device_needs_stuck_rescue(fixture.device, kBaseNs - 41 * kMs));
++
++	// A device that has never been acquired has no stale anchor to re-anchor away from; first-pose acquisition
++	// remains responsible for it.
++	fixture.device->locked_data.last_known_pose.reset();
++	CHECK_FALSE(device_needs_stuck_rescue(fixture.device, kBaseNs + 10 * 1000 * kMs));
++}
++
++TEST_CASE("Startup recovery: confirmed gyro residual refusals count after the all-solve veto passes",
++          "[constellation][recovery][imu]")
++{
++	setenv("CONSTELLATION_JUMP_IMU_DEG", "60", 1);
++	setenv("CONSTELLATION_JUMP_GYRO_AGREE_DEG", "30", 1);
++	Fixture fixture;
++	const xrt_pose prior = rotated_z(40.0f);
++	const xrt_pose candidate = rotated_z(80.0f);
++	CameraSample sample{};
++	sample.timestamp_ns = kBaseNs;
++
++	auto run = [&](int64_t timestamp_ns) {
++		sample.timestamp_ns = timestamp_ns;
++		bool recovery_rejected = false;
++		bool jump_candidate = false;
++		const bool accepted =
++		    jump_confirmation_accepts(&fixture.tracker, sample, fixture.device, candidate, prior, 0.0f,
++		                              std::nullopt, 6, true, false, &recovery_rejected, &jump_candidate);
++		return std::tuple<bool, bool, bool>{accepted, recovery_rejected, jump_candidate};
++	};
++
++	// The candidate is 40 degrees from the prior: inside the 60-degree all-solve veto, but outside the stricter
++	// 30-degree confirmed-jump residual gate. The latter is still a refusal that must feed stuck recovery.
++	const auto [first_accepted, first_vetoed, first_jump] = run(kBaseNs);
++	CHECK_FALSE(first_accepted);
++	CHECK_FALSE(first_vetoed);
++	CHECK(first_jump);
++	const auto [confirmed_accepted, confirmed_vetoed, confirmed_jump] = run(kBaseNs + 40 * kMs);
++	CHECK_FALSE(confirmed_accepted);
++	CHECK(confirmed_vetoed);
++	CHECK(confirmed_jump);
++}
++
++TEST_CASE("Startup recovery: timed-out no-prior input is rescued, accepted and seeded into fresh fusion",
++          "[constellation][recovery][startup][end_to_end]")
++{
++	setenv("CONSTELLATION_JUMP_NO_PRIOR_MAX_DEG", "90", 1);
++	setenv("CONSTELLATION_ESCAPE_STUCK_S", "2", 1);
++	setenv("CONSTELLATION_RESCUE_SEARCH", "1", 1);
++	setenv("CONSTELLATION_REQUIRE_IMU", "1", 1);
++	Fixture fixture(true);
++	const xrt_pose correct = correct_camera_pose();
++	const xrt_pose expected_world = world_from_camera(correct);
++	xrt_pose stale_world = world_from_camera(rotated_z(126.0f));
++	stale_world.position = expected_world.position;
++	fixture.device->locked_data.last_known_pose = DeviceLastPose(stale_world, kBaseNs - 40 * kMs);
++
++	// Satisfy the IMU-presence guard without creating a fused optical prior.
++	push_imu(fixture, kBaseNs - 2 * kMs);
++	REQUIRE(fixture.device->sensor_fusion->device.imu_write_count.load() == 1);
++
++	// The correct optical solve is still 126 degrees away from the stale anchor. It must complete the ordinary
++	// three-exposure confirmation before the no-prior bound refuses it; none of these frames may be rescued early.
++	CHECK_FALSE(run_push(fixture, kBaseNs).first);
++	CHECK_FALSE(run_push(fixture, kBaseNs + 40 * kMs).first);
++	CHECK_FALSE(run_push(fixture, kBaseNs + 80 * kMs).first);
++	REQUIRE_FALSE(fixture.device->locked_data.pending_jump.valid);
++
++	// The old optical pose is now 2.12 s old. This exact frame must run the independent rescue, reset the old
++	// fusion and finalize the valid LED solve rather than waiting for another exposure.
++	auto recovered = run_push(fixture, kBaseNs + 2080 * kMs);
++	REQUIRE(recovered.first);
++	const auto state = recovered.second.getDeviceState(fixture.device->id);
++	REQUIRE(state.has_value());
++	REQUIRE(state.value()->found_pose.has_value());
++	const xrt_pose &actual = state.value()->found_pose->Tcv_cam_device;
++	CHECK(pose_angle_deg(actual, correct) < 2.0f);
++	CHECK(m_vec3_len(actual.position - correct.position) < 0.005f);
++	REQUIRE(fixture.device->locked_data.last_known_pose.has_value());
++	CHECK(pose_angle_deg(fixture.device->locked_data.last_known_pose->Txr_world_device, expected_world) < 2.0f);
++	CHECK(fixture.device->sensor_fusion->device.imu_write_count.load() == 0);
++
++	// Complete the normal handoff. A second optical keyframe and the IMU interval between the two exposures are
++	// required before SensorFusion publishes a relation; one visual keyframe alone intentionally produces no solve.
++	push_imu(fixture, kBaseNs + 2082 * kMs);
++	{
++		std::shared_lock lock(fixture.tracker.device_lock);
++		fixture.camera->handleStepComplete(recovered.second);
++	}
++	push_imu(fixture, kBaseNs + 2122 * kMs);
++	auto confirming = run_push(fixture, kBaseNs + 2120 * kMs);
++	REQUIRE(confirming.first);
++	{
++		std::shared_lock lock(fixture.tracker.device_lock);
++		fixture.camera->handleStepComplete(confirming.second);
++	}
++
++	// The accepted rescue is therefore not merely a last-known-pose update: the reset fusion consumes both optical
++	// observations and exposes the corrected world pose to applications.
++	xrt_space_relation fused = XRT_SPACE_RELATION_ZERO;
++	fixture.device->sensor_fusion->getTrackedPose(kBaseNs + 2122 * kMs, fused);
++	constexpr auto required = XRT_SPACE_RELATION_POSITION_VALID_BIT | XRT_SPACE_RELATION_ORIENTATION_VALID_BIT;
++	CHECK((fused.relation_flags & required) == required);
++	CHECK(pose_angle_deg(fused.pose, expected_world) < 2.0f);
++	// Ceres runs only three fusion iterations; allow its small visual/IMU residual while still bounding the result
++	// far tighter than the 126-degree stale-anchor error this test is meant to catch.
++	CHECK(m_vec3_len(fused.pose.position - expected_world.position) < 0.02f);
++}

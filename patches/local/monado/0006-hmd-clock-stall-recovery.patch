@@ -1,0 +1,264 @@
+diff --git a/src/xrt/auxiliary/math/m_clock_tracking.c b/src/xrt/auxiliary/math/m_clock_tracking.c
+index 14e4de72..81fd25be 100644
+--- a/src/xrt/auxiliary/math/m_clock_tracking.c
++++ b/src/xrt/auxiliary/math/m_clock_tracking.c
+@@ -117,9 +117,18 @@ m_clock_windowed_skew_tracker_push(struct m_clock_windowed_skew_tracker *t,
+ 
+ 			t->have_last_observation = true;
+ 			t->last_observation = obs;
+-			/* Do not publish the stale pre-reset estimate during holdoff. */
+-			t->current_skew = obs.skew;
+-			t->current_min_skew = obs.skew;
++			/*
++			 * A smaller skew is a new, lower-latency timeline and must be published immediately: retaining the old
++			 * offset would map new frames into the future. A larger skew is commonly just a delayed host observation;
++			 * publishing it would instead postdate every newer camera frame. Keep the previous lower estimate until
++			 * the reset holdoff expires and the new window proves that the larger offset is persistent.
++			 */
++			if (!t->have_skew_estimate || obs.skew < t->current_skew) {
++				t->current_skew = obs.skew;
++			}
++			if (!t->have_skew_estimate || obs.skew < t->current_min_skew) {
++				t->current_min_skew = obs.skew;
++			}
+ 			t->current_local_anchor = local_ts;
+ 			t->have_skew_estimate = true;
+ 			return;
+@@ -128,10 +137,14 @@ m_clock_windowed_skew_tracker_push(struct m_clock_windowed_skew_tracker *t,
+ 		// After a reset, ignore all samples briefly in order to
+ 		// let the new timeline settle.
+ 		if (local_ts - t->clock_reset_ts < CLOCK_RESET_HOLDOFF) {
+-			/* Track the new timeline without refilling the smoothing window. */
++			/* Track the new timeline without refilling the smoothing window, but never raise the published skew. */
+ 			t->last_observation = obs;
+-			t->current_skew = obs.skew;
+-			t->current_min_skew = obs.skew;
++			if (!t->have_skew_estimate || obs.skew < t->current_skew) {
++				t->current_skew = obs.skew;
++			}
++			if (!t->have_skew_estimate || obs.skew < t->current_min_skew) {
++				t->current_min_skew = obs.skew;
++			}
+ 			t->current_local_anchor = local_ts;
+ 			t->have_skew_estimate = true;
+ 			return;
+diff --git a/src/xrt/drivers/pimax_p3c/src/device/session/status.rs b/src/xrt/drivers/pimax_p3c/src/device/session/status.rs
+index 2ef04798..e68073dc 100644
+--- a/src/xrt/drivers/pimax_p3c/src/device/session/status.rs
++++ b/src/xrt/drivers/pimax_p3c/src/device/session/status.rs
+@@ -192,11 +192,73 @@ impl ControllerDiag {
+ /// Gate for the HMD's device clock before it reaches the shared skew tracker (which also times camera frames and
+ /// controllers). A report is accepted when its device clock advanced like the host clock (within 100 ms) since the
+ /// last accepted report. Otherwise it becomes a candidate, and the next report consistent with the candidate rebases
+-/// onto it. So a single outlier (a corrupted report, or the stale report left in the USB buffer from before start-up,
+-/// seen 6 s old; also flushed for the first 300 ms) never reaches the tracker, and a genuine device clock restart costs one report.
++/// onto it. A host stall is different: its old reports must not become a new base, because the fresh report that
++/// catches up with the original base would otherwise look like another clock jump.
++#[derive(Default)]
++struct HmdClockGate {
++    last: Option<(i64, i64)>,
++    candidate: Option<(i64, i64)>,
++    host_stall: bool,
++}
++
++impl HmdClockGate {
++    fn plausible(&mut self, device_ns: i64, host: i64) -> bool {
++        let consistent = |(d, h): (i64, i64)| {
++            device_ns > d && ((device_ns - d) - (host - h)).abs() < 100_000_000
++        };
++        if self.last.is_some_and(consistent) {
++            self.last = Some((device_ns, host));
++            self.candidate = None;
++            self.host_stall = false;
++            return true;
++        }
++        if self.candidate.is_some_and(consistent) {
++            if let Some((d, h)) = self.last {
++                warn!(
++                    "HMD clock rebased: reports now {:.3} ms off the previous base",
++                    ((device_ns - d) - (host - h)) as f64 / 1e6
++                );
++            }
++            self.last = Some((device_ns, host));
++            self.candidate = None;
++            self.host_stall = false;
++            return true;
++        }
++        if let Some((d, h)) = self.last {
++            let device_elapsed = device_ns - d;
++            let host_elapsed = host - h;
++            if device_elapsed > 0 && host_elapsed - device_elapsed >= 100_000_000 {
++                // This report was captured before a host-side scheduling stall. Drop it without replacing either
++                // the last good base or a discontinuity candidate. Once USB catches up, a report will again agree
++                // with the last good base; rebasing here instead makes every such stall accumulate clock offset.
++                if !self.host_stall {
++                    warn!(
++                        "HMD reports stalled on the host: device clock advanced {:.3} ms while the host advanced {:.3} ms; keeping the previous clock base",
++                        device_elapsed as f64 / 1e6,
++                        host_elapsed as f64 / 1e6
++                    );
++                }
++                self.host_stall = true;
++                return false;
++            }
++            warn!(
++                "HMD report dropped: device clock advanced {:.3} ms while the host advanced {:.3} ms",
++                device_elapsed as f64 / 1e6,
++                host_elapsed as f64 / 1e6
++            );
++        }
++        self.candidate = Some((device_ns, host));
++        false
++    }
++}
++
+ fn hmd_timestamp_plausible(device_ns: i64) -> bool {
+     use std::sync::Mutex;
+-    static STATE: Mutex<(Option<(i64, i64)>, Option<(i64, i64)>)> = Mutex::new((None, None));
++    static STATE: Mutex<HmdClockGate> = Mutex::new(HmdClockGate {
++        last: None,
++        candidate: None,
++        host_stall: false,
++    });
+     let host = now_ns();
+     // The USB buffer still holds reports from before start-up (seen 6 s old) and they arrive back to back, so
+     // they are consistent with each other: discard everything from the first 300 ms of the stream.
+@@ -204,34 +266,7 @@ fn hmd_timestamp_plausible(device_ns: i64) -> bool {
+     if host - *FIRST.get_or_init(|| host) < 300_000_000 {
+         return false;
+     }
+-    let consistent = |(d, h): (i64, i64)| device_ns > d && ((device_ns - d) - (host - h)).abs() < 100_000_000;
+-    let mut state = STATE.lock().unwrap();
+-    let (last, candidate) = &mut *state;
+-    if last.is_some_and(consistent) {
+-        *last = Some((device_ns, host));
+-        *candidate = None;
+-        return true;
+-    }
+-    if candidate.is_some_and(consistent) {
+-        if let Some((d, h)) = *last {
+-            warn!(
+-                "HMD clock rebased: reports now {:.3} ms off the previous base",
+-                ((device_ns - d) - (host - h)) as f64 / 1e6
+-            );
+-        }
+-        *last = Some((device_ns, host));
+-        *candidate = None;
+-        return true;
+-    }
+-    if let Some((d, h)) = *last {
+-        warn!(
+-            "HMD report dropped: device clock advanced {:.3} ms while the host advanced {:.3} ms",
+-            (device_ns - d) as f64 / 1e6,
+-            (host - h) as f64 / 1e6
+-        );
+-    }
+-    *candidate = Some((device_ns, host));
+-    false
++    STATE.lock().unwrap().plausible(device_ns, host)
+ }
+ 
+ /// A sample without a measurement: all three gyro axes at the same large negative value (the placeholder a
+@@ -501,3 +536,61 @@ impl OnReport for ControllerStatus {
+         });
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::HmdClockGate;
++
++    const MS: i64 = 1_000_000;
++
++    fn running_gate() -> (HmdClockGate, i64, i64) {
++        let mut gate = HmdClockGate::default();
++        let device = 1_000_000_000;
++        let host = device + 1_000_000_000;
++        assert!(!gate.plausible(device, host));
++        assert!(gate.plausible(device + 2 * MS, host + 2 * MS));
++        (gate, device + 2 * MS, host + 2 * MS)
++    }
++
++    #[test]
++    fn host_stall_and_usb_catchup_keep_the_original_clock_base() {
++        let (mut gate, device, host) = running_gate();
++
++        // Both reports were captured before the host stall. The old gate accepted the second one as confirmation of
++        // a new timeline; every later fresh report then looked like another jump and the offset grew without bound.
++        assert!(!gate.plausible(device + 2 * MS, host + 156 * MS));
++        assert!(!gate.plausible(device + 4 * MS, host + 158 * MS));
++        assert_eq!(gate.last, Some((device, host)));
++
++        // Once USB catches up, device and host elapsed time agree with the last good report again.
++        assert!(gate.plausible(device + 156 * MS, host + 156 * MS));
++        assert!(gate.plausible(device + 158 * MS, host + 158 * MS));
++        assert!(!gate.host_stall);
++    }
++
++    #[test]
++    fn one_forward_outlier_does_not_replace_a_good_clock_base() {
++        let (mut gate, device, host) = running_gate();
++        assert!(!gate.plausible(device + 500 * MS, host + 2 * MS));
++        assert!(gate.plausible(device + 2 * MS, host + 2 * MS));
++        assert_eq!(gate.candidate, None);
++        assert_eq!(gate.last, Some((device + 2 * MS, host + 2 * MS)));
++    }
++
++    #[test]
++    fn persistent_forward_discontinuity_still_rebases() {
++        let (mut gate, device, host) = running_gate();
++        assert!(!gate.plausible(device + 500 * MS, host + 2 * MS));
++        assert!(gate.plausible(device + 502 * MS, host + 4 * MS));
++        assert_eq!(gate.last, Some((device + 502 * MS, host + 4 * MS)));
++    }
++
++    #[test]
++    fn device_clock_restart_still_rebases() {
++        let (mut gate, device, host) = running_gate();
++        let restarted = device / 2;
++        assert!(!gate.plausible(restarted, host + 2 * MS));
++        assert!(gate.plausible(restarted + 2 * MS, host + 4 * MS));
++        assert_eq!(gate.last, Some((restarted + 2 * MS, host + 4 * MS)));
++    }
++}
+diff --git a/tests/tests_clock_tracking.cpp b/tests/tests_clock_tracking.cpp
+index 338b770d..59d9da4b 100644
+--- a/tests/tests_clock_tracking.cpp
++++ b/tests/tests_clock_tracking.cpp
+@@ -123,3 +123,36 @@ TEST_CASE("a single large latency outlier does not poison the following timeline
+ 		CHECK(roundtrip == device);
+ 	}
+ }
++
++TEST_CASE("delayed HMD reports cannot postdate newer camera frames", "[clock_tracking]")
++{
++	Tracker tracker{2048};
++	timepoint_ns device = ms(1000000);
++	timepoint_ns host = device + ms(1000);
++
++	for (int i = 0; i < 1000; i++) {
++		device += ms(2);
++		host += ms(2);
++		REQUIRE(tracker.push_and_map(host, device) == host);
++	}
++
++	// Replay the shape seen in the Pimax session log: an old HMD report is observed after a long host stall, then USB
++	// catches up. A camera exposed while the stalled report is handled is much newer than that report. Publishing the
++	// delayed report's larger skew maps this camera into the future and starves SLAM; every later stall adds more offset.
++	for (int stall_ms : {156, 195, 140, 307, 443, 156, 195, 140}) {
++		device += ms(2);
++		host += ms(stall_ms);
++		tracker.push_and_map(host, device);
++
++		const timepoint_ns camera_device = device + ms(stall_ms - 2);
++		timepoint_ns camera_host = 0;
++		REQUIRE(m_clock_windowed_skew_tracker_to_local(tracker.value, camera_device, &camera_host));
++		INFO("stall " << stall_ms << " ms, camera mapped " << (camera_host - host) << " ns into the future");
++		CHECK(camera_host <= host + ms(20));
++
++		device = camera_device;
++		host += ms(2);
++		timepoint_ns mapped = tracker.push_and_map(host, device);
++		CHECK(mapped <= host + ms(20));
++	}
++}

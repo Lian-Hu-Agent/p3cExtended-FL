@@ -13,7 +13,7 @@ order, and aborts if one does not apply:
 
 ## Consolidated Monado series
 
-The former 57-file Monado series is consolidated into seven patches, applied in
+The former 57-file Monado series is consolidated into eight patches, applied in
 filename order on top of Monado commit
 `827b103c24f82f45528493396d9b4b3606c4de14`:
 
@@ -26,6 +26,7 @@ filename order on top of Monado commit
 | `0005-constellation-fast-motion-recovery.patch` | Enables the replay-validated fast-motion combination by default: immediate deep search, bounded temporal retries, covariance-gated few-point matches and guarded rescue after slow-search failure. Three recorded A/B comparisons reduce gap count/time without adding IMU-inconsistent rotation. |
 | `0006-hmd-clock-stall-recovery.patch` | Recover HMD tracking after host stalls without accumulating clock offset; includes clock-gate and camera-timestamp regression tests. |
 | `0007-constellation-multiview-recovery.patch` | After a cross-camera seed is refused, jointly optimize both same-exposure views using their native LED correspondences. Supports guarded single-ray recovery without replacing the complete pose history; includes synthetic multi-view tests and raw-IR blobwatch replay. |
+| `0008-constellation-sparse-multiview.patch` | Cache unaccepted 2–3 LED views separately and jointly recover 2+2/2+3 same-exposure candidates when neither camera has an accepted full pose. Extends multi-view recovery without changing the accepted-pose cache or normal single-camera path. |
 
 The complete series has been replayed cleanly against the pin above and the
 result verified byte-identical to the verified ported tree.
@@ -195,6 +196,8 @@ option.
 | `CONSTELLATION_MULTICAM_JOINT` | 1 | joint same-exposure refinement after the ordinary cross-camera seed is refused (0007) |
 | `CONSTELLATION_MULTICAM_JOINT_MIN_BLOBS` | 1 | current-view minimum; a single ray requires a full sibling view and >=5 total points (0007; 2 = stricter) |
 | `CONSTELLATION_MULTICAM_JOINT_MAX_REPROJ_PX` | 3 | maximum per-view RMS after joint refinement (0007) |
+| `CONSTELLATION_MULTICAM_JOINT_SPARSE` | 1 | joint recovery when neither camera has an accepted full pose (0008) |
+| `CONSTELLATION_MULTICAM_JOINT_SPARSE_MAX_BLOBS` | 3 | per-view sparse candidate limit (0008; 4 was also replay-tested) |
 
 ## Adding a patch
 

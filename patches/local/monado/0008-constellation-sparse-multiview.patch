@@ -1,0 +1,261 @@
+constellation: jointly recover sparse same-exposure candidates
+
+Keep a separate cache of unaccepted 2-3 point observations instead of
+requiring one camera to finalize a full pose before multi-view recovery. Once
+ordinary prior, blob-recovery and accepted cross-camera paths fail, match the
+current sparse view against the cached sibling, optimize both native sets of
+correspondences, and send the result through the normal acceptance gates.
+
+The accepted-pose cache is unchanged. Sparse candidates require the same
+exposure sequence, two unique LEDs per view, bounded per-view RMS and normal
+prior, ownership, cross-model and cross-camera checks. Under-four-point final
+views retain the existing restriction on replacing the complete pose history.
+The default candidate limit is three; four was also tested and only added one
+raw-peak tick, so it remains an opt-in experiment.
+
+Relative to 0007, the raw-peak replay gains 3/2 left/right final ticks and
+reduces right-hand >=200 ms gap time from 163.901 to 163.701 s, with zero IMU
+candidates in both runs. The 773 s replay gains 1/3 ticks without changing gap
+or IMU counts. A separate 415.6 s session gains two left-hand ticks, also with
+unchanged gap and IMU counts. The 61 s and three raw-IR event comparisons are
+unchanged. Sparse acceptance diagnostics confirm ten joint solves across all
+four cameras in the raw-peak replay.
+--- a/src/xrt/tracking/constellation/t_constellation_tracker.cpp
++++ b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
+@@ -230,6 +230,9 @@
+ DEBUG_GET_ONCE_BOOL_OPTION(constellation_multicam_joint, "CONSTELLATION_MULTICAM_JOINT", true)
+ DEBUG_GET_ONCE_NUM_OPTION(constellation_multicam_joint_max_reproj_px, "CONSTELLATION_MULTICAM_JOINT_MAX_REPROJ_PX", 3)
+ DEBUG_GET_ONCE_NUM_OPTION(constellation_multicam_joint_min_blobs, "CONSTELLATION_MULTICAM_JOINT_MIN_BLOBS", 1)
++// Also cache unaccepted sparse views separately, allowing a 2+2 joint solve when neither camera has a full pose.
++DEBUG_GET_ONCE_BOOL_OPTION(constellation_multicam_joint_sparse, "CONSTELLATION_MULTICAM_JOINT_SPARSE", true)
++DEBUG_GET_ONCE_NUM_OPTION(constellation_multicam_joint_sparse_max_blobs, "CONSTELLATION_MULTICAM_JOINT_SPARSE_MAX_BLOBS", 3)
+ DEBUG_GET_ONCE_NUM_OPTION(constellation_max_reproj_px, "CONSTELLATION_MAX_REPROJ_PX", 7)
+ DEBUG_GET_ONCE_NUM_OPTION(constellation_match_gap_tol_percent, "CONSTELLATION_MATCH_GAP_TOL_PERCENT", 25)
+ DEBUG_GET_ONCE_NUM_OPTION(constellation_match_gap_ambiguity_percent, "CONSTELLATION_MATCH_GAP_AMBIGUITY_PERCENT", 2)
+@@ -1224,7 +1227,7 @@
+ 	}
+ 
+ 	bool success;
+-	pose_metrics score;
++	pose_metrics score{};
+ 	if (Tcv_cam_device_prior.has_value()) {
+ 		if (have_lock) {
+ 			success = pose_metrics_evaluate_pose_with_prior_restricted_widened( //
+@@ -1285,6 +1288,10 @@
+ 		}
+ 	}
+ 
++	if (debug_get_bool_option_constellation_multicam_joint_sparse()) {
++		this->cacheSparseCandidate(device, sample, Tcv_cam_device_candidate, score.matched_blobs);
++	}
++
+ 	// The actual call itself failed.
+ 	if (!success) {
+ 		log_search_failure(tracker, sample, device, "pose_evaluate", 0, &device_state);
+@@ -1960,6 +1967,157 @@
+ 	return out_observation.num_points > 0;
+ }
+ 
++static uint32_t
++sparse_max_blobs()
++{
++	return (uint32_t)std::clamp<int64_t>(debug_get_num_option_constellation_multicam_joint_sparse_max_blobs(), 2, 4);
++}
++
++void
++Camera::cacheSparseCandidate(Device *device,
++                             CameraSample &sample,
++                             const xrt_pose &Tcv_cam_device,
++                             uint32_t matched_blobs)
++{
++	if (matched_blobs < 2 || matched_blobs > sparse_max_blobs() || !sample.Txr_world_cam.has_value()) {
++		return;
++	}
++	auto mosaic = this->mosaic.lock();
++	if (!mosaic || device->id < 0 || (size_t)device->id >= mosaic->last_exposure_candidates.size()) {
++		return;
++	}
++	pose_metrics_blob_match_info match{};
++	if (!pose_metrics_match_pose_to_blobs(&Tcv_cam_device, sample.blobs, sample.blob_count, &device->params.led_model,
++	                                      device->id, sample.device_ids_by_distance.data(), &this->model, &match)) {
++		return;
++	}
++	xrt_pose Tcv_world_cam = sample.Txr_world_cam.value();
++	math_pose_convert_from_opencv(&Tcv_world_cam, &Tcv_world_cam);
++	sensor_fusion::DeviceObservation observation{};
++	if (!make_exposure_observation(sample, match, Tcv_world_cam, observation) || observation.num_points < 2 ||
++	    observation.num_points > sparse_max_blobs()) {
++		return;
++	}
++	xrt_pose Txr_cam_device;
++	math_pose_convert_from_opencv(&Tcv_cam_device, &Txr_cam_device);
++	xrt_pose Txr_world_device;
++	math_pose_transform(&sample.Txr_world_cam.value(), &Txr_cam_device, &Txr_world_device);
++
++	std::unique_lock<os::Mutex> lock(mosaic->exposure_solves_lock);
++	auto &slot = mosaic->last_exposure_candidates[(size_t)device->id];
++	constexpr int64_t kSameExposureTolNs = U_TIME_1MS_IN_NS;
++	const bool newer = !slot.valid || sample.timestamp_ns - slot.timestamp_ns >= kSameExposureTolNs;
++	const bool same_exp_more_points = slot.valid && sample.sequence_id == slot.sequence_id &&
++	                                  observation.num_points > slot.observation.num_points;
++	if (newer || same_exp_more_points) {
++		slot.timestamp_ns = sample.timestamp_ns;
++		slot.sequence_id = sample.sequence_id;
++		slot.camera_index = this->index;
++		slot.matched_blobs = observation.num_points;
++		slot.Txr_world_device = Txr_world_device;
++		slot.observation = observation;
++		slot.valid = true;
++	}
++}
++
++bool
++Camera::trySparseCrossCameraJoint(Device *device,
++                                  CameraSample &sample,
++                                  DeviceState &device_state,
++                                  CameraMosaic *mosaic)
++{
++	if (!debug_get_bool_option_constellation_multicam_joint_sparse() || mosaic == nullptr || device->id < 0 ||
++	    (size_t)device->id >= mosaic->last_exposure_candidates.size() || !sample.Txr_world_cam.has_value()) {
++		return false;
++	}
++	CameraMosaic::ExposureDeviceSolve candidate{};
++	{
++		std::unique_lock<os::Mutex> lock(mosaic->exposure_solves_lock);
++		candidate = mosaic->last_exposure_candidates[(size_t)device->id];
++	}
++	constexpr int64_t kSameExposureTolNs = U_TIME_1MS_IN_NS;
++	if (!candidate.valid || candidate.camera_index == this->index ||
++	    candidate.camera_index >= mosaic->cameras.size() || candidate.sequence_id != sample.sequence_id ||
++	    std::abs(sample.timestamp_ns - candidate.timestamp_ns) >= kSameExposureTolNs ||
++	    candidate.observation.num_points < 2 || candidate.observation.num_points > sparse_max_blobs()) {
++		return false;
++	}
++
++	xrt_pose Tcv_world_cam = sample.Txr_world_cam.value();
++	math_pose_convert_from_opencv(&Tcv_world_cam, &Tcv_world_cam);
++	xrt_pose Tcv_cam_world;
++	math_pose_invert(&Tcv_world_cam, &Tcv_cam_world);
++	xrt_pose Tcv_world_device;
++	math_pose_convert_from_opencv(&candidate.Txr_world_device, &Tcv_world_device);
++	xrt_pose Tcv_cam_device;
++	math_pose_transform(&Tcv_cam_world, &Tcv_world_device, &Tcv_cam_device);
++	pose_metrics_blob_match_info match{};
++	if (!pose_metrics_match_pose_to_blobs(&Tcv_cam_device, sample.blobs, sample.blob_count, &device->params.led_model,
++	                                      device->id, sample.device_ids_by_distance.data(), &this->model, &match)) {
++		return false;
++	}
++	uint32_t unique = 0;
++	for (int i = 0; i < match.num_visible_leds; i++) {
++		unique += match.visible_leds[i].matched_blob != nullptr ? 1 : 0;
++	}
++	const double current_rms = match.matched_blobs > 0 ? std::sqrt(match.reprojection_error / match.matched_blobs)
++	                                                   : INFINITY;
++	if (match.matched_blobs < 2 || match.matched_blobs > sparse_max_blobs() || unique != match.matched_blobs ||
++	    !std::isfinite(current_rms) || current_rms > 6.0) {
++		return false;
++	}
++	sensor_fusion::DeviceObservation current{};
++	if (!make_exposure_observation(sample, match, Tcv_world_cam, current) || current.num_points < 2 ||
++	    current.num_points > sparse_max_blobs()) {
++		return false;
++	}
++	const auto &candidate_camera = mosaic->cameras[candidate.camera_index];
++	const std::array<MultiViewObservation, 2> views{{
++	    {&candidate_camera->model, candidate.observation.Tcv_world_cam,
++	     {candidate.observation.points2d.data(), candidate.observation.num_points},
++	     {candidate.observation.points3d.data(), candidate.observation.num_points}},
++	    {&this->model, current.Tcv_world_cam, {current.points2d.data(), current.num_points},
++	     {current.points3d.data(), current.num_points}},
++	}};
++	xrt_pose joint_world;
++	double max_view_rms;
++	if (!optimizeMultiViewPose(tracker->log_level, Tcv_world_device, views, joint_world, max_view_rms) ||
++	    max_view_rms > debug_get_num_option_constellation_multicam_joint_max_reproj_px()) {
++		return false;
++	}
++	math_pose_transform(&Tcv_cam_world, &joint_world, &Tcv_cam_device);
++	if (!pose_metrics_match_pose_to_blobs(&Tcv_cam_device, sample.blobs, sample.blob_count, &device->params.led_model,
++	                                      device->id, sample.device_ids_by_distance.data(), &this->model, &match)) {
++		return false;
++	}
++	unique = 0;
++	for (int i = 0; i < match.num_visible_leds; i++) {
++		unique += match.visible_leds[i].matched_blob != nullptr ? 1 : 0;
++	}
++	const double joint_rms = match.matched_blobs > 0 ? std::sqrt(match.reprojection_error / match.matched_blobs)
++	                                                 : INFINITY;
++	if (match.matched_blobs < 2 || unique != match.matched_blobs || !std::isfinite(joint_rms) || joint_rms > 6.0) {
++		return false;
++	}
++	pose_metrics score{};
++	score.matched_blobs = match.matched_blobs;
++	score.matched_leds = match.matched_blobs;
++	score.unmatched_blobs = match.unmatched_blobs;
++	score.visible_leds = match.num_visible_leds;
++	score.reprojection_error = match.reprojection_error;
++	score.match_flags = static_cast<enum pose_match_flags>(
++	    POSE_MATCH_GOOD | (match.degenerate_solution ? POSE_MATCH_DEGENERATE : 0) |
++	    (match.all_led_ids_matched ? POSE_MATCH_LED_IDS : 0));
++	const bool accepted = this->pushPose(sample, device_state, device, score, Tcv_cam_device, true, true,
++	                                     "sparse_xcam_joint", false, 0.0, nullptr, true);
++	if (accepted) {
++		CT_DEBUG(tracker, "Accepted sparse_xcam_joint device %d cameras %u + %u with %u + %u points, RMS %.3f px",
++		         device->id, candidate.camera_index, this->index, candidate.observation.num_points,
++		         current.num_points, max_view_rms);
++	}
++	return accepted;
++}
++
+ bool
+ Camera::tryCrossCameraSeed(Device *device,
+                            CameraSample &sample,
+@@ -2521,6 +2679,10 @@
+ 				device_state.needs_slow_processing = false;
+ 				continue;
+ 			}
++			if (this->trySparseCrossCameraJoint(device, sample, device_state, mosaic.get())) {
++				device_state.needs_slow_processing = false;
++				continue;
++			}
+ 
+ 			device_state.slow_search_count++;
+ 			pose_metrics score{};
+@@ -2924,6 +3086,10 @@
+ 			CT_DEBUG(tracker, "Fast processing for device %d succeeded with cross-camera seed", device->id);
+ 			continue; // try the next device, we found a pose!
+ 		}
++		if (this->trySparseCrossCameraJoint(device, sample, device_state, mosaic.get())) {
++			CT_DEBUG(tracker, "Fast processing for device %d succeeded with sparse joint recovery", device->id);
++			continue;
++		}
+ 
+ 		if (wipe_blob_associations) {
+ 			// Blob-based recovery failed, unmark all blobs for this device.
+--- a/src/xrt/tracking/constellation/t_constellation_tracker_internal.hpp
++++ b/src/xrt/tracking/constellation/t_constellation_tracker_internal.hpp
+@@ -353,6 +353,15 @@
+ 	void
+ 	clearTemporalHypotheses(t_constellation_device_id_t device_id, int64_t accepted_timestamp_ns);
+ 
++	void
++	cacheSparseCandidate(Device *device,
++	                     CameraSample &sample,
++	                     const xrt_pose &Tcv_cam_device,
++	                     uint32_t matched_blobs);
++
++	bool
++	trySparseCrossCameraJoint(Device *device, CameraSample &sample, DeviceState &device_state, CameraMosaic *mosaic);
++
+ 	bool
+ 	tryCrossCameraSeed(Device *device,
+ 	                   CameraSample &sample,
+@@ -503,6 +512,8 @@
+ 	//! Leaf-lock protected cache of the latest accepted solve and its unique LED correspondences per device.
+ 	mutable os::Mutex exposure_solves_lock;
+ 	std::array<ExposureDeviceSolve, XRT_CONSTELLATION_MAX_DEVICES> last_exposure_solves{};
++	//! Separate, unaccepted 2-3 point candidates used only by the opt-in sparse joint recovery.
++	std::array<ExposureDeviceSolve, XRT_CONSTELLATION_MAX_DEVICES> last_exposure_candidates{};
+ 
+ public: // Methods
+ 	CameraMosaic(ConstellationTracker *tracker,

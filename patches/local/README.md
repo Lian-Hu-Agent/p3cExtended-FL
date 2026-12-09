@@ -11,14 +11,27 @@ order, and aborts if one does not apply:
 - `patches/local/monado/*.patch` applies to the Monado fork checkout.
 - `patches/local/envision/*.patch` applies to the Envision fork checkout the same way.
 
-Each patch opens with the log evidence it was written against. Dates are
-2026-12-05 / 2026-12-06 unless noted.
+## Consolidated Monado series
 
-`0003` is not missing: the HMD tracking-origin init was accepted upstream as
-`6fdf61a73` (`u_tracking_origin_init` assigns the ID the system-device check
-requires) and the file was deleted after the last sync. Numbers are not reused.
+The former 57-file Monado series is consolidated into four patches, applied in
+filename order on top of Monado commit
+`827b103c24f82f45528493396d9b4b3606c4de14`:
 
-## Index
+| Patch | Contents |
+|---|---|
+| `0001-constellation-core-recovery.patch` | Constellation tracking, jump/escape guards, blob ownership, rescue and recovery, dead reckoning, diagnostics, profiling and P3P caching. |
+| `0002-pimax-p3c-capture-and-runtime.patch` | Pimax P3C haptics and calibrated grip, visual/IR capture and runtime diagnostics, and head-anchor publication. |
+| `0003-clock-reset-holdoff.patch` | Current-timeline clock conversion during skew-reset holdoff, with regression tests. |
+| `0004-constellation-tests-and-replay.patch` | Constellation recovery tests and the deterministic offline replay executable. |
+
+The complete series has been replayed cleanly against the pin above and the
+result verified byte-identical to the verified ported tree.
+
+## Feature notes
+
+Patch identifiers in the historical notes below refer to the pre-consolidation
+series; use the table above for the current filenames. The feature behaviour,
+calibration evidence and tunables remain applicable.
 
 ### Driver — `pimax_p3c`
 

@@ -1,0 +1,804 @@
+diff --git a/src/xrt/drivers/pimax_p3c/src/device/anchor.rs b/src/xrt/drivers/pimax_p3c/src/device/anchor.rs
+index 47cc34441..cf7b62926 100644
+--- a/src/xrt/drivers/pimax_p3c/src/device/anchor.rs
++++ b/src/xrt/drivers/pimax_p3c/src/device/anchor.rs
+@@ -10,7 +10,7 @@
+ //! * `pimax-anchor.head` (written here): the raw head poses before the offset, so the room map can
+ //!   pair a camera frame with the pose at that instant. 16-byte header (u32 magic `0x434E4150`,
+ //!   u32 version 1, u32 seq, u32 pid) then 128 slots of 40 bytes (u64 ts_ns, f32 pos[3], f32
+-//!   quat[4] x y z w, u32 flags bit 0 = position valid), round robin.
++//!   quat[4] x y z w, u32 flags bit 0 = position valid, bit 1 = orientation valid), round robin.
+ //!
+ //! Layout kept in sync with `omarchyvr-anchor/src/world.rs`.
+ 
+@@ -99,6 +99,13 @@ struct HeadRing {
+     seq: u32,
+ }
+ 
++/// Advance to the next completed even sequence and return its odd busy precursor.
++fn advance_sequence(seq: &mut u32) -> (u32, u32) {
++    let completed = seq.wrapping_add(2);
++    *seq = completed;
++    (completed.wrapping_sub(1), completed)
++}
++
+ impl HeadRing {
+     fn open(path: &PathBuf) -> Option<HeadRing> {
+         let mut file = OpenOptions::new()
+@@ -119,19 +126,18 @@ impl HeadRing {
+         let mut hdr = [0u8; HDR];
+         hdr[0..4].copy_from_slice(&MAGIC.to_le_bytes());
+         hdr[4..8].copy_from_slice(&VERSION.to_le_bytes());
+-        hdr[8..12].copy_from_slice(&1u32.to_le_bytes()); // odd: writing
++        hdr[8..12].copy_from_slice(&0u32.to_le_bytes()); // even: idle
+         hdr[12..16].copy_from_slice(&std::process::id().to_le_bytes());
+         file.seek(SeekFrom::Start(0)).ok()?;
+         file.write_all(&hdr).ok()?;
+-        Some(HeadRing { file, seq: 1 })
++        Some(HeadRing { file, seq: 0 })
+     }
+ 
+-    fn push(&mut self, ts_ns: i64, pose: &xrt_pose, valid: bool) {
+-        self.seq = self.seq.wrapping_add(2); // leave the writer bit set
+-        let seq_odd = self.seq | 1;
++    fn push(&mut self, ts_ns: i64, pose: &xrt_pose, position_valid: bool, orientation_valid: bool) {
++        let (writing_seq, completed_seq) = advance_sequence(&mut self.seq);
+         let _ = self.file.seek(SeekFrom::Start(8));
+-        let _ = self.file.write_all(&seq_odd.to_le_bytes());
+-        let slot = (self.seq as usize) % SLOTS;
++        let _ = self.file.write_all(&writing_seq.to_le_bytes());
++        let slot = (completed_seq as usize) % SLOTS;
+         let mut b = [0u8; SLOT];
+         b[0..8].copy_from_slice(&(ts_ns.max(0) as u64).to_le_bytes());
+         b[8..12].copy_from_slice(&pose.position.x.to_le_bytes());
+@@ -141,14 +147,14 @@ impl HeadRing {
+         b[24..28].copy_from_slice(&pose.orientation.y.to_le_bytes());
+         b[28..32].copy_from_slice(&pose.orientation.z.to_le_bytes());
+         b[32..36].copy_from_slice(&pose.orientation.w.to_le_bytes());
+-        b[36..40].copy_from_slice(&(valid as u32).to_le_bytes());
++        let flags = (position_valid as u32) | ((orientation_valid as u32) << 1);
++        b[36..40].copy_from_slice(&flags.to_le_bytes());
+         let _ = self
+             .file
+             .seek(SeekFrom::Start((HDR + slot * SLOT) as u64));
+         let _ = self.file.write_all(&b);
+-        self.seq = self.seq.wrapping_add(1); // even: idle
+         let _ = self.file.seek(SeekFrom::Start(8));
+-        let _ = self.file.write_all(&self.seq.to_le_bytes());
++        let _ = self.file.write_all(&completed_seq.to_le_bytes());
+     }
+ }
+ 
+@@ -207,9 +213,10 @@ impl Anchor {
+ 
+     /// Raw pose (before the offset) for the head ring.
+     pub fn record(&self, ts_ns: i64, relation: &xrt_space_relation) {
+-        let valid = (relation.relation_flags.0 & 0x2) != 0; // POSITION_VALID
++        let position_valid = (relation.relation_flags.0 & 0x2) != 0; // POSITION_VALID
++        let orientation_valid = (relation.relation_flags.0 & 0x1) != 0; // ORIENTATION_VALID
+         if let Ok(mut ring) = self.ring.lock() {
+-            ring.push(ts_ns, &relation.pose, valid);
++            ring.push(ts_ns, &relation.pose, position_valid, orientation_valid);
+         }
+     }
+ 
+@@ -256,3 +263,16 @@ fn parse_offset(path: &PathBuf, me: u32) -> Option<xrt_pose> {
+     p.orientation.w = v[6] as f32;
+     Some(p)
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::advance_sequence;
++
++    #[test]
++    fn completed_headers_are_always_even() {
++        let mut seq = 0;
++        for expected in [(1, 2), (3, 4), (5, 6), (7, 8)] {
++            assert_eq!(advance_sequence(&mut seq), expected);
++        }
++    }
++}
+diff --git a/src/xrt/drivers/pimax_p3c/src/device/camera/camera_settings.rs b/src/xrt/drivers/pimax_p3c/src/device/camera/camera_settings.rs
+index 4fdae1db9..ca090ed79 100644
+--- a/src/xrt/drivers/pimax_p3c/src/device/camera/camera_settings.rs
++++ b/src/xrt/drivers/pimax_p3c/src/device/camera/camera_settings.rs
+@@ -7,6 +7,8 @@ pub struct CameraSettings {
+     gain_visual: AtomicU16,
+     exposure_ir_us: AtomicU16,
+     gain_ir: AtomicU16,
++    /// `PIMAX_IR_EXPOSURE_US` or `PIMAX_IR_GAIN` was set at startup, pinning the IR values.
++    ir_fixed_override: bool,
+ }
+ 
+ impl CameraSettings {
+@@ -65,6 +67,7 @@ impl CameraSettings {
+             gain_visual: AtomicU16::new(Self::DEFAULT_GAIN_VISUAL),
+             exposure_ir_us: AtomicU16::new(exposure_ir_us),
+             gain_ir: AtomicU16::new(gain_ir),
++            ir_fixed_override: overridden,
+         }
+     }
+ 
+@@ -103,15 +106,65 @@ impl CameraSettings {
+         self.exposure_ir_us.store(exposure_us, Ordering::Relaxed);
+         self.gain_ir.store(gain, Ordering::Relaxed);
+     }
++
++    /// True when `PIMAX_IR_EXPOSURE_US` or `PIMAX_IR_GAIN` pinned the IR values at startup.
++    /// `IrAutoExposure` must leave the IR settings alone in that case.
++    pub fn ir_fixed_override(&self) -> bool {
++        self.ir_fixed_override
++    }
+ }
+ 
+ impl Default for CameraSettings {
+     fn default() -> Self {
++        let mut exposure_ir_us = Self::DEFAULT_EXPOSURE_IR_US;
++        let mut gain_ir = Self::DEFAULT_GAIN_IR;
++        let mut exposure_source = "default";
++        let mut gain_source = "default";
++
++        let exposure_env = std::env::var("PIMAX_IR_EXPOSURE_US").ok();
++        let gain_env = std::env::var("PIMAX_IR_GAIN").ok();
++
++        if let Some(raw) = exposure_env.as_deref() {
++            match raw.trim().parse::<u32>() {
++                Ok(value) => {
++                    let (lo, hi) = Self::EXPOSURE_IR_RANGE;
++                    exposure_ir_us = value.clamp(lo as u32, hi as u32) as u16;
++                    exposure_source = "env PIMAX_IR_EXPOSURE_US";
++                }
++                Err(_) => warn!(
++                    "PIMAX_IR_EXPOSURE_US={raw}: expected an integer in {}..={}, using default {}",
++                    Self::EXPOSURE_IR_RANGE.0, Self::EXPOSURE_IR_RANGE.1, exposure_ir_us
++                ),
++            }
++        }
++
++        if let Some(raw) = gain_env.as_deref() {
++            match raw.trim().parse::<u16>() {
++                Ok(value) => {
++                    let (lo, hi) = Self::GAIN_IR_RANGE;
++                    gain_ir = value.clamp(lo, hi);
++                    gain_source = "env PIMAX_IR_GAIN";
++                }
++                Err(_) => warn!(
++                    "PIMAX_IR_GAIN={raw}: expected an integer in {}..={}, using default {}",
++                    Self::GAIN_IR_RANGE.0, Self::GAIN_IR_RANGE.1, gain_ir
++                ),
++            }
++        }
++
++        let ir_fixed_override = exposure_env.is_some() || gain_env.is_some();
++        if ir_fixed_override {
++            info!(
++                "IR fixed exposure: exposure_us={exposure_ir_us} ({exposure_source}), gain={gain_ir} ({gain_source}), IR auto exposure disabled"
++            );
++        }
++
+         Self {
+             exposure_visual_us: AtomicU16::new(Self::DEFAULT_EXPOSURE_VISUAL_US),
+             gain_visual: AtomicU16::new(Self::DEFAULT_GAIN_VISUAL),
+-            exposure_ir_us: AtomicU16::new(Self::DEFAULT_EXPOSURE_IR_US),
+-            gain_ir: AtomicU16::new(Self::DEFAULT_GAIN_IR),
++            exposure_ir_us: AtomicU16::new(exposure_ir_us),
++            gain_ir: AtomicU16::new(gain_ir),
++            ir_fixed_override,
+         }
+     }
+ }
+diff --git a/src/xrt/drivers/pimax_p3c/src/device/camera/exposure.rs b/src/xrt/drivers/pimax_p3c/src/device/camera/exposure.rs
+index 84c0b39be..6b3b72cf8 100644
+--- a/src/xrt/drivers/pimax_p3c/src/device/camera/exposure.rs
++++ b/src/xrt/drivers/pimax_p3c/src/device/camera/exposure.rs
+@@ -107,7 +107,12 @@ impl IrAutoExposure {
+     pub fn update(&mut self, tracking: &Tracking, header: &FrameHeader, band: &FrameRef) {
+         // Pimax Play keeps IR fixed at 40 us / gain 62 (0x28 / 0x3e). Dynamic IR dimming dropped
+         // gain down to 4 after close-up passes, starving grazing-angle LEDs at arm's length.
+-        // Set PIMAX_IR_AUTO_EXPOSURE=1 to re-enable dynamic IR auto-exposure.
++        // Set PIMAX_IR_AUTO_EXPOSURE=1 to re-enable dynamic IR auto-exposure; PIMAX_IR_EXPOSURE_US
++        // and PIMAX_IR_GAIN pin other fixed values at startup and always disable this loop.
++        let settings = &tracking.camera_settings;
++        if settings.ir_fixed_override() {
++            return;
++        }
+         static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+         let enabled = *ENABLED.get_or_init(|| {
+             std::env::var("PIMAX_IR_AUTO_EXPOSURE")
+@@ -117,7 +122,6 @@ impl IrAutoExposure {
+         if !enabled {
+             return;
+         }
+-        let settings = &tracking.camera_settings;
+         let (exposure, gain) = settings.ir();
+         if !ready(header, exposure, gain) {
+             return;
+diff --git a/src/xrt/drivers/pimax_p3c/src/device/camera/mod.rs b/src/xrt/drivers/pimax_p3c/src/device/camera/mod.rs
+index 969757c84..96e58109a 100644
+--- a/src/xrt/drivers/pimax_p3c/src/device/camera/mod.rs
++++ b/src/xrt/drivers/pimax_p3c/src/device/camera/mod.rs
+@@ -61,6 +61,7 @@ impl Cameras {
+             visual_exposure: VisualAutoExposure::new(),
+             ir_exposure: IrAutoExposure,
+             tap: FrameTap::new(),
++            ir_tap: FrameTap::new_ir(),
+             passthrough,
+         }));
+         // The hub has a single layout and its frame rate is set over HID, so any mode will do.
+@@ -120,6 +121,7 @@ struct CameraSource {
+     visual_exposure: VisualAutoExposure,
+     ir_exposure: IrAutoExposure,
+     tap: Option<FrameTap>,
++    ir_tap: Option<FrameTap>,
+     passthrough: Option<PassthroughSink>,
+ }
+ 
+@@ -158,19 +160,22 @@ impl CameraSource {
+         let Some(timestamp_ns) = self.host_timestamp_ns(&header) else { return };
+         let Some(band) = FrameRef::band(captured, &header, timestamp_ns) else { return };
+         if header.kind == Kind::Ir {
+-            self.on_ir_frame(&header, &band);
++            self.on_ir_frame(&header, &band, timestamp_ns);
+         } else {
+             self.on_visual_frame(&header, &band, timestamp_ns);
+         }
+         trace!("finished processing frame: {timestamp_ns}");
+     }
+ 
+-    fn on_ir_frame(&mut self, header: &FrameHeader, band: &FrameRef) {
++    fn on_ir_frame(&mut self, header: &FrameHeader, band: &FrameRef, timestamp_ns: i64) {
+         self.ir_frames += 1;
+         if self.ir_frames % IR_AUTO_EXPOSURE_EVERY == 0 {
+             self.ir_exposure.update(&self.tracking, header, band);
+         }
+         push_cams(band, &self.ir_sinks);
++        if let Some(tap) = &mut self.ir_tap {
++            tap.push(timestamp_ns, band);
++        }
+     }
+ 
+     fn on_visual_frame(&mut self, header: &FrameHeader, band: &FrameRef, timestamp_ns: i64) {
+diff --git a/src/xrt/drivers/pimax_p3c/src/device/camera/tap.rs b/src/xrt/drivers/pimax_p3c/src/device/camera/tap.rs
+index 9422e2565..7a59a0a98 100644
+--- a/src/xrt/drivers/pimax_p3c/src/device/camera/tap.rs
++++ b/src/xrt/drivers/pimax_p3c/src/device/camera/tap.rs
+@@ -12,7 +12,8 @@
+ //! slot (16 B + n_cams*width*height): ts_ns i64, seq u32, pad u32, images (camera 0 first)
+ //! ```
+ //!
+-//! Eight slots, round robin. Nothing is written unless the variable is set.
++//! Eight slots, round robin. Odd global sequence means busy; only an even global sequence publishes completed slots.
++//! Write failures leave the header busy and permanently disable this tap rather than exposing a partial band.
+ 
+ use super::frame::FrameRef;
+ use crate::util::{env_flag_enabled, runtime_dir};
+@@ -26,24 +27,48 @@ const VERSION: u32 = 1;
+ const HDR: usize = 32;
+ const SLOTS: usize = 8;
+ 
+-fn path() -> PathBuf {
+-    std::env::var_os("PIMAX_ROOMMAP_FRAMES_FILE")
++fn path_from(env: &str, default_name: &str) -> PathBuf {
++    std::env::var_os(env)
+         .filter(|v| !v.is_empty())
+         .map(PathBuf::from)
+-        .unwrap_or_else(|| runtime_dir().join("p3c-cam.frames"))
++        .unwrap_or_else(|| runtime_dir().join(default_name))
+ }
+ 
+ pub struct FrameTap {
+     file: File,
+     seq: u32,
++    failed: bool,
+ }
+ 
+ impl FrameTap {
+     pub fn new() -> Option<FrameTap> {
+-        if !env_flag_enabled("PIMAX_ROOMMAP_FRAMES", "PIMAX_ROOMMAP", true) {
++        FrameTap::open(
++            "PIMAX_ROOMMAP_FRAMES",
++            "PIMAX_ROOMMAP",
++            true,
++            "PIMAX_ROOMMAP_FRAMES_FILE",
++            "p3c-cam.frames",
++        )
++    }
++
++    // The IR stream, the one the controller LEDs are actually visible in. Off by default: at
++    // 60 Hz a band is 1.2 MB, so leaving it on would write ~74 MB/s into the runtime tmpfs.
++    // Turn it on only while measuring (PIMAX_ROOMMAP_IR_FRAMES=1).
++    pub fn new_ir() -> Option<FrameTap> {
++        FrameTap::open(
++            "PIMAX_ROOMMAP_IR_FRAMES",
++            "PIMAX_ROOMMAP_IR",
++            false,
++            "PIMAX_ROOMMAP_IR_FRAMES_FILE",
++            "p3c-ir.frames",
++        )
++    }
++
++    fn open(flag: &str, alias: &str, default: bool, file_env: &str, default_name: &str) -> Option<FrameTap> {
++        if !env_flag_enabled(flag, alias, default) {
+             return None;
+         }
+-        let p = path();
++        let p = path_from(file_env, default_name);
+         let mut file = OpenOptions::new()
+             .read(true)
+             .write(true)
+@@ -53,7 +78,9 @@ impl FrameTap {
+             .ok()?;
+         let slot = 16 + CAM_W * CAM_H * N_CAMS;
+         file.set_len((HDR + SLOTS * slot) as u64).ok()?;
+-        // Clear the previous session's frames so a reader cannot pair them with new head poses.
++        // Invalidate the old session before clearing slots so no reader can pair old frames with this run.
++        file.seek(SeekFrom::Start(0)).ok()?;
++        file.write_all(&[0u8; HDR]).ok()?;
+         file.seek(SeekFrom::Start(HDR as u64)).ok()?;
+         let zeros = vec![0u8; slot];
+         for _ in 0..SLOTS {
+@@ -71,34 +98,47 @@ impl FrameTap {
+         file.seek(SeekFrom::Start(0)).ok()?;
+         file.write_all(&hdr).ok()?;
+         info!("room-map frame tap: {}", p.display());
+-        Some(FrameTap { file, seq: 1 })
++        Some(FrameTap { file, seq: 1, failed: false })
+     }
+ 
+     pub fn push(&mut self, ts_ns: i64, band: &FrameRef) {
+-        let mut buf = Vec::with_capacity(CAM_W * CAM_H * N_CAMS);
+-        for i in 0..N_CAMS {
+-            let cam = band.cams(i, 1);
+-            for row in cam.rows() {
+-                buf.extend_from_slice(row);
+-            }
+-        }
+-        if buf.len() != CAM_W * CAM_H * N_CAMS {
++        if self.failed {
+             return;
+         }
+-        self.seq = self.seq.wrapping_add(2);
+-        let slot = (self.seq as usize) % SLOTS;
+-        let slot_len = 16 + buf.len();
+-        let base = HDR + slot * slot_len;
+-        let mut head = [0u8; 16];
+-        head[0..8].copy_from_slice(&(ts_ns.max(0) as u64).to_le_bytes());
+-        head[8..12].copy_from_slice(&self.seq.to_le_bytes());
+-        let _ = self.file.seek(SeekFrom::Start(8));
+-        let _ = self.file.write_all(&(self.seq | 1).to_le_bytes());
+-        let _ = self.file.seek(SeekFrom::Start(base as u64));
+-        let _ = self.file.write_all(&head);
+-        let _ = self.file.write_all(&buf);
+-        self.seq = self.seq.wrapping_add(1);
+-        let _ = self.file.seek(SeekFrom::Start(8));
+-        let _ = self.file.write_all(&self.seq.to_le_bytes());
++        let result = (|| -> std::io::Result<()> {
++            let mut buf = Vec::with_capacity(CAM_W * CAM_H * N_CAMS);
++            for i in 0..N_CAMS {
++                let cam = band.cams(i, 1);
++                for row in cam.rows() {
++                    buf.extend_from_slice(row);
++                }
++            }
++            if buf.len() != CAM_W * CAM_H * N_CAMS {
++                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "short camera band"));
++            }
++            self.seq = self.seq.wrapping_add(2);
++            let frame_seq = self.seq;
++            let slot = (frame_seq as usize) % SLOTS;
++            let slot_len = 16 + buf.len();
++            let base = HDR + slot * slot_len;
++            let mut head = [0u8; 16];
++            head[0..8].copy_from_slice(&(ts_ns.max(0) as u64).to_le_bytes());
++            head[8..12].copy_from_slice(&frame_seq.to_le_bytes());
++            self.file.seek(SeekFrom::Start(8))?;
++            self.file.write_all(&(frame_seq | 1).to_le_bytes())?;
++            self.file.seek(SeekFrom::Start(base as u64))?;
++            self.file.write_all(&head)?;
++            self.file.write_all(&buf)?;
++            self.seq = self.seq.wrapping_add(1);
++            // Done is always even: even slot sequences otherwise alias their next busy header.
++            let done = self.seq.wrapping_add(1) & !1;
++            self.file.seek(SeekFrom::Start(8))?;
++            self.file.write_all(&done.to_le_bytes())?;
++            Ok(())
++        })();
++        if let Err(e) = result {
++            self.failed = true;
++            warn!("frame tap write failed; capture disabled with header left busy: {e}");
++        }
+     }
+ }
+diff --git a/src/xrt/drivers/pimax_p3c/src/device/constellation/blobs.rs b/src/xrt/drivers/pimax_p3c/src/device/constellation/blobs.rs
+index 733e3921d..8c39c9539 100644
+--- a/src/xrt/drivers/pimax_p3c/src/device/constellation/blobs.rs
++++ b/src/xrt/drivers/pimax_p3c/src/device/constellation/blobs.rs
+@@ -1,4 +1,4 @@
+-use crate::util::option_str;
++use crate::util::{option_bool, option_num, option_str};
+ 
+ use std::fs::File;
+ use std::io::{BufWriter, Write};
+@@ -8,16 +8,29 @@ use monado_sys::{t_blob_observation, t_blob_sink, t_blobwatch, t_constellation_t
+ 
+ /// The dump's format is what `scripts/led_layout.py` reads.
+ pub const BLOB_DUMP_ENV: &str = "PIMAX_BLOB_DUMP";
++pub const RAW_PEAK_FALLBACK_ENV: &str = "CONSTELLATION_RAW_PEAK_FALLBACK";
++pub const RAW_PEAK_THRESHOLD_ENV: &str = "CONSTELLATION_RAW_PEAK_THRESHOLD";
+ 
+ /// The lenient (CV1) end of the Rift blobwatch's range, as the frames are near black apart
+ /// from the LEDs. `PIXEL_THRESHOLD` must match `auto_exposure::IR_LIT`.
+ /// `BLOB_REQUIRED_THRESHOLD` matches `LedObjectPoseEstimator.dll`'s 140 (0x8C) gate so dim
+ /// background clutter doesn't flood correspondence search while real LEDs keep full centroiding.
+ const PIXEL_THRESHOLD: u8 = 0x50;
++// Best zero-removal point in the 2026-12-09 same-frame 40..120 threshold sweep.
++// This is deliberately separate from the ordinary blob threshold above.
++const DEFAULT_RAW_PEAK_THRESHOLD: u8 = 75;
+ const BLOB_REQUIRED_THRESHOLD: u8 = 0x8C;
+ const MAX_MATCH_DIST_PX: f32 = 50.0;
+ const MAX_BLOB_WIDTH_PX: u16 = 50;
+ 
++fn raw_peak_threshold(value: i64) -> u8 {
++    if value <= 0 {
++        DEFAULT_RAW_PEAK_THRESHOLD
++    } else {
++        value.min(u8::MAX as i64) as u8
++    }
++}
++
+ pub type DumpFile = Arc<Mutex<BufWriter<File>>>;
+ 
+ pub fn open_dump() -> Option<DumpFile> {
+@@ -44,11 +57,16 @@ pub fn create_blobwatch(
+     camera: &t_constellation_tracker_camera,
+     camera_origin: *mut t_constellation_tracker_tracking_source,
+ ) -> *mut xrt_frame_sink {
++    let recovery = option_bool(RAW_PEAK_FALLBACK_ENV, false);
++    let requested_recovery_threshold =
++        option_num(RAW_PEAK_THRESHOLD_ENV, DEFAULT_RAW_PEAK_THRESHOLD as i64);
++    let recovery_threshold = raw_peak_threshold(requested_recovery_threshold);
+     let params = t_rift_blobwatch_params {
+         pixel_threshold: PIXEL_THRESHOLD,
+         blob_required_threshold: BLOB_REQUIRED_THRESHOLD,
+         max_match_dist: MAX_MATCH_DIST_PX,
+         max_blob_width: MAX_BLOB_WIDTH_PX,
++        recovery_pixel_threshold: if recovery { recovery_threshold } else { 0 },
+         camera_calibration: camera.calibration,
+         camera_origin,
+         camera_pose_in_origin: camera.pose_in_origin,
+@@ -60,6 +78,16 @@ pub fn create_blobwatch(
+         error!("t_rift_blobwatch_create failed for camera {cam} ({ret})");
+         return ptr::null_mut();
+     }
++    if recovery {
++        info!(
++            "raw-peak fallback secondary observations on cam {cam}: threshold {recovery_threshold}, normal blobs unchanged"
++        );
++        if requested_recovery_threshold != recovery_threshold as i64 {
++            warn!(
++                "{RAW_PEAK_THRESHOLD_ENV}={requested_recovery_threshold} resolved to {recovery_threshold}; use 1..=255, or 0 for the default {DEFAULT_RAW_PEAK_THRESHOLD}"
++            );
++        }
++    }
+     let mut queued: *mut xrt_frame_sink = ptr::null_mut();
+     if !unsafe { u_sink_simple_queue_create(xfctx, frame_sink, &mut queued) } || queued.is_null() {
+         warn!("no queue for camera {cam}'s blobwatch; pushing straight into it");
+@@ -68,6 +96,26 @@ pub fn create_blobwatch(
+     queued
+ }
+ 
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn raw_peak_threshold_is_bounded_and_preserves_the_default() {
++        assert_eq!(PIXEL_THRESHOLD, 80);
++        assert_eq!(DEFAULT_RAW_PEAK_THRESHOLD, 75);
++        assert_eq!(raw_peak_threshold(i64::MIN), DEFAULT_RAW_PEAK_THRESHOLD);
++        assert_eq!(raw_peak_threshold(-1), DEFAULT_RAW_PEAK_THRESHOLD);
++        assert_eq!(raw_peak_threshold(0), DEFAULT_RAW_PEAK_THRESHOLD);
++        assert_eq!(raw_peak_threshold(1), 1);
++        assert_eq!(raw_peak_threshold(PIXEL_THRESHOLD as i64), PIXEL_THRESHOLD);
++        assert_eq!(raw_peak_threshold(254), 254);
++        assert_eq!(raw_peak_threshold(255), 255);
++        assert_eq!(raw_peak_threshold(256), 255);
++        assert_eq!(raw_peak_threshold(i64::MAX), 255);
++    }
++}
++
+ #[repr(C)]
+ pub struct BlobTee {
+     base: t_blob_sink,
+diff --git a/src/xrt/drivers/pimax_p3c/src/device/controller/mod.rs b/src/xrt/drivers/pimax_p3c/src/device/controller/mod.rs
+index 91a960e0b..f7de203cf 100644
+--- a/src/xrt/drivers/pimax_p3c/src/device/controller/mod.rs
++++ b/src/xrt/drivers/pimax_p3c/src/device/controller/mod.rs
+@@ -155,6 +155,14 @@ unsafe extern "C" fn set_output(
+     let intensity = haptic_intensity();
+     let scaled_amplitude = scale_haptic_amplitude(vibration.amplitude, intensity);
+     if vibration.amplitude > 0.0 && scaled_amplitude <= 0.0 {
++        if crate::device::session::status::input_log() {
++            info!(
++                "{} controller haptic muted (raw {:.3}, gain {:.2})",
++                if me.hand == Hand::Left { "left" } else { "right" },
++                vibration.amplitude,
++                intensity
++            );
++        }
+         return xrt_result::XRT_SUCCESS;
+     }
+ 
+@@ -163,6 +171,20 @@ unsafe extern "C" fn set_output(
+         amplitude: scaled_amplitude,
+         duration_ms: (vibration.duration_ns / 1_000_000) as u16,
+     };
++    if crate::device::session::status::input_log() {
++        let side = if me.hand == Hand::Left { "left" } else { "right" };
++        if (intensity - 1.0).abs() > 1e-3 {
++            info!(
++                "{side} controller haptic: amplitude {:.3} (raw {:.3}, gain {:.2}) duration {} ms ({} ns)",
++                scaled_amplitude, vibration.amplitude, intensity, controller_frame.duration_ms, vibration.duration_ns
++            );
++        } else {
++            info!(
++                "{side} controller haptic: amplitude {:.3} duration {} ms ({} ns)",
++                scaled_amplitude, controller_frame.duration_ms, vibration.duration_ns
++            );
++        }
++    }
+     me.tracking.queue_haptic_frame(controller_frame);
+     xrt_result::XRT_SUCCESS
+ }
+@@ -234,7 +256,25 @@ unsafe extern "C" fn get_tracked_pose(
+             name,
+             xrt_input_name::XRT_INPUT_PIMAX_GRIP_POSE | xrt_input_name::XRT_INPUT_TOUCH_GRIP_POSE
+         );
+-        let local_pose = if grip { DEFAULT_GRIP_POSE } else { DEFAULT_AIM_POSE };
++        let offsets = pose_offsets(me.hand);
++        let (orientation, position) = if grip {
++            (offsets.grip, offsets.grip_lever)
++        } else {
++            (offsets.aim, [0.0; 3])
++        };
++        let local_pose = xrt_pose {
++            orientation: xrt_quat {
++                x: orientation[0],
++                y: orientation[1],
++                z: orientation[2],
++                w: orientation[3],
++            },
++            position: xrt_vec3 {
++                x: position[0],
++                y: position[1],
++                z: position[2],
++            },
++        };
+         let mut chain = xrt_relation_chain::default();
+         let mut resolved = xrt_space_relation::default();
+         unsafe {
+@@ -256,17 +296,76 @@ unsafe extern "C" fn destroy(xdev: *mut xrt_device) {
+     drop(unsafe { Box::from_raw(xdev as *mut PimaxController) });
+ }
+ 
+-/// Default aim pose in the LED-model frame: -26.0 deg about device X (-60.0 deg relative to grip at
+-/// +34.0 deg), matching OpenXR §6.4.2 and Monado's PSVR2 Sense reference.
+-const DEFAULT_AIM_POSE: xrt_pose = xrt_pose {
+-    orientation: xrt_quat { x: -0.224_951, y: 0.0, z: 0.0, w: 0.974_370 },
+-    position: xrt_vec3 { x: 0.0, y: 0.0, z: 0.0 },
+-};
+-/// Default grip pose in the LED-model frame: +34 deg about device X, lever = Rx(34 deg) * (0, 0, -36.209 mm).
+-const DEFAULT_GRIP_POSE: xrt_pose = xrt_pose {
+-    orientation: xrt_quat { x: 0.292_372, y: 0.0, z: 0.0, w: 0.956_305 },
+-    position: xrt_vec3 { x: 0.0, y: 0.020_248, z: -0.030_019 },
+-};
++/// Default aim offset: -26.0 deg about device X for both hands (-60.0 deg relative to DEFAULT_GRIP_OFFSET at
++/// +34.0 deg), matching the OpenXR spec (§6.4.2) and Monado's PSVR2 Sense reference. A rotation about X is its own
++/// mirror image about device X, so both hands share it.
++const DEFAULT_AIM_OFFSET: [f32; 4] = [-0.224_951, 0.0, 0.0, 0.974_370];
++/// Default grip offset: +34 deg about device X for both hands. With it the hands sit right in VRChat through
++/// xrizer (2026-11-25); with the aim offset they were about 90 deg too far forward.
++const DEFAULT_GRIP_OFFSET: [f32; 4] = [0.292_372, 0.0, 0.0, 0.956_305];
++/// Default grip origin offset in the LED-model frame, metres. Calibrated on 2026-12-06 by holding the controller in a
++/// known pose and nudging this until the rendered hand matched the real one; the previous value (Rx(34 deg) *
++/// (0, 0, -36.209 mm), i.e. (0, 0.0202, -0.0300)) sat about 7 cm away from the grip the user actually holds.
++const DEFAULT_GRIP_LEVER: [f32; 3] = [0.0, 0.035_248, 0.035_019];
++
++struct PoseOffsets {
++    grip: [f32; 4],
++    aim: [f32; 4],
++    grip_lever: [f32; 3],
++}
++
++/// Controller (LED-model) frame -> grip and aim frames. Overrides, "x,y,z,w": `PIMAX_GRIP_OFFSET_L/R`,
++/// `PIMAX_AIM_OFFSET_L/R`; grip origin "x,y,z" in metres: `PIMAX_GRIP_LEVER_L/R`.
++fn pose_offsets(hand: Hand) -> &'static PoseOffsets {
++    static OFFSETS: std::sync::OnceLock<[PoseOffsets; 2]> = std::sync::OnceLock::new();
++    &OFFSETS.get_or_init(|| {
++        let floats = |var: &str| -> Option<Vec<f32>> {
++            let raw = std::env::var(var).ok()?;
++            let v: Vec<f32> = raw.split(',').map(|c| c.trim().parse().ok()).collect::<Option<_>>()?;
++            Some(v)
++        };
++        let quat = |var: &str, default: [f32; 4]| -> [f32; 4] {
++            if std::env::var_os(var).is_none() {
++                return default;
++            }
++            match floats(var) {
++                Some(v) if v.len() == 4 => {
++                    let n = v.iter().map(|c| c * c).sum::<f32>().sqrt();
++                    if n <= 1e-6 {
++                        warn!("{var}: zero quaternion; using the default");
++                        return default;
++                    }
++                    [v[0] / n, v[1] / n, v[2] / n, v[3] / n]
++                }
++                _ => {
++                    warn!("{var}: want x,y,z,w; using the default");
++                    default
++                }
++            }
++        };
++        let vec3 = |var: &str, default: [f32; 3]| -> [f32; 3] {
++            if std::env::var_os(var).is_none() {
++                return default;
++            }
++            match floats(var) {
++                Some(v) if v.len() == 3 => [v[0], v[1], v[2]],
++                _ => {
++                    warn!("{var}: want x,y,z in metres; using the default");
++                    default
++                }
++            }
++        };
++        let o = ["L", "R"].map(|h| PoseOffsets {
++            grip: quat(&format!("PIMAX_GRIP_OFFSET_{h}"), DEFAULT_GRIP_OFFSET),
++            aim: quat(&format!("PIMAX_AIM_OFFSET_{h}"), DEFAULT_AIM_OFFSET),
++            grip_lever: vec3(&format!("PIMAX_GRIP_LEVER_{h}"), DEFAULT_GRIP_LEVER),
++        });
++        for (h, p) in ["L", "R"].iter().zip(&o) {
++            info!("controller {h} offsets: grip {:?} lever {:?} m, aim {:?}", p.grip, p.grip_lever, p.aim);
++        }
++        o
++    })[hand as usize]
++}
+ 
+ #[cfg(test)]
+ mod tests {
+diff --git a/src/xrt/drivers/pimax_p3c/src/device/session/command.rs b/src/xrt/drivers/pimax_p3c/src/device/session/command.rs
+index f9ff1d52b..052b55cad 100644
+--- a/src/xrt/drivers/pimax_p3c/src/device/session/command.rs
++++ b/src/xrt/drivers/pimax_p3c/src/device/session/command.rs
+@@ -29,7 +29,11 @@ impl Command for SetPanelPower {
+ 
+ const HEARTBEAT_INTERVAL: Duration = Duration::from_millis(200);
+ /// Bounds how late a heartbeat or a `stop` can be noticed.
+-const CMD_POLL_MS: i32 = 10;
++const CMD_POLL_MS: i32 = 5;
++/// At most this many haptic frames are sent per poll. Apps stream haptics at frame rate (two hands at 90 Hz is
++/// 180 frames/s), which outruns a one-frame-per-10 ms loop and fills the 16-deep queue: the oldest frame then
++/// plays up to 160 ms late. Draining the queue every tick keeps the lag at one poll interval.
++const MAX_HAPTICS_PER_TICK: usize = 8;
+ 
+ pub(super) struct CommandSession {
+     pub(super) cmd: CommandDevice,
+@@ -172,7 +176,10 @@ impl CommandSession {
+             if let Some(f) = self.status_file.as_mut() {
+                 f.tick(&self.tracking);
+             }
+-            if let Some(haptic_frame) = self.tracking.pop_haptic_frame() {
++            for _ in 0..MAX_HAPTICS_PER_TICK {
++                let Some(haptic_frame) = self.tracking.pop_haptic_frame() else {
++                    break;
++                };
+                 let device = match haptic_frame.hand {
+                     Hand::Left => PimaxSubDevice::ControllerLeft,
+                     Hand::Right => PimaxSubDevice::ControllerRight,
+@@ -181,7 +188,7 @@ impl CommandSession {
+                     device,
+                     haptic_frame.amplitude,
+                     haptic_frame.duration_ms,
+-                ).unwrap())?
++                ).unwrap())?;
+             }
+             self.idle(CMD_POLL_MS)?;
+         }
+diff --git a/src/xrt/drivers/pimax_p3c/src/device/session/status.rs b/src/xrt/drivers/pimax_p3c/src/device/session/status.rs
+index 12e78a5ec..2ef047981 100644
+--- a/src/xrt/drivers/pimax_p3c/src/device/session/status.rs
++++ b/src/xrt/drivers/pimax_p3c/src/device/session/status.rs
+@@ -6,6 +6,8 @@ use monado_sys::MATH_GRAVITY_M_S2;
+ use pimax_protocol::status::controller::ControllerStatus;
+ use pimax_protocol::status::hmd::HmdStatus;
+ use pimax_protocol::{Error, ImuPoll};
++use std::fs::File;
++use std::io::{BufWriter, Write};
+ use std::marker::PhantomData;
+ 
+ use pimax_protocol::device::PimaxSubDevice;
+@@ -23,6 +25,74 @@ pub(super) struct ControllerReport {
+ 
+ pub(super) struct ControllerReportStream(pub(super) ControllerStatusStream);
+ 
++/// `PIMAX_CTRL_LOG=1`: log the controller's raw input bytes when they change, and every haptic request. Off by
++/// default. This is the only way to tell a firmware layout difference from a dead capacitive sensor.
++pub fn input_log() -> bool {
++    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *V.get_or_init(|| crate::util::option_bool("PIMAX_CTRL_LOG", false))
++}
++
++/// Optional full-rate controller IMU stream, written at the same filtered point used by constellation tracking.
++/// Unset by default. The output directory must already exist.
++static CONTROLLER_IMU_CSV: std::sync::OnceLock<Option<std::sync::Mutex<BufWriter<File>>>> =
++    std::sync::OnceLock::new();
++static CONTROLLER_IMU_CSV_WARNED: AtomicBool = AtomicBool::new(false);
++
++fn controller_imu_csv_writer() -> Option<&'static std::sync::Mutex<BufWriter<File>>> {
++    CONTROLLER_IMU_CSV
++        .get_or_init(|| {
++            let path = std::env::var_os("PIMAX_CTRL_IMU_CSV").filter(|p| !p.is_empty())?;
++            match File::create(&path) {
++                Ok(mut file) => {
++                    if let Err(e) = file
++                        .write_all(
++                            b"device,ts_ns,ax_m_s2,ay_m_s2,az_m_s2,gx_rad_s,gy_rad_s,gz_rad_s\n",
++                        )
++                        .and_then(|_| file.flush()) {
++                        warn!(
++                            "cannot write controller IMU CSV header {}: {e}",
++                            path.to_string_lossy()
++                        );
++                        return None;
++                    }
++                    Some(std::sync::Mutex::new(BufWriter::new(file)))
++                }
++                Err(e) => {
++                    warn!(
++                        "cannot create controller IMU CSV {}: {e}",
++                        path.to_string_lossy()
++                    );
++                    None
++                }
++            }
++        })
++        .as_ref()
++}
++
++fn log_controller_imu_sample(hand: Hand, timestamp_ns: i64, sample: &ImuSample) {
++    let Some(writer) = controller_imu_csv_writer() else {
++        return;
++    };
++    let accel = sample.accel.map(|g| g as f64 * MATH_GRAVITY_M_S2);
++    let gyro = sample.gyro.map(|dps| dps.to_radians() as f64);
++    let result = (|| -> std::io::Result<()> {
++        let mut file = writer
++            .lock()
++            .map_err(|_| std::io::Error::other("controller IMU CSV mutex poisoned"))?;
++        writeln!(
++            file,
++            "{},{},{:.9},{:.9},{:.9},{:.9},{:.9},{:.9}",
++            hand as usize, timestamp_ns, accel[0], accel[1], accel[2], gyro[0], gyro[1], gyro[2]
++        )?;
++        file.flush()
++    })();
++    if let Err(e) = result
++        && !CONTROLLER_IMU_CSV_WARNED.swap(true, Ordering::Relaxed)
++    {
++        warn!("controller IMU CSV write failed; later errors are suppressed: {e}");
++    }
++}
++
+ fn diag_log_imu_sample(hand: Hand, ts_ns: i64, accel: [f64; 3], gyro: [f64; 3]) {
+     use std::io::{BufWriter, Write};
+     use std::sync::{Mutex, OnceLock};
+@@ -418,6 +488,9 @@ impl OnReport for ControllerStatus {
+                     });
+                     *m = Some((sample.gyro, change));
+                 }
++                if constellation.has_controller(hand) {
++                    log_controller_imu_sample(hand, sample_ns, sample);
++                }
+                 diag_log_imu_sample(hand, sample_ns, accel_m_s2, gyro_rad_s);
+                 constellation.push_controller_imu(hand, sample_ns, accel_m_s2, gyro_rad_s);
+             }

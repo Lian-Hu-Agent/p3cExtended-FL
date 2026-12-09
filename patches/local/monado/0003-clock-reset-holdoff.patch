@@ -1,16 +1,3 @@
-From e0aeec0e44ad090872a962687a21eebeaead496c Mon Sep 17 00:00:00 2001
-From: Lian-Hu-Agent <318825373+Lian-Hu-Agent@users.noreply.github.com>
-Date: Wed, 9 Dec 2026 03:26:57 +0800
-Subject: [PATCH] math: keep clock timeline current during reset holdoff
-
-A discontinuity reset previously kept publishing the pre-reset skew for 30 ms. During USB catch-up this produced future timestamps and made the Pimax driver discard IMU samples. Track the latest observation during holdoff without refilling the smoothing window, and add regression coverage for host stalls, catch-up, and isolated latency outliers.
----
- src/xrt/auxiliary/math/m_clock_tracking.c |  11 ++
- tests/CMakeLists.txt                      |   2 +
- tests/tests_clock_tracking.cpp            | 125 ++++++++++++++++++++++
- 3 files changed, 138 insertions(+)
- create mode 100644 tests/tests_clock_tracking.cpp
-
 diff --git a/src/xrt/auxiliary/math/m_clock_tracking.c b/src/xrt/auxiliary/math/m_clock_tracking.c
 index b7283b5d6..14e4de72a 100644
 --- a/src/xrt/auxiliary/math/m_clock_tracking.c
@@ -39,26 +26,6 @@ index b7283b5d6..14e4de72a 100644
  			return;
  		}
  		t->clock_reset_ts = 0;
-diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
-index 897b87094..48353b855 100644
---- a/tests/CMakeLists.txt
-+++ b/tests/CMakeLists.txt
-@@ -5,6 +5,7 @@
- 
- set(tests
-     tests_cxx_wrappers
-+    tests_clock_tracking
-     tests_deque
-     tests_generic_callbacks
-     tests_glue_blob_sink
-@@ -87,6 +88,7 @@ target_link_libraries(tests_glue_frameserver PRIVATE xrt-interfaces aux_glue)
- target_link_libraries(tests_glue_imu_sink PRIVATE xrt-interfaces aux_glue)
- target_link_libraries(tests_glue_traits PRIVATE xrt-interfaces aux_glue)
- target_link_libraries(tests_history_buf PRIVATE aux_math)
-+target_link_libraries(tests_clock_tracking PRIVATE aux_math)
- target_link_libraries(tests_lowpass_float PRIVATE aux_math)
- target_link_libraries(tests_lowpass_integer PRIVATE aux_math)
- target_link_libraries(tests_quatexpmap PRIVATE xrt-external-tinyceres aux_math)
 diff --git a/tests/tests_clock_tracking.cpp b/tests/tests_clock_tracking.cpp
 new file mode 100644
 index 000000000..338b770d0
@@ -190,6 +157,3 @@ index 000000000..338b770d0
 +		CHECK(roundtrip == device);
 +	}
 +}
--- 
-2.56.1
-

@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+MODE=${1:-}
+case "$MODE" in
+    on|off|game-on) ;;
+    *) echo "usage: $0 on|off|game-on" >&2; exit 2 ;;
+esac
+
+REPO=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
+DATA=${P3C_CNN_DATA:-/home/fcrubv-isolate/p3c-cnn-data}
+SESSION="$DATA/live-ab-$(date +%Y%m%d-%H%M%S)-$MODE"
+mkdir -p "$SESSION"
+START_NS=$(date +%s%N)
+RAW=1
+[[ "$MODE" == off ]] && RAW=0
+
+ISOLATED_CONFIG="$SESSION/xdg-config"
+mkdir -p "$ISOLATED_CONFIG/envision"
+python3 - "$HOME/.config/envision/envision.json" "$ISOLATED_CONFIG/envision/envision.json" "$RAW" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+source, destination, raw = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+config = json.loads(source.read_text())
+for env in [config.get("global_preferences", {}).get("env_vars", {})]:
+    env["CONSTELLATION_RAW_PEAK_FALLBACK"] = raw
+    env["CONSTELLATION_RAW_PEAK_THRESHOLD"] = "75"
+    env["PIMAX_LOG"] = "info"
+    env["PIMAX_SESSION_LOG"] = "1"
+for profile in config.get("user_profiles", []):
+    env = profile.setdefault("environment", {})
+    env["CONSTELLATION_RAW_PEAK_FALLBACK"] = raw
+    env["CONSTELLATION_RAW_PEAK_THRESHOLD"] = "75"
+    env["PIMAX_LOG"] = "info"
+    env["PIMAX_SESSION_LOG"] = "1"
+destination.write_text(json.dumps(config, indent=2) + "\n")
+print(f"isolated config: {destination}; raw_peak_fallback={raw}; threshold=75")
+PY
+export XDG_CONFIG_HOME="$ISOLATED_CONFIG"
+
+{
+    echo "mode=$MODE"
+    echo "raw_peak_fallback=$RAW"
+    echo "raw_peak_threshold=75"
+    echo "session=$SESSION"
+    echo "start_ns=$START_NS"
+    echo "repo=$REPO"
+    echo "xdg_config_home=$XDG_CONFIG_HOME"
+    git -C "$REPO" rev-parse HEAD 2>/dev/null || echo "source_commit=unavailable"
+    pacman -Q p3c-extended
+    sha256sum /usr/bin/monado-service
+    sha256sum "$REPO/src/monado/src/xrt/tracking/constellation/t_constellation_tracker.cpp" 2>/dev/null || true
+} | tee "$SESSION/environment.log"
+
+export CONSTELLATION_RAW_PEAK_FALLBACK="$RAW"
+export CONSTELLATION_RAW_PEAK_THRESHOLD=75
+export CONSTELLATION_POSE_LOG="$SESSION/pose.csv"
+export CONSTELLATION_DROPOUT_TRACE=1
+export CONSTELLATION_TRACKER_DATA_RECORDER_OUTPUT="$SESSION/samples.ctdat"
+export CONSTELLATION_TRACKER_LOG=warn
+export PIMAX_CTRL_IMU_CSV="$SESSION/imu.csv"
+export PIMAX_BLOB_DUMP="$SESSION/blobs.csv"
+export PIMAX_SESSION_LOG=1
+export PIMAX_LOG=info
+
+if [[ "$MODE" == game-on ]]; then
+    envision-pimax 2>&1 | tee "$SESSION/capture.log"
+else
+    p3c-ir-event-capture \
+        --output "$SESSION/events" \
+        --pose "$SESSION/pose.csv" \
+        --max-events 4 \
+        --max-bytes 2000000000 \
+        --max-bands 240 \
+        --max-active-s 8 \
+        -- envision-pimax 2>&1 | tee "$SESSION/capture.log"
+fi
+
+python3 - "$SESSION" "$START_NS" "$RAW" <<'PY'
+from pathlib import Path
+import shutil
+import sys
+
+session = Path(sys.argv[1])
+start_ns = int(sys.argv[2])
+raw = int(sys.argv[3])
+logs = Path.home() / ".cache/pimax-linux/sessions"
+candidates = [p for p in logs.glob("*.log") if p.stat().st_mtime_ns >= start_ns - 2_000_000_000]
+if not candidates:
+    raise SystemExit("no Monado session log was created during this capture")
+latest = max(candidates, key=lambda p: p.stat().st_mtime_ns)
+shutil.copy2(latest, session / "service.log")
+text = (session / "service.log").read_text(errors="replace")
+lines = [line for line in text.splitlines() if "raw-peak fallback secondary observations" in line]
+print(f"service_log={latest}")
+print(f"raw_peak_startup_lines={len(lines)}")
+for line in lines:
+    print(line)
+if raw:
+    if len(lines) != 4 or any("threshold 75" not in line for line in lines):
+        raise SystemExit("raw-peak on was requested, but the service did not confirm threshold 75 on four cameras")
+elif lines:
+    raise SystemExit("raw-peak off was requested, but the service enabled raw-peak observations")
+print("capture verification passed")
+PY
+
+echo "完成：$SESSION"

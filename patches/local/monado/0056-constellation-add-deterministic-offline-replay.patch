@@ -1,0 +1,500 @@
+tests: add deterministic constellation offline replay
+
+Add a non-installed replay executable using recorded ordinary blobs, real controller IMU and calibration extrinsics. Optional raw-peak sidecars are restored by exposure and camera. The tool reports final accepted poses, processing time and raw-peak capacity loss; it is not registered as a unit test because it needs a real capture.
+
+diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
+--- a/tests/CMakeLists.txt
++++ b/tests/CMakeLists.txt
+@@ -153,6 +153,23 @@
+ 			aux_math
+ 			aux_tracking
+ 		)
++	add_executable(constellation_replay constellation_replay.cpp)
++	target_link_libraries(
++		constellation_replay
++		PRIVATE
++			xrt-interfaces
++			xrt-external-bigceres
++			xrt-external-cjson
++			constellation
++			tracking-includes
++			aux_glue
++			aux_math
++			aux_os
++			aux_tracking
++			aux_util
++			aux_util_scribble
++			Eigen3::Eigen
++		)
+ endif()
+ 
+ if(XRT_HAVE_D3D11)
+diff --git a/tests/constellation_replay.cpp b/tests/constellation_replay.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/constellation_replay.cpp
+@@ -0,0 +1,464 @@
++// Copyright 2026, Collabora, Ltd.
++// SPDX-License-Identifier: BSL-1.0
++/*! @file Deterministic offline playback of recorded constellation samples. */
++
++#include "xrt/xrt_tracking.h"
++#include "os/os_time.h"
++#include "math/m_api.h"
++#include "math/m_mathinclude.h"
++#include "util/u_time.h"
++
++#include "constellation/t_constellation_tracker_internal.hpp"
++#include "constellation/t_constellation_tracker_dataset.hpp"
++
++#include <cjson/cJSON.h>
++
++#include <algorithm>
++#include <chrono>
++#include <cstdint>
++#include <fstream>
++#include <iostream>
++#include <map>
++#include <optional>
++#include <stdexcept>
++#include <string>
++#include <vector>
++
++namespace xrt::tracking::constellation {
++namespace {
++
++	struct Origin
++	{
++		t_constellation_tracker_tracking_source base{};
++		xrt_space_relation relation{};
++	};
++
++	void
++	origin_get_pose(t_constellation_tracker_tracking_source *source, int64_t, xrt_space_relation *out_relation)
++	{
++		*out_relation = reinterpret_cast<Origin *>(source)->relation;
++	}
++
++	void
++	stub_push_sample(t_constellation_tracker_device *, t_constellation_tracker_sample *)
++	{}
++
++	void
++	stub_mark_blob(t_blobwatch *, const t_blob_observation *, t_constellation_device_id_t)
++	{}
++
++	void
++	stub_destroy_blobwatch(t_blobwatch *)
++	{}
++
++	t_blobwatch stub_blobwatch = {
++	    .mark_blob_device = stub_mark_blob,
++	    .destroy = stub_destroy_blobwatch,
++	};
++
++	struct ImuSample
++	{
++		int64_t timestamp_ns;
++		xrt_imu_sample sample;
++	};
++
++	struct Peak
++	{
++		float x;
++		float y;
++		float value;
++	};
++
++	using PeakKey = std::pair<int64_t, uint32_t>;
++
++	std::vector<std::string>
++	split_csv(const std::string &line)
++	{
++		std::vector<std::string> fields;
++		size_t begin = 0;
++		while (true) {
++			const size_t end = line.find(',', begin);
++			fields.push_back(line.substr(begin, end == std::string::npos ? end : end - begin));
++			if (end == std::string::npos) {
++				return fields;
++			}
++			begin = end + 1;
++		}
++	}
++
++	std::map<int, std::vector<ImuSample>>
++	read_imu(const std::string &path)
++	{
++		std::ifstream input(path);
++		if (!input) {
++			throw std::runtime_error("Cannot open IMU CSV: " + path);
++		}
++		std::map<int, std::vector<ImuSample>> result;
++		std::string line;
++		std::getline(input, line);
++		while (std::getline(input, line)) {
++			const auto f = split_csv(line);
++			if (f.size() != 8) {
++				throw std::runtime_error("Malformed IMU CSV row");
++			}
++			ImuSample row{};
++			const int device = std::stoi(f[0]);
++			row.timestamp_ns = std::stoll(f[1]);
++			row.sample.timestamp_ns = row.timestamp_ns;
++			for (int axis = 0; axis < 3; axis++) {
++				(&row.sample.accel_m_s2.x)[axis] = std::stod(f[2 + axis]);
++				(&row.sample.gyro_rad_secs.x)[axis] = std::stod(f[5 + axis]);
++			}
++			result[device].push_back(row);
++		}
++		for (auto &[id, rows] : result) {
++			std::stable_sort(rows.begin(), rows.end(),
++			                 [](const auto &a, const auto &b) { return a.timestamp_ns < b.timestamp_ns; });
++		}
++		return result;
++	}
++
++	std::map<PeakKey, std::vector<Peak>>
++	read_peaks(const std::string &path)
++	{
++		std::ifstream input(path);
++		if (!input) {
++			throw std::runtime_error("Cannot open raw-peak CSV: " + path);
++		}
++		std::map<PeakKey, std::vector<Peak>> result;
++		std::string line;
++		std::getline(input, line);
++		while (std::getline(input, line)) {
++			const auto f = split_csv(line);
++			if (f.size() != 5) {
++				throw std::runtime_error("Malformed raw-peak CSV row");
++			}
++			result[{std::stoll(f[0]), static_cast<uint32_t>(std::stoul(f[1]))}].push_back(
++			    {std::stof(f[2]), std::stof(f[3]), std::stof(f[4])});
++		}
++		for (auto &[key, peaks] : result) {
++			std::stable_sort(peaks.begin(), peaks.end(),
++			                 [](const Peak &a, const Peak &b) { return a.value > b.value; });
++		}
++		return result;
++	}
++
++	xrt_pose
++	json_pose(const cJSON *object)
++	{
++		xrt_pose pose = XRT_POSE_IDENTITY;
++		for (const char *name : {"px", "py", "pz", "qx", "qy", "qz", "qw"}) {
++			const cJSON *value = cJSON_GetObjectItemCaseSensitive(object, name);
++			if (!cJSON_IsNumber(value)) {
++				throw std::runtime_error(std::string("Calibration pose is missing ") + name);
++			}
++			if (name[0] == 'p') {
++				(&pose.position.x)[name[1] - 'x'] = value->valuedouble;
++			} else {
++				(&pose.orientation.x)[name[1] - 'x'] = value->valuedouble;
++			}
++		}
++		return pose;
++	}
++
++	std::vector<xrt_pose>
++	read_camera_poses(const std::string &path, size_t expected_cameras)
++	{
++		std::ifstream input(path);
++		if (!input) {
++			throw std::runtime_error("Cannot open calibration JSON: " + path);
++		}
++		const std::string text((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
++		cJSON *root = cJSON_Parse(text.c_str());
++		if (root == nullptr) {
++			throw std::runtime_error("Cannot parse calibration JSON");
++		}
++		const cJSON *value0 = cJSON_GetObjectItemCaseSensitive(root, "value0");
++		const cJSON *entries = cJSON_GetObjectItemCaseSensitive(value0, "T_imu_cam");
++		if (!cJSON_IsArray(entries) || cJSON_GetArraySize(entries) != static_cast<int>(expected_cameras)) {
++			cJSON_Delete(root);
++			throw std::runtime_error("Calibration camera count does not match the dataset");
++		}
++		std::vector<xrt_pose> poses;
++		xrt_pose cv_to_xr = XRT_POSE_IDENTITY;
++		cv_to_xr.orientation = {1.0f, 0.0f, 0.0f, 0.0f};
++		for (int i = 0; i < cJSON_GetArraySize(entries); i++) {
++			const xrt_pose camera_in_imu = json_pose(cJSON_GetArrayItem(entries, i));
++			xrt_pose camera_in_head;
++			math_pose_transform(&camera_in_imu, &cv_to_xr, &camera_in_head);
++			poses.push_back(camera_in_head);
++		}
++		cJSON_Delete(root);
++		return poses;
++	}
++
++	xrt_imu_noise_calibration
++	controller_imu_calibration()
++	{
++		return {
++		    .nominal_sample_interval_ns = 2'000'000,
++		    .gyro =
++		        {
++		            .noise_density = 3.1622777e-4,
++		            .scale_factor_noise_density = 9.1287093e-5,
++		            .cross_axis_noise_density = 9.1287093e-5,
++		            .axis_saturation = 67.719,
++		            .saturated_noise_density = 0.25,
++		            .bias_random_walk = 1e-4,
++		            .bias_initial_sigma = 2e-4,
++		        },
++		    .accel =
++		        {
++		            .noise_density = 1.5811388e-3,
++		            .scale_factor_noise_density = 9.1287093e-5,
++		            .cross_axis_noise_density = 9.1287093e-5,
++		            .axis_saturation = 304.40,
++		            .saturated_noise_density = 2.5,
++		            .bias_random_walk = 1e-3,
++		            .bias_initial_sigma = 1.5e-3,
++		        },
++		    .accel_scale_random_walk = 1e-5,
++		    .accel_scale_initial_sigma = 0.05,
++		};
++	}
++
++	class Replay
++	{
++	public:
++		Replay(const std::string &dataset_path,
++		       const std::string &calibration_path,
++		       std::map<int, std::vector<ImuSample>> imu,
++		       std::optional<std::map<PeakKey, std::vector<Peak>>> peaks,
++		       const std::string &output_path)
++		    : dataset(dataset_path), imu(std::move(imu)), peaks(std::move(peaks)), output(output_path)
++		{
++			if (!output) {
++				throw std::runtime_error("Cannot create output CSV: " + output_path);
++			}
++			output << "ts_ns,camera,device,source,x,y,z,qx,qy,qz,qw,wx,wy,wz,wqx,wqy,wqz,wqw\n";
++
++			origin.base.get_tracked_pose = origin_get_pose;
++			origin.base.get_pose_covariance = nullptr;
++			t_constellation_tracker_params params = {
++			    .flags = T_CONSTELLATION_TRACKER_FLAGS_DETERMINISTIC,
++			    .mosaics = {},
++			    .num_mosaics = static_cast<size_t>(dataset.mosaics.size()),
++			};
++			for (size_t i = 0; i < dataset.mosaics.size(); i++) {
++				params.mosaics[i].tracking_origin = &origin.base;
++				params.mosaics[i].tracking_origin_gravity_m_s2 = MATH_GRAVITY_M_S2;
++				params.mosaics[i].num_cameras = dataset.mosaics[i].camera_calibrations.size();
++				const auto camera_poses =
++				    read_camera_poses(calibration_path, params.mosaics[i].num_cameras);
++				for (size_t j = 0; j < params.mosaics[i].num_cameras; j++) {
++					params.mosaics[i].cameras[j] = {
++					    .calibration = dataset.mosaics[i].camera_calibrations[j],
++					    .pose_in_origin = camera_poses[j],
++					    .has_concrete_pose = true,
++					    .blob_sink = nullptr,
++					};
++				}
++			}
++			tracker = std::make_unique<ConstellationTracker>(&params);
++			for (auto &device : dataset.devices) {
++				t_constellation_tracker_device_params device_params = {
++				    .led_model = device.led_model,
++				    .imu_sink = nullptr,
++				    .imu_extrinsics_known = true,
++				    .imu_calibration = controller_imu_calibration(),
++				};
++				tracker->addDevice(&device_params, &stub_device);
++			}
++			tracker->setupVariableTracking();
++		}
++
++		void
++		run()
++		{
++			const auto started = std::chrono::steady_clock::now();
++			const char *matched_depth = std::getenv("CONSTELLATION_RAW_PEAK_MATCHED_DEPTH");
++			std::cout << "raw_peak_sidecar=" << peaks.has_value()
++			          << " raw_peak_matched_depth=" << (matched_depth == nullptr ? "0" : matched_depth)
++			          << '\n';
++			for (const auto &recorded : dataset.samples) {
++				feed_imu(recorded.timestamp_ns);
++				CameraSample sample = recorded;
++				sample.source = &stub_blobwatch;
++				for (uint32_t i = 0; i < sample.device_count; i++) {
++					if (sample.device_states[i].found_pose.has_value()) {
++						sample.device_states[i].found_pose->handled = false;
++					} else {
++						sample.device_states[i].needs_slow_processing = true;
++						sample.device_states[i].slow_requested = true;
++					}
++				}
++				if (peaks.has_value()) {
++					fill_peaks(sample);
++				}
++				update_origin(sample);
++				std::vector<bool> was_found;
++				for (uint32_t i = 0; i < sample.device_count; i++) {
++					was_found.push_back(sample.device_states[i].found_pose.has_value());
++				}
++				const auto before = std::chrono::steady_clock::now();
++				tracker->mosaics[sample.mosaic_index]->cameras[sample.camera_index]->processSampleSlow(
++				    sample);
++				processing_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(
++				                     std::chrono::steady_clock::now() - before)
++				                     .count();
++				write_accepted(sample, was_found);
++			}
++			const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(
++			                         std::chrono::steady_clock::now() - started)
++			                         .count();
++			std::cout << "samples=" << dataset.samples.size() << " accepted_rows=" << accepted_rows
++			          << " processing_ms=" << processing_ns / 1e6 << " total_ms=" << elapsed / 1e6
++			          << " peak_capacity_exposures=" << peak_capacity_exposures
++			          << " peak_capacity_dropped=" << peak_capacity_dropped << '\n';
++		}
++
++	private:
++		DatasetReader dataset;
++		std::map<int, std::vector<ImuSample>> imu;
++		std::map<int, size_t> imu_indices;
++		std::optional<std::map<PeakKey, std::vector<Peak>>> peaks;
++		std::ofstream output;
++		Origin origin{};
++		std::unique_ptr<ConstellationTracker> tracker;
++		t_constellation_tracker_device stub_device = {
++		    .push_constellation_tracker_sample = stub_push_sample,
++		};
++		uint64_t accepted_rows = 0;
++		uint64_t processing_ns = 0;
++		uint64_t peak_capacity_exposures = 0;
++		uint64_t peak_capacity_dropped = 0;
++
++		void
++		feed_imu(int64_t timestamp_ns)
++		{
++			for (const auto &device : tracker->devices) {
++				auto rows = imu.find(device->id);
++				if (rows == imu.end()) {
++					continue;
++				}
++				size_t &index = imu_indices[device->id];
++				while (index < rows->second.size() &&
++				       rows->second[index].timestamp_ns <= timestamp_ns) {
++					device->sensor_fusion->pushImuSample(rows->second[index].sample);
++					index++;
++				}
++			}
++		}
++
++		void
++		fill_peaks(CameraSample &sample)
++		{
++			const auto found = peaks->find({sample.timestamp_ns, sample.camera_index});
++			if (found == peaks->end()) {
++				return;
++			}
++			const auto &input = found->second;
++			const uint32_t count =
++			    std::min<uint32_t>(input.size(), XRT_CONSTELLATION_MAX_SECONDARY_BLOBS_PER_FRAME);
++			if (input.size() > count) {
++				peak_capacity_exposures++;
++				peak_capacity_dropped += input.size() - count;
++			}
++			sample.recovery_blob_count = count;
++			for (uint32_t i = 0; i < count; i++) {
++				const auto &peak = input[i];
++				auto &camera = tracker->mosaics[sample.mosaic_index]->cameras[sample.camera_index];
++				float nx, ny;
++				t_camera_models_undistort(&camera->model.calib_true, peak.x, peak.y, &nx, &ny);
++				t_blob blob = {};
++				blob.blob_id = 0x80000000u + sample.blob_count + i;
++				blob.matched_device_id = XRT_CONSTELLATION_INVALID_DEVICE_ID;
++				blob.matched_device_led_id = XRT_CONSTELLATION_INVALID_LED_ID;
++				blob.center_distorted = {peak.x, peak.y};
++				blob.center_undistorted = {
++				    nx * camera->model.calib_true.fx + camera->model.calib_true.cx,
++				    ny * camera->model.calib_true.fy + camera->model.calib_true.cy};
++				blob.center_homogenized = {nx, ny, 1.0f};
++				blob.bounding_box.offset = {std::max(0, static_cast<int>(std::lround(peak.x)) - 1),
++				                            std::max(0, static_cast<int>(std::lround(peak.y)) - 1)};
++				blob.bounding_box.extent = {3, 3};
++				blob.size = {3.0f, 3.0f};
++				blob.brightness = peak.value / 255.0f;
++				blob.greysum = peak.value;
++				sample.recovery_blobs[i] = blob;
++			}
++		}
++
++		void
++		update_origin(const CameraSample &sample)
++		{
++			origin.relation = XRT_SPACE_RELATION_ZERO;
++			if (!sample.Txr_world_cam.has_value()) {
++				return;
++			}
++			const auto &camera_pose = tracker->mosaics[sample.mosaic_index]
++			                              ->cameras[sample.camera_index]
++			                              ->locked_data.Txr_origin_cam;
++			xrt_pose camera_in_head_inverse;
++			math_pose_invert(&camera_pose, &camera_in_head_inverse);
++			math_pose_transform(&sample.Txr_world_cam.value(), &camera_in_head_inverse,
++			                    &origin.relation.pose);
++			origin.relation.relation_flags = static_cast<xrt_space_relation_flags>(
++			    XRT_SPACE_RELATION_POSITION_VALID_BIT | XRT_SPACE_RELATION_ORIENTATION_VALID_BIT);
++		}
++
++		void
++		write_accepted(const CameraSample &sample, const std::vector<bool> &was_found)
++		{
++			for (uint32_t i = 0; i < sample.device_count; i++) {
++				const auto &state = sample.device_states[i];
++				if (!state.found_pose.has_value()) {
++					continue;
++				}
++				const xrt_pose &camera = state.found_pose->Tcv_cam_device;
++				xrt_pose device;
++				math_pose_convert_from_opencv(&camera, &device);
++				xrt_pose world = XRT_POSE_IDENTITY;
++				if (sample.Txr_world_cam.has_value()) {
++					math_pose_transform(&sample.Txr_world_cam.value(), &device, &world);
++				}
++				output << sample.timestamp_ns << ',' << sample.camera_index << ','
++				       << static_cast<int>(state.device_id) << ',' << (was_found[i] ? "stable" : "slow")
++				       << ',' << camera.position.x << ',' << camera.position.y << ','
++				       << camera.position.z << ',' << camera.orientation.x << ','
++				       << camera.orientation.y << ',' << camera.orientation.z << ','
++				       << camera.orientation.w << ',' << world.position.x << ',' << world.position.y
++				       << ',' << world.position.z << ',' << world.orientation.x << ','
++				       << world.orientation.y << ',' << world.orientation.z << ','
++				       << world.orientation.w << '\n';
++				accepted_rows++;
++			}
++		}
++	};
++
++} // namespace
++} // namespace xrt::tracking::constellation
++
++int
++main(int argc, char **argv)
++{
++	if (argc != 5 && argc != 6) {
++		std::cerr << "usage: " << argv[0]
++		          << " DATASET.ctdat IMU.csv CALIBRATION.json OUTPUT.csv [RAW_PEAKS.csv]\n";
++		return 2;
++	}
++	try {
++		using namespace xrt::tracking::constellation;
++		auto imu = read_imu(argv[2]);
++		std::optional<std::map<PeakKey, std::vector<Peak>>> peaks;
++		if (argc == 6) {
++			peaks = read_peaks(argv[5]);
++		}
++		Replay replay(argv[1], argv[3], std::move(imu), std::move(peaks), argv[4]);
++		replay.run();
++	} catch (const std::exception &e) {
++		std::cerr << "constellation_replay: " << e.what() << '\n';
++		return 1;
++	}
++	return 0;
++}

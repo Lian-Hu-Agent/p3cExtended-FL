@@ -84,6 +84,10 @@ def targeted_mask_windows(
     spacing_s: float = 4.0,
 ) -> list[tuple[int, int]]:
     """Find dropouts with reliable recorded references before, during and after."""
+    if not np.isfinite(duration_s) or duration_s <= 0.0:
+        raise ValueError("duration_s must be a positive finite number")
+    if not np.isfinite(spacing_s) or spacing_s <= 0.0:
+        raise ValueError("spacing_s must be a positive finite number")
     session = load_session(session_path)
     first = min(data.opt_t[0] for data in session.devices.values() if len(data.opt_t))
     last = max(data.opt_t[-1] for data in session.devices.values() if len(data.opt_t))

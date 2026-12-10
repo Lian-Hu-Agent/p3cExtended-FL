@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import argparse
+import importlib.util
+from importlib.machinery import SourceFileLoader
 import sys
 import unittest
 from pathlib import Path
@@ -14,8 +17,17 @@ from imu_tracking.core import (
     integrate_interval, integrate_rotation, integrate_rotation_many, quat_error_deg, quat_exp, quat_log,
 )
 from imu_tracking.calibration import GyroCalibration
+from imu_tracking.data import DeviceData, SessionData
 from imu_tracking.filters import eskf_bias_estimates, integrate_ahrs_many, ukf_bias_estimates
 from imu_tracking.motion import integrate_motion_many, optical_velocity_kalman, stationary_imu_mask
+from imu_tracking.replay import targeted_mask_windows
+
+_benchmark_path = Path(__file__).resolve().parents[1] / "imu-tracking-benchmark"
+_loader = SourceFileLoader("_imu_tracking_benchmark", str(_benchmark_path))
+_spec = importlib.util.spec_from_loader(_loader.name, _loader)
+benchmark = importlib.util.module_from_spec(_spec)
+sys.modules[_spec.name] = benchmark
+_loader.exec_module(benchmark)
 
 
 class QuaternionTests(unittest.TestCase):
@@ -176,7 +188,7 @@ class QuaternionTests(unittest.TestCase):
         self.assertTrue(np.isfinite(velocity).all())
         self.assertLess(abs(velocity[-1, 0] - 1.0), 0.2)
 
-    def test_eskf_learns_stationary_gyro_bias(self) -> None:
+    def test_eskf_learns_stationary_gyro_bias_with_affine_calibration(self) -> None:
         class Synthetic:
             pass
         data = Synthetic()
@@ -188,11 +200,11 @@ class QuaternionTests(unittest.TestCase):
         data.opt_q = np.broadcast_to(np.array([0.0, 0.0, 0.0, 1.0]), (len(data.opt_t), 4))
         data.opt_views = np.full(len(data.opt_t), 2)
         data.opt_spread_q = np.zeros(len(data.opt_t))
-        calibration = GyroCalibration(np.zeros(3), np.eye(3))
+        calibration = GyroCalibration(np.zeros(3), np.diag([1.2, 0.8, 1.1]))
         estimated = eskf_bias_estimates(data, calibration, False)[-1]
         np.testing.assert_allclose(estimated, true_bias, atol=0.003)
 
-    def test_ukf_learns_stationary_gyro_bias(self) -> None:
+    def test_ukf_learns_stationary_gyro_bias_with_affine_calibration(self) -> None:
         class Synthetic:
             pass
         data = Synthetic()
@@ -203,7 +215,7 @@ class QuaternionTests(unittest.TestCase):
         data.opt_q = np.broadcast_to(np.array([0.0, 0.0, 0.0, 1.0]), (len(data.opt_t), 4))
         data.opt_views = np.full(len(data.opt_t), 2)
         data.opt_spread_q = np.zeros(len(data.opt_t))
-        calibration = GyroCalibration(np.zeros(3), np.eye(3))
+        calibration = GyroCalibration(np.zeros(3), np.diag([1.2, 0.8, 1.1]))
         estimated = ukf_bias_estimates(data, calibration)[-1]
         np.testing.assert_allclose(estimated, true_bias, atol=0.005)
 
@@ -226,6 +238,55 @@ class QuaternionTests(unittest.TestCase):
             stationary_mask=stationary, zupt_after_s=0.0,
         )
         np.testing.assert_allclose(result.position, np.zeros((1, 3)), atol=1e-12)
+
+
+class BenchmarkTests(unittest.TestCase):
+    def test_calibrated_orientation_uses_requested_schemes(self) -> None:
+        imu_t = np.arange(0, 81_000_000, 2_000_000, dtype=np.int64)
+        opt_t = np.array([0, 40_000_000, 80_000_000], dtype=np.int64)
+        data = DeviceData(
+            session="synthetic",
+            device=0,
+            imu_t=imu_t,
+            accel=np.zeros((len(imu_t), 3)),
+            gyro=np.zeros((len(imu_t), 3)),
+            opt_t=opt_t,
+            opt_p=np.zeros((len(opt_t), 3)),
+            opt_q=np.broadcast_to(np.array([0.0, 0.0, 0.0, 1.0]), (len(opt_t), 4)),
+            opt_blobs=np.full(len(opt_t), 5),
+            opt_views=np.full(len(opt_t), 2),
+            opt_spread_p=np.zeros(len(opt_t)),
+            opt_spread_q=np.zeros(len(opt_t)),
+        )
+        session = SessionData("synthetic", Path("unused"), {0: data})
+        fitted = {0: {"affine_time": (GyroCalibration(np.zeros(3), np.eye(3)), {})}}
+        result = benchmark.evaluate_calibrations([session], fitted, ["midpoint"])
+        self.assertIn("affine_time/midpoint/all", result["combined"])
+        self.assertTrue(result["combined"])
+        self.assertTrue(all("/midpoint/" in key for key in result["combined"]))
+
+    def test_positive_cli_numeric_arguments(self) -> None:
+        for value in ("0", "-1", "nan", "inf"):
+            with self.subTest(kind="float", value=value):
+                with self.assertRaises(argparse.ArgumentTypeError):
+                    benchmark.positive_float(value)
+        for value in ("0", "-1"):
+            with self.subTest(kind="int", value=value):
+                with self.assertRaises(argparse.ArgumentTypeError):
+                    benchmark.positive_int(value)
+        self.assertEqual(benchmark.positive_float("0.25"), 0.25)
+        self.assertEqual(benchmark.positive_int("2"), 2)
+
+    def test_mask_window_parameters_are_checked_before_loading(self) -> None:
+        for kwargs in (
+            {"duration_s": 0.0},
+            {"duration_s": np.nan},
+            {"spacing_s": 0.0},
+            {"spacing_s": np.inf},
+        ):
+            with self.subTest(**kwargs):
+                with self.assertRaises(ValueError):
+                    targeted_mask_windows(Path("unused"), **kwargs)
 
 
 if __name__ == "__main__":

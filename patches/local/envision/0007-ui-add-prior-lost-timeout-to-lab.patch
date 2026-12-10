@@ -1,24 +1,131 @@
-From ed7f4833e4a3f2016b9d8c7a6e5f4a3b2c1d0e9f8 Mon Sep 17 00:00:00 2001
+From 780daeec848bd62d1f041495059358ed07c70d27 Mon Sep 17 00:00:00 2001
 From: Lian-Hu-Agent <318825373+Lian-Hu-Agent@users.noreply.github.com>
-Date: Thu, 10 Dec 2026 14:30:00 +0800
-Subject: [PATCH] ui: add prior lost timeout to lab
+Date: Fri, 11 Dec 2026 03:29:27 +0800
+Subject: [PATCH 7/7] ui: add prior lost timeout to lab
 
-Add CONSTELLATION_PRIOR_LOST_TIMEOUT_MS spin row to the experimental options,
-allowing users to tune how long the IMU prior remains trusted after occlusion.
-
+Manage every Lab key consistently and describe post-timeout uncertainty growth accurately.
 ---
+ src/ui/pimax_common.rs | 36 +++++++++++++++++++++++-----
+ src/ui/pimax_pages.rs  | 53 ++++++++++++++++++++++--------------------
+ 2 files changed, 58 insertions(+), 31 deletions(-)
 
---- a/src/ui/pimax_pages.rs
-+++ b/src/ui/pimax_pages.rs
-@@ -51,6 +51,7 @@ const LAB_OPTION_KEYS: &[&str] = &[
-     "CONSTELLATION_DROPOUT_TRACE",
+diff --git a/src/ui/pimax_common.rs b/src/ui/pimax_common.rs
+index 3738dde..c4f8631 100644
+--- a/src/ui/pimax_common.rs
++++ b/src/ui/pimax_common.rs
+@@ -616,11 +616,35 @@ pub fn stale_hint() -> String {
+     gettext(STALE_HINT)
+ }
+ 
+-/// Environment variables the Pimax pages own. The generic Environment Variables list must not offer a second
+-/// editor for them: two editors for one value is how a leftover experiment silently cancels a GUI setting.
+-pub const MANAGED_KEYS: &[&str] = &[
+-    "PIMAX_CTRL_IMU_CALIBRATED",
++/// Every Lab option is managed by definition; keeping this list beside is_managed_key prevents the two from
++/// drifting when another experimental row is added.
++pub const LAB_OPTION_KEYS: &[&str] = &[
++    "CONSTELLATION_RAW_PEAK_FALLBACK",
++    "CONSTELLATION_RAW_PEAK_THRESHOLD",
++    "CONSTELLATION_TEMPORAL_HYPOTHESES",
++    "CONSTELLATION_TEMPORAL_HYPOTHESES_MAX",
++    "CONSTELLATION_TEMPORAL_HYPOTHESES_AGE_MS",
++    "CONSTELLATION_TEMPORAL_HYPOTHESES_ASSOC_PX",
++    "CONSTELLATION_TEMPORAL_HYPOTHESES_MAX_RMS_PX",
++    "CONSTELLATION_FEW_POINT_PRIOR",
++    "CONSTELLATION_FEW_POINT_MIN_SPREAD_PX",
++    "CONSTELLATION_FEW_POINT_MIN_BLOBS",
++    "CONSTELLATION_FEW_POINT_MAX_POS_SIGMA_CM",
++    "CONSTELLATION_FEW_POINT_MAX_ROT_SIGMA_DEG",
++    "CONSTELLATION_ASSOC_RADIUS_PX",
++    "CONSTELLATION_FAST_ICP_REFINE",
++    "CONSTELLATION_GAP_CLUSTER_PX",
++    "CONSTELLATION_DEEP_SEARCH_DELAY_MS",
++    "CONSTELLATION_DEEP_SEARCH_MIN_FAILS",
++    "CONSTELLATION_DROPOUT_TRACE",
      "CONSTELLATION_P3P_CACHE",
-     "PIMAX_CTRL_IMU_CALIBRATED",
++    "PIMAX_CTRL_IMU_CALIBRATED",
 +    "CONSTELLATION_PRIOR_LOST_TIMEOUT_MS",
++];
++
++/// Non-Lab environment variables the Pimax pages own. The generic Environment Variables list must not offer a
++/// second editor for them: two editors for one value is how a leftover experiment silently cancels a GUI setting.
++pub const MANAGED_KEYS: &[&str] = &[
+     "CONSTELLATION_TRACKER_PROFILE",
+     "PIMAX_AUDIO_INPUT",
+     "PIMAX_AUDIO_OUTPUT",
+@@ -670,7 +694,7 @@ pub const MANAGED_KEYS: &[&str] = &[
  ];
  
+ pub fn is_managed_key(k: &str) -> bool {
+-    MANAGED_KEYS.contains(&k)
++    MANAGED_KEYS.contains(&k) || LAB_OPTION_KEYS.contains(&k)
+ }
+ 
+ /// Return the value the XR service receives: the selected profile overrides global preferences, and the
+@@ -719,7 +743,7 @@ pub fn audit_managed_keys(
+     profile: &std::collections::HashMap<String, String>,
+ ) -> Vec<String> {
+     let mut out = Vec::new();
+-    for k in MANAGED_KEYS {
++    for k in MANAGED_KEYS.iter().chain(LAB_OPTION_KEYS.iter()) {
+         let inherited = std::env::var(k).ok().filter(|v| !v.is_empty());
+         out.extend(audit_managed_key(k, global.get(*k), profile.get(*k), inherited.as_ref()));
+     }
+diff --git a/src/ui/pimax_pages.rs b/src/ui/pimax_pages.rs
+index 25367fe..68a64d3 100644
+--- a/src/ui/pimax_pages.rs
++++ b/src/ui/pimax_pages.rs
+@@ -6,6 +6,8 @@ use super::pimax_common::{
+     pimax_plugged_in, pretty_model, read_status, spawn_poll, stale_hint, with_tooltip,
+ };
+ pub use super::pimax_eye::{EyeTrackingMsg, EyeTrackingPage};
++#[cfg(test)]
++use super::pimax_common::LAB_OPTION_KEYS;
+ use crate::msgid;
+ use adw::prelude::*;
+ use gettextrs::gettext;
+@@ -43,29 +45,6 @@ const TRACKER_PROFILE_CHOICES: &[(&str, Option<&str>)] = &[
+     (msgid("Pimax Extended (default)"), None),
+     (msgid("Upstream (Beyley stock)"), Some("upstream")),
+ ];
+-#[cfg(test)]
+-const LAB_OPTION_KEYS: &[&str] = &[
+-    "CONSTELLATION_RAW_PEAK_FALLBACK",
+-    "CONSTELLATION_RAW_PEAK_THRESHOLD",
+-    "CONSTELLATION_TEMPORAL_HYPOTHESES",
+-    "CONSTELLATION_TEMPORAL_HYPOTHESES_MAX",
+-    "CONSTELLATION_TEMPORAL_HYPOTHESES_AGE_MS",
+-    "CONSTELLATION_TEMPORAL_HYPOTHESES_ASSOC_PX",
+-    "CONSTELLATION_TEMPORAL_HYPOTHESES_MAX_RMS_PX",
+-    "CONSTELLATION_FEW_POINT_PRIOR",
+-    "CONSTELLATION_FEW_POINT_MIN_SPREAD_PX",
+-    "CONSTELLATION_FEW_POINT_MIN_BLOBS",
+-    "CONSTELLATION_FEW_POINT_MAX_POS_SIGMA_CM",
+-    "CONSTELLATION_FEW_POINT_MAX_ROT_SIGMA_DEG",
+-    "CONSTELLATION_ASSOC_RADIUS_PX",
+-    "CONSTELLATION_FAST_ICP_REFINE",
+-    "CONSTELLATION_GAP_CLUSTER_PX",
+-    "CONSTELLATION_DEEP_SEARCH_DELAY_MS",
+-    "CONSTELLATION_DEEP_SEARCH_MIN_FAILS",
+-    "CONSTELLATION_DROPOUT_TRACE",
+-    "CONSTELLATION_P3P_CACHE",
+-    "PIMAX_CTRL_IMU_CALIBRATED",
+-];
+ 
  type LabCallbacks = Rc<RefCell<Vec<Box<dyn Fn()>>>>;
-@@ -2240,6 +2241,20 @@ impl SimpleComponent for EnvironmentPage {
+ 
+@@ -1993,8 +1972,8 @@ impl SimpleComponent for EnvironmentPage {
+         ));
+         content.append(&room_group);
+ 
+-        // Experimental controller-tracking options, isolated from the normal settings. Every switch defaults off;
+-        // changing one never changes the production guards or the upstream profile. Lab follows the application
++        // Experimental controller-tracking options, isolated from the normal settings. Switches follow the driver
++        // defaults; changing one never changes the production guards or the upstream profile. Lab follows the
+         // language just like every other page; the old PIMAX_LAB_ZH-only switch is intentionally not retained.
+         let language = Rc::new(RefCell::new(crate::config::using_chinese_ui()));
+         let callbacks: LabCallbacks = Rc::new(RefCell::new(Vec::new()));
+@@ -2277,6 +2256,20 @@ impl SimpleComponent for EnvironmentPage {
              language.clone(),
              callbacks.clone(),
          ));
@@ -27,8 +134,8 @@ allowing users to tune how long the IMU prior remains trusted after occlusion.
 +            "CONSTELLATION_PRIOR_LOST_TIMEOUT_MS",
 +            "Prior lost timeout",
 +            "先验丢失超时",
-+            "After this long without an optical fix the IMU prior is no longer trusted and re-acquisition is allowed; 0 disables; restart Monado",
-+            "超过此时间无光学解算后不再信任 IMU 先验，允许重新捕获；0 禁用；重启 Monado 生效",
++            "After this long without an optical fix, IMU position/rotation uncertainty starts growing (50 cm/s and 30 deg/s), eventually allowing re-acquisition; 0 disables; restart Monado",
++            "超过此时间无光学解算后，IMU 位置/旋转不确定度开始按 50 厘米/秒和 30 度/秒增大，随后允许重新捕获；0 禁用；重启 Monado 生效",
 +            1000.0,
 +            0.0,
 +            5000.0,
@@ -39,3 +146,23 @@ allowing users to tune how long the IMU prior remains trusted after occlusion.
          content.append(&lab);
  
          spawn_poll(sender.input_sender(), || EnvironmentMsg::Poll);
+@@ -2636,6 +2629,16 @@ mod lab_tests {
+         assert!(!calibrated_controller_imu_default(Some("beyley")));
+     }
+ 
++    #[test]
++    fn every_experimental_option_is_managed() {
++        for key in LAB_OPTION_KEYS {
++            assert!(crate::ui::pimax_common::is_managed_key(key), "unmanaged Lab key: {key}");
++        }
++        assert!(crate::ui::pimax_common::is_managed_key(
++            "CONSTELLATION_PRIOR_LOST_TIMEOUT_MS"
++        ));
++    }
++
+     #[test]
+     fn chinese_disclaimer_is_exact_and_development_focused() {
+         assert_eq!(
+-- 
+2.56.1
+

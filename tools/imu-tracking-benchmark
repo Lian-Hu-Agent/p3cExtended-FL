@@ -25,6 +25,20 @@ from imu_tracking.filters import eskf_bias_estimates, integrate_ahrs_many, orien
 from imu_tracking.motion import integrate_motion_many, optical_velocities, optical_velocity_kalman, stationary_imu_mask
 
 
+def positive_float(value: str) -> float:
+    parsed = float(value)
+    if not np.isfinite(parsed) or parsed <= 0.0:
+        raise argparse.ArgumentTypeError("must be a positive finite number")
+    return parsed
+
+
+def positive_int(value: str) -> int:
+    parsed = int(value)
+    if parsed <= 0:
+        raise argparse.ArgumentTypeError("must be a positive integer")
+    return parsed
+
+
 def metrics(values: np.ndarray) -> dict[str, float | int]:
     if not len(values):
         return {"n": 0}
@@ -97,7 +111,13 @@ def orientation_errors(data: DeviceData, pairs: np.ndarray, calibration, scheme:
     return quat_error_deg(predicted, target)
 
 
-def evaluate_calibrations(sessions: list, fitted: dict[int, dict[str, tuple]]) -> dict:
+def evaluate_calibrations(
+    sessions: list,
+    fitted: dict[int, dict[str, tuple]],
+    schemes: list[str] | None = None,
+) -> dict:
+    if schemes is None:
+        schemes = ["right", "average", "coning", "rk4"]
     grouped = defaultdict(list)
     per_session = {}
     for session in sessions:
@@ -109,7 +129,7 @@ def evaluate_calibrations(sessions: list, fitted: dict[int, dict[str, tuple]]) -
             models = {"raw": (identity_calibration(), {})}
             models.update(fitted[device])
             for model, (calibration, _) in models.items():
-                for scheme in ("right", "average", "coning", "rk4"):
+                for scheme in schemes:
                     name = f"{model}/{scheme}"
                     errors = orientation_errors(data, pairs, calibration, scheme)
                     grouped[f"{name}/all"].extend(errors.tolist())
@@ -760,18 +780,18 @@ def main() -> int:
     parser.add_argument("--session", action="append", help="session directory name; repeatable, default: all captures")
     parser.add_argument("--train", action="append", help="calibration training session; repeatable")
     parser.add_argument("--validation", action="append", help="calibration validation session; repeatable")
-    parser.add_argument("--max-fit-pairs", type=int, default=4000)
+    parser.add_argument("--max-fit-pairs", type=positive_int, default=4000)
     parser.add_argument("--calibration", type=Path, help="frozen calibration JSON from the calibrate command")
     parser.add_argument("--accel-calibration", type=Path, help="frozen calibration JSON from calibrate-accel")
     parser.add_argument("--models", default="affine_time", help="comma-separated fitted models to evaluate")
-    parser.add_argument("--max-windows", type=int, default=2500)
+    parser.add_argument("--max-windows", type=positive_int, default=2500)
     parser.add_argument("--model-dir", type=Path, default=Path("build/imu-models"))
     parser.add_argument("--learned-model", type=Path)
-    parser.add_argument("--epochs", type=int, default=60)
+    parser.add_argument("--epochs", type=positive_int, default=60)
     parser.add_argument("--prediction", action="append", help="replay prediction CSV as label=path; repeatable")
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--mask-duration", type=float, default=0.32)
-    parser.add_argument("--mask-spacing", type=float, default=4.0)
+    parser.add_argument("--mask-duration", type=positive_float, default=0.32)
+    parser.add_argument("--mask-spacing", type=positive_float, default=4.0)
     parser.add_argument("--schemes", default="right,left,average,midpoint,coning,rk4")
     parser.add_argument("--json", type=Path, help="also write the full machine-readable result")
     args = parser.parse_args()
@@ -847,7 +867,7 @@ def main() -> int:
                 result = velocity_evaluation(sessions, fitted, args.max_windows)
         elif args.calibration:
             fitted = load_fitted_calibrations(args.calibration, args.models.split(","))
-            result = evaluate_calibrations(sessions, fitted)
+            result = evaluate_calibrations(sessions, fitted, args.schemes.split(","))
         else:
             result = orientation_baseline(sessions, args.schemes.split(","))
     result["runtime_s"] = time.monotonic() - started

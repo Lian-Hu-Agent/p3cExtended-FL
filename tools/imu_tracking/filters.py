@@ -177,7 +177,7 @@ def eskf_bias_estimates(
                 dt = max(0.0, (times[imu_index] - times[imu_index - 1]) * 1e-9)
                 if 0.0 < dt < 0.05:
                     average_gyro = 0.5 * (previous_gyro + raw_gyro[imu_index])
-                    omega = average_gyro - bias
+                    omega = average_gyro - bias @ calibration.matrix.T
                     transition = np.eye(6)
                     transition[:3, :3] = _quat_matrix(quat_exp(-omega * dt))
                     transition[:3, 3:] = -np.eye(3) * dt
@@ -254,9 +254,9 @@ def ukf_bias_estimates(data, calibration, gyro_noise: float = 0.002) -> np.ndarr
                     ), axis=0)
                     orientations = quat_normalize(quat_multiply(q, quat_exp(sigma[:, :3])))
                     biases = bias + sigma[:, 3:]
-                    omega = average_gyro[None, :] - biases
+                    omega = average_gyro[None, :] - biases @ calibration.matrix.T
                     orientations = quat_normalize(quat_multiply(orientations, quat_exp(omega * dt)))
-                    mean_q = quat_normalize(quat_multiply(q, quat_exp((average_gyro - bias) * dt)))
+                    mean_q = quat_normalize(quat_multiply(q, quat_exp((average_gyro - bias @ calibration.matrix.T) * dt)))
                     for _ in range(3):
                         rotation_errors = quat_log_local(mean_q, orientations)
                         mean_q = quat_normalize(quat_multiply(

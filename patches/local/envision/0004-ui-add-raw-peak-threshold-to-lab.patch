@@ -1,14 +1,14 @@
-From 292e15101622545443ea65a2e43a10103e79d40e Mon Sep 17 00:00:00 2001
+From b717185be95b5a43e2e3c86be1087d79328841f4 Mon Sep 17 00:00:00 2001
 From: Lian-Hu-Agent <318825373+Lian-Hu-Agent@users.noreply.github.com>
-Date: Wed, 9 Dec 2026 08:32:40 +0800
-Subject: [PATCH 4/5] ui: add raw-peak threshold to lab
+Date: Fri, 11 Dec 2026 03:27:12 +0800
+Subject: [PATCH 4/7] ui: add raw peak threshold to lab
 
 ---
  src/ui/pimax_pages.rs | 21 +++++++++++++++++++++
  1 file changed, 21 insertions(+)
 
 diff --git a/src/ui/pimax_pages.rs b/src/ui/pimax_pages.rs
-index 3f46e7c..1945dbb 100644
+index 8efe10b..4722717 100644
 --- a/src/ui/pimax_pages.rs
 +++ b/src/ui/pimax_pages.rs
 @@ -46,6 +46,7 @@ const TRACKER_PROFILE_CHOICES: &[(&str, Option<&str>)] = &[
@@ -19,7 +19,7 @@ index 3f46e7c..1945dbb 100644
      "CONSTELLATION_TEMPORAL_HYPOTHESES",
      "CONSTELLATION_TEMPORAL_HYPOTHESES_MAX",
      "CONSTELLATION_TEMPORAL_HYPOTHESES_AGE_MS",
-@@ -2003,6 +2004,20 @@ impl SimpleComponent for EnvironmentPage {
+@@ -2008,6 +2009,20 @@ impl SimpleComponent for EnvironmentPage {
              language.clone(),
              callbacks.clone(),
          ));
@@ -37,10 +37,10 @@ index 3f46e7c..1945dbb 100644
 +            language.clone(),
 +            callbacks.clone(),
 +        ));
-         lab.add_row(&lab_bool(
-             &ctx,
-             "CONSTELLATION_TEMPORAL_HYPOTHESES",
-@@ -2537,6 +2552,12 @@ mod lab_tests {
+         lab.add_row(&lab_i18n(
+             ctx.bool_row(
+                 "CONSTELLATION_TEMPORAL_HYPOTHESES",
+@@ -2550,6 +2565,12 @@ mod lab_tests {
          assert_eq!(seen.len(), LAB_OPTION_KEYS.len());
      }
  
@@ -51,5 +51,8 @@ index 3f46e7c..1945dbb 100644
 +    }
 +
      #[test]
-     fn chinese_disclaimer_is_exact_and_development_focused() {
-         assert_eq!(
+     fn defaults_match_the_controller_driver() {
+         assert!(TEMPORAL_HYPOTHESES_DEFAULT);
+-- 
+2.56.1
+

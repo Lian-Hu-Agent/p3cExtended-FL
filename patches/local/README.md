@@ -129,9 +129,16 @@ calibration evidence and tunables remain applicable.
 
 ### Envision
 
+The standalone series applies on top of public base commit `469cce0303c1977b379dd7bcdab420b1eea3e4d5`
+from `Lian-Hu-Agent/envision-p-3-c-extended`. Patches `0002`–`0004` reconstruct
+the UI state previously identified by local commit `1783c7c`.
+
 | Patch | What it does |
 |---|---|
 | `0001` (in Envision) | Included in the pinned Envision history as `ef2b244`; the standalone patch was removed after verifying that its diff was byte-identical to that commit. Hide the 46 environment variables the Pimax pages own from the generic lists; refuse adding them elsewhere with a log line. At start-up, compare every managed key against what the process inherited — a session value the GUI cannot see, and it wins. |
+| `0002` | Add the raw-peak threshold editor to the tracking lab, including its option-list regression test. |
+| `0003` | Add the P3P result-cache toggle, register it as a managed environment variable, and cover it with an option-list regression test. |
+| `0004` | Add the live minimum SLAM landmark-distance editor and register `PIMAX_SLAM_MIN_LANDMARK_DIST` as a live setting. |
 
 ### Slow path
 

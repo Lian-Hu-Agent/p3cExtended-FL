@@ -1,0 +1,55 @@
+From cf7d80cf46b09e3b24c5bdf8225cdd40cf91e29a Mon Sep 17 00:00:00 2001
+From: Lian-Hu-Agent <318825373+Lian-Hu-Agent@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 08:32:40 +0800
+Subject: [PATCH] ui: add raw-peak threshold to lab
+
+---
+ src/ui/pimax_pages.rs | 21 +++++++++++++++++++++
+ 1 file changed, 21 insertions(+)
+
+diff --git a/src/ui/pimax_pages.rs b/src/ui/pimax_pages.rs
+index b71c242..9b6049e 100644
+--- a/src/ui/pimax_pages.rs
++++ b/src/ui/pimax_pages.rs
+@@ -46,6 +46,7 @@ const TRACKER_PROFILE_CHOICES: &[(&str, Option<&str>)] = &[
+ #[cfg(test)]
+ const LAB_OPTION_KEYS: &[&str] = &[
+     "CONSTELLATION_RAW_PEAK_FALLBACK",
++    "CONSTELLATION_RAW_PEAK_THRESHOLD",
+     "CONSTELLATION_TEMPORAL_HYPOTHESES",
+     "CONSTELLATION_TEMPORAL_HYPOTHESES_MAX",
+     "CONSTELLATION_TEMPORAL_HYPOTHESES_AGE_MS",
+@@ -1991,6 +1992,20 @@ impl SimpleComponent for EnvironmentPage {
+             language.clone(),
+             callbacks.clone(),
+         ));
++        lab.add_row(&lab_num(
++            &ctx,
++            "CONSTELLATION_RAW_PEAK_THRESHOLD",
++            "Raw-peak threshold",
++            "原始峰值阈值",
++            "Secondary peak grey level when fallback is enabled; driver default 75, ordinary blobs remain 80; restart Monado",
++            "回退开启时补充峰的灰度阈值；驱动默认 75，普通 blob 仍为 80；重启 Monado 生效",
++            75.0,
++            1.0,
++            255.0,
++            1.0,
++            language.clone(),
++            callbacks.clone(),
++        ));
+         lab.add_row(&lab_bool(
+             &ctx,
+             "CONSTELLATION_TEMPORAL_HYPOTHESES",
+@@ -2525,6 +2540,12 @@ mod lab_tests {
+         assert_eq!(seen.len(), LAB_OPTION_KEYS.len());
+     }
+ 
++    #[test]
++    fn raw_peak_threshold_is_in_experimental_options() {
++        assert!(LAB_OPTION_KEYS.contains(&"CONSTELLATION_RAW_PEAK_FALLBACK"));
++        assert!(LAB_OPTION_KEYS.contains(&"CONSTELLATION_RAW_PEAK_THRESHOLD"));
++    }
++
+     #[test]
+     fn chinese_disclaimer_is_exact_and_development_focused() {
+         assert_eq!(

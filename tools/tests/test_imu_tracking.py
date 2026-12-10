@@ -18,7 +18,7 @@ from imu_tracking.core import (
 )
 from imu_tracking.calibration import GyroCalibration
 from imu_tracking.data import DeviceData, SessionData
-from imu_tracking.filters import eskf_bias_estimates, integrate_ahrs_many, ukf_bias_estimates
+from imu_tracking.filters import _eskf_transition, eskf_bias_estimates, integrate_ahrs_many, ukf_bias_estimates
 from imu_tracking.motion import integrate_motion_many, optical_velocity_kalman, stationary_imu_mask
 from imu_tracking.replay import targeted_mask_windows
 
@@ -188,6 +188,20 @@ class QuaternionTests(unittest.TestCase):
         self.assertTrue(np.isfinite(velocity).all())
         self.assertLess(abs(velocity[-1, 0] - 1.0), 0.2)
 
+    def test_eskf_transition_uses_raw_affine_bias_jacobian(self) -> None:
+        matrix = np.array([[1.2, 0.2, -0.1], [-0.15, 0.8, 0.25], [0.05, -0.3, 1.1]])
+        dt = 0.02
+        transition = _eskf_transition(np.array([0.2, -0.1, 0.3]), matrix, dt)
+        average_gyro = np.array([0.4, -0.2, 0.1])
+        bias = np.array([0.01, -0.02, 0.015])
+        epsilon = 1e-6
+        perturbations = np.eye(3) * epsilon
+        plus = (average_gyro[None, :] - (bias[None, :] + perturbations) @ matrix.T) * dt
+        minus = (average_gyro[None, :] - (bias[None, :] - perturbations) @ matrix.T) * dt
+        numerical = ((plus - minus) / (2.0 * epsilon)).T
+        np.testing.assert_allclose(transition[:3, 3:], numerical, atol=1e-10, rtol=0)
+        np.testing.assert_allclose(transition[:3, 3:], -matrix * dt, atol=1e-12, rtol=0)
+
     def test_eskf_learns_stationary_gyro_bias_with_affine_calibration(self) -> None:
         class Synthetic:
             pass
@@ -217,7 +231,7 @@ class QuaternionTests(unittest.TestCase):
         data.opt_spread_q = np.zeros(len(data.opt_t))
         calibration = GyroCalibration(np.zeros(3), np.diag([1.2, 0.8, 1.1]))
         estimated = ukf_bias_estimates(data, calibration)[-1]
-        np.testing.assert_allclose(estimated, true_bias, atol=0.005)
+        np.testing.assert_allclose(estimated, true_bias, atol=0.001, rtol=0)
 
     def test_causal_stationary_detector_and_zupt(self) -> None:
         class Synthetic:

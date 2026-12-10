@@ -129,6 +129,13 @@ def _quat_matrix(q: np.ndarray) -> np.ndarray:
     return np.eye(3) + 2.0 * (q[3] * skew + skew @ skew)
 
 
+def _eskf_transition(omega: np.ndarray, matrix: np.ndarray, dt: float) -> np.ndarray:
+    transition = np.eye(6)
+    transition[:3, :3] = _quat_matrix(quat_exp(-omega * dt))
+    transition[:3, 3:] = -matrix * dt
+    return transition
+
+
 def eskf_bias_estimates(
     data,
     calibration,
@@ -178,9 +185,7 @@ def eskf_bias_estimates(
                 if 0.0 < dt < 0.05:
                     average_gyro = 0.5 * (previous_gyro + raw_gyro[imu_index])
                     omega = average_gyro - bias @ calibration.matrix.T
-                    transition = np.eye(6)
-                    transition[:3, :3] = _quat_matrix(quat_exp(-omega * dt))
-                    transition[:3, 3:] = -np.eye(3) * dt
+                    transition = _eskf_transition(omega, calibration.matrix, dt)
                     process = np.zeros((6, 6))
                     process[:3, :3] = np.eye(3) * (gyro_noise**2 * dt)
                     process[3:, 3:] = np.eye(3) * (1e-4**2 * dt)

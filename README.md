@@ -1,3 +1,5 @@
+**这个仓库是上游补丁，必须有上游才能构建！！！**
+
 **Forword:**
 
 **Hello! Please go and say a big thank you to everyone who is involded in Monado, Ultradevs Basalt and Envision. Without their groundwork slopviber like me couldnt do things like these. The second their Work is at the same feature list as this the "Fork" will be closed.**

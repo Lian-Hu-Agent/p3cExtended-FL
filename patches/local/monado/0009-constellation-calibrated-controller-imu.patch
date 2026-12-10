@@ -1,21 +1,22 @@
-From 7b8c6d5e4a3f2016b9d8c7a6e5f4a3b2c1d0e9f8 Mon Sep 17 00:00:00 2001
-From: Lian-Hu-Agent <318825373+Lian-Hu-Agent@users.noreply.github.com>
-Date: Thu, 10 Dec 2026 14:20:00 +0800
+From 1f05a46c79d67fe468812b76c79c281bd00e686a Mon Sep 17 00:00:00 2001
+From: organize-monado11 <organize-monado11@localhost>
+Date: Fri, 11 Dec 2026 03:15:38 +0800
 Subject: [PATCH] pimax: calibrate controller IMU and instrument replay
 
-Apply robust multi-camera per-hand gyro bias/affine calibration in the Pimax
-profile, retain online residual-bias estimation, seed Crystal Light's measured
-IMU/camera offset, and use measured per-hand sample intervals.
+Apply robust multi-camera per-hand gyro bias/affine calibration in the Pimax profile, retain online residual-bias estimation, seed Crystal Light's measured IMU/camera offset, and use measured per-hand sample intervals.
 
-The deterministic replay gains opt-in calibrated IMU inputs, targeted visual
-masking and pre-fusion prediction CSVs. Defaults outside the Pimax profile and
-ordinary replay behaviour stay unchanged.
-
+The deterministic replay gains opt-in calibrated IMU inputs, targeted visual masking and pre-fusion prediction CSVs. Measured controller sample intervals and replay noise/calibration parameters are used regardless of profile; masking and extra CSV output remain opt-in. Fixed gyro calibration defaults on only outside the upstream profile, while PIMAX_CTRL_IMU_CALIBRATED=1 explicitly enables it for either profile.
 ---
+ .../src/device/constellation/slot/mod.rs      |  75 +++++-
+ .../drivers/pimax_p3c/src/device/hmd/mod.rs   |   5 +-
+ tests/constellation_replay.cpp                | 234 ++++++++++++++++--
+ 3 files changed, 294 insertions(+), 20 deletions(-)
 
+diff --git a/src/xrt/drivers/pimax_p3c/src/device/constellation/slot/mod.rs b/src/xrt/drivers/pimax_p3c/src/device/constellation/slot/mod.rs
+index 1d436daa3..aea7033ac 100644
 --- a/src/xrt/drivers/pimax_p3c/src/device/constellation/slot/mod.rs
 +++ b/src/xrt/drivers/pimax_p3c/src/device/constellation/slot/mod.rs
-@@ -18,11 +18,57 @@
+@@ -18,11 +18,57 @@ pub struct Slot {
      tracker: *mut t_constellation_tracker,
      imu_sink: AtomicPtr<xrt_imu_sink>,
      t_imu_device: xrt_pose,
@@ -74,7 +75,7 @@ ordinary replay behaviour stay unchanged.
          Box::new(Slot {
              base: t_constellation_tracker_device {
                  push_constellation_tracker_sample: Some(slot_push_sample),
-@@ -30,6 +76,8 @@
+@@ -30,6 +76,8 @@ impl Slot {
              tracker,
              imu_sink: AtomicPtr::new(ptr::null_mut()),
              t_imu_device,
@@ -83,7 +84,7 @@ ordinary replay behaviour stay unchanged.
              id: XRT_CONSTELLATION_INVALID_DEVICE_ID as t_constellation_device_id_t,
          })
      }
-@@ -41,10 +89,10 @@
+@@ -41,10 +89,10 @@ impl Slot {
          mut model: LedModel,
      ) -> Option<Box<Self>> {
          model_to_imu_frame(&mut model);
@@ -97,7 +98,7 @@ ordinary replay behaviour stay unchanged.
              gyro: xrt_imu_sensor_calibration {
                  // 3e-4 (rad/s)^2 per sample
                  noise_density: 1.5e-3,
-@@ -107,12 +155,31 @@
+@@ -107,6 +155,7 @@ impl Slot {
      pub fn push_imu(&self, timestamp_ns: i64, accel_m_s2: [f64; 3], gyro_rad_s: [f64; 3]) {
          let sink = self.imu_sink.load(Ordering::Acquire);
          if !sink.is_null() {
@@ -105,10 +106,10 @@ ordinary replay behaviour stay unchanged.
              let mut sample =
                  create_xrt_imu_sample(timestamp_ns, accel_m_s2.into(), gyro_rad_s.into());
              unsafe { xrt_sink_push_imu(sink, &mut sample) };
-         }
+@@ -114,6 +163,24 @@ impl Slot {
      }
  }
-+
+ 
 +#[cfg(test)]
 +mod tests {
 +    use super::{apply_gyro_calibration, measured_gyro_calibration};
@@ -126,12 +127,15 @@ ordinary replay behaviour stay unchanged.
 +        }
 +    }
 +}
- 
++
  fn model_to_imu_frame(model: &mut LedModel) {
      for led in &mut model.leds {
+         led.position = pose_transform_point(&model.device_to_imu, &led.position);
+diff --git a/src/xrt/drivers/pimax_p3c/src/device/hmd/mod.rs b/src/xrt/drivers/pimax_p3c/src/device/hmd/mod.rs
+index 108df7a30..53fa52a25 100644
 --- a/src/xrt/drivers/pimax_p3c/src/device/hmd/mod.rs
 +++ b/src/xrt/drivers/pimax_p3c/src/device/hmd/mod.rs
-@@ -46,7 +46,10 @@
+@@ -46,7 +46,10 @@ impl PimaxP3CHmdDisplay {
          } else {
              match self {
                  Self::DreamAir | Self::DreamAirSE => -11.5,
@@ -143,6 +147,8 @@ ordinary replay behaviour stay unchanged.
              }
          }
      }
+diff --git a/tests/constellation_replay.cpp b/tests/constellation_replay.cpp
+index f7e6ae7af..102eb7f1c 100644
 --- a/tests/constellation_replay.cpp
 +++ b/tests/constellation_replay.cpp
 @@ -18,7 +18,9 @@
@@ -155,7 +161,7 @@ ordinary replay behaviour stay unchanged.
  #include <cstring>
  #include <fstream>
  #include <iostream>
-@@ -67,6 +69,73 @@
+@@ -67,6 +69,73 @@ namespace {
  		xrt_imu_sample sample;
  	};
  
@@ -229,7 +235,7 @@ ordinary replay behaviour stay unchanged.
  	struct Peak
  	{
  		float x;
-@@ -231,29 +300,29 @@
+@@ -231,29 +300,29 @@ namespace {
  	}
  
  	xrt_imu_noise_calibration
@@ -271,7 +277,7 @@ ordinary replay behaviour stay unchanged.
  		        },
  		    .accel_scale_random_walk = 1e-5,
  		    .accel_scale_initial_sigma = 0.05,
-@@ -379,6 +448,49 @@
+@@ -379,6 +448,49 @@ namespace {
  				}
  				timing_output << "ts_ns,camera,slow_requested,unclaimed,accepted_devices,processing_ns,fast_ns\n";
  			}
@@ -321,7 +327,7 @@ ordinary replay behaviour stay unchanged.
  
  			origin.base.get_tracked_pose = origin_get_pose;
  			origin.base.get_pose_covariance = nullptr;
-@@ -420,7 +532,7 @@
+@@ -420,7 +532,7 @@ namespace {
  				    .led_model = device.led_model,
  				    .imu_sink = nullptr,
  				    .imu_extrinsics_known = true,
@@ -330,7 +336,7 @@ ordinary replay behaviour stay unchanged.
  				};
  				device_params.led_model.leds = openxr_leds.data();
  				tracker->addDevice(&device_params, &stub_device);
-@@ -460,6 +572,11 @@
+@@ -460,6 +572,11 @@ namespace {
  			for (const auto &recorded : dataset.samples) {
  				feed_imu(recorded.timestamp_ns);
  				update_origin(recorded);
@@ -342,7 +348,7 @@ ordinary replay behaviour stay unchanged.
  				const RawBand *band = raw_frames ? raw_frames->find(recorded.timestamp_ns) : nullptr;
  				if (band != nullptr) {
  					process_raw(recorded, *band);
-@@ -473,6 +590,8 @@
+@@ -473,6 +590,8 @@ namespace {
  			std::cout << "samples=" << dataset.samples.size() << " accepted_rows=" << accepted_rows
  			          << " processing_ms=" << processing_ns / 1e6 << " fast_ms=" << fast_processing_ns / 1e6
  			          << " total_ms=" << elapsed / 1e6
@@ -351,7 +357,7 @@ ordinary replay behaviour stay unchanged.
  			          << " peak_capacity_exposures=" << peak_capacity_exposures
  			          << " peak_capacity_dropped=" << peak_capacity_dropped << '\n';
  			if (raw_frames) {
-@@ -519,6 +638,7 @@
+@@ -519,6 +638,7 @@ namespace {
  		std::optional<std::map<PeakKey, std::vector<Peak>>> peaks;
  		std::ofstream output;
  		std::ofstream timing_output;
@@ -359,7 +365,7 @@ ordinary replay behaviour stay unchanged.
  		Origin origin{};
  		std::unique_ptr<ConstellationTracker> tracker;
  		std::optional<RawFrames> raw_frames;
-@@ -528,6 +648,13 @@
+@@ -528,6 +648,13 @@ namespace {
  		};
  		bool fast_mode{false};
  		uint64_t accepted_rows = 0;
@@ -373,7 +379,7 @@ ordinary replay behaviour stay unchanged.
  		uint64_t processing_ns = 0;
  		uint64_t fast_processing_ns = 0;
  		uint64_t peak_capacity_exposures = 0;
-@@ -772,13 +899,90 @@
+@@ -772,13 +899,90 @@ namespace {
  				}
  				size_t &index = imu_indices[device->id];
  				while (index < rows->second.size() &&
@@ -466,3 +472,6 @@ ordinary replay behaviour stay unchanged.
  		void
  		fill_peaks(CameraSample &sample)
  		{
+-- 
+2.56.1
+

@@ -14,13 +14,13 @@ the IMU veto to stand down.
 
 --- a/src/xrt/tracking/constellation/t_constellation_tracker.cpp
 +++ b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
-@@ -204,6 +204,7 @@ DEBUG_GET_ONCE_NUM_OPTION(constellation_jump_imu_deg, "CONSTELLATION_JUMP_IMU_D
+@@ -204,4 +204,5 @@ DEBUG_GET_ONCE_NUM_OPTION(constellation_jump_imu_deg, "CONSTELLATION_JUMP_IMU_D
  DEBUG_GET_ONCE_NUM_OPTION(constellation_jump_imu_max_sigma_deg, "CONSTELLATION_JUMP_IMU_MAX_SIGMA_DEG", 10)
 +DEBUG_GET_ONCE_NUM_OPTION(constellation_prior_lost_timeout_ms, "CONSTELLATION_PRIOR_LOST_TIMEOUT_MS", 1000)
  DEBUG_GET_ONCE_NUM_OPTION(constellation_jump_imu_window_s, "CONSTELLATION_JUMP_IMU_WINDOW_S", 0)
  DEBUG_GET_ONCE_NUM_OPTION(constellation_escape_min_blobs, "CONSTELLATION_ESCAPE_MIN_BLOBS", 4)
  DEBUG_GET_ONCE_NUM_OPTION(constellation_escape_max_reproj_px, "CONSTELLATION_ESCAPE_MAX_REPROJ_PX", 3)
-@@ -2940,6 +2941,25 @@ Camera::processSampleSlow(CameraSample &sample)
+@@ -2940,6 +2941,27 @@ Camera::processSampleSlow(CameraSample &sample)
  			if (std::isfinite(rot_var) && rot_var > 0.0) {
  				device_state.prior_rot_sigma_deg =
  				    static_cast<float>(std::sqrt(rot_var) * (180.0 / M_PI));

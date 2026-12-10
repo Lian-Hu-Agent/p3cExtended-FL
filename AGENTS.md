@@ -4,7 +4,7 @@
 
 ## 仓库
 
-本仓库有附属构建仓库"https://github.com/Lian-Hu-Agent/p3c-extended-arch.git"，在提交后别忘了更新此仓库
+本仓库有附属构建仓库"https://github.com/Lian-Hu-Agent/p3c-extended-arch.git"，在提交后别忘了更新此仓库的FL分支
 
 ## 实验室
 

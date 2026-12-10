@@ -1,0 +1,41 @@
+From ed7f4833e4a3f2016b9d8c7a6e5f4a3b2c1d0e9f8 Mon Sep 17 00:00:00 2001
+From: Lian-Hu-Agent <318825373+Lian-Hu-Agent@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 14:30:00 +0800
+Subject: [PATCH] ui: add prior lost timeout to lab
+
+Add CONSTELLATION_PRIOR_LOST_TIMEOUT_MS spin row to the experimental options,
+allowing users to tune how long the IMU prior remains trusted after occlusion.
+
+---
+
+--- a/src/ui/pimax_pages.rs
++++ b/src/ui/pimax_pages.rs
+@@ -51,6 +51,7 @@ const LAB_OPTION_KEYS: &[&str] = &[
+     "CONSTELLATION_DROPOUT_TRACE",
+     "CONSTELLATION_P3P_CACHE",
+     "PIMAX_CTRL_IMU_CALIBRATED",
++    "CONSTELLATION_PRIOR_LOST_TIMEOUT_MS",
+ ];
+ 
+ type LabCallbacks = Rc<RefCell<Vec<Box<dyn Fn()>>>>;
+@@ -2240,6 +2241,20 @@ impl SimpleComponent for EnvironmentPage {
+             language.clone(),
+             callbacks.clone(),
+         ));
++        lab.add_row(&lab_num(
++            &ctx,
++            "CONSTELLATION_PRIOR_LOST_TIMEOUT_MS",
++            "Prior lost timeout",
++            "先验丢失超时",
++            "After this long without an optical fix the IMU prior is no longer trusted and re-acquisition is allowed; 0 disables; restart Monado",
++            "超过此时间无光学解算后不再信任 IMU 先验，允许重新捕获；0 禁用；重启 Monado 生效",
++            1000.0,
++            0.0,
++            5000.0,
++            100.0,
++            language.clone(),
++            callbacks.clone(),
++        ));
+         content.append(&lab);
+ 
+         spawn_poll(sender.input_sender(), || EnvironmentMsg::Poll);

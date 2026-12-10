@@ -191,6 +191,14 @@ All items below (unless noted as merged upstream) are also exported as clean, si
 
 ---
 
+## Confirmed optical recovery with an untrusted IMU prior (local `monado/0011`, 2026-12-11)
+
+* **The hole:** `CONSTELLATION_PRIOR_LOST_TIMEOUT_MS` inflates the IMU covariance after a long optical gap, but only the initial all-solve gyro veto honored that uncertainty. After independent exposures agreed on a large correction, the confirmed-jump residual veto still applied its 30° limit unconditionally and could reject the correct visual pose indefinitely. A reset-marked (`prior_untrusted`) fusion had the same problem.
+* **Fix:** Both IMU vetoes now require a confident, trusted prior. The multi-exposure agreement, cross-controller anti-steal, head-distance and reprojection checks remain in force; a still-confident IMU prior retains the original 30° residual protection against mirrored-ring solves.
+* **Validation:** New covariance-timeout and fusion-reset regressions failed before the change and pass after it. `monado-service` and `constellation_replay` build successfully, all 7 `constellation|clock` tests pass, and the patch applies after local Monado `0001–0010` on the pinned upstream. Real-headset recovery latency still needs an A/B check.
+
+---
+
 ## Excluded from `patches/upstream-tracking/`
 
 * **Diagnostics & troubleshooting logs (kept only in `patches/monado/`):** `0015` (EuRoC SLAM recorder), `0016` / `0019` / `0030` / `0037` (pose/prior-gate diagnostic logging), `0044` (per-device IMU range sanity check).

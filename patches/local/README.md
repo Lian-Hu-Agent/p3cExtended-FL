@@ -13,9 +13,8 @@ order, and aborts if one does not apply:
 
 ## Consolidated Monado series
 
-The former 57-file Monado series is consolidated into eight patches, plus the
-subsequent inertial-calibration patch, applied in
-filename order on top of Monado commit
+The former 57-file Monado series is consolidated into eight patches, followed by
+subsequent numbered fixes, applied in filename order on top of Monado commit
 `827b103c24f82f45528493396d9b4b3606c4de14`:
 
 | Patch | Contents |
@@ -29,6 +28,8 @@ filename order on top of Monado commit
 | `0007-constellation-multiview-recovery.patch` | After a cross-camera seed is refused, jointly optimize both same-exposure views using their native LED correspondences. Supports guarded single-ray recovery without replacing the complete pose history; includes synthetic multi-view tests and raw-IR blobwatch replay. |
 | `0008-constellation-sparse-multiview.patch` | Cache unaccepted 2–3 LED views separately and jointly recover 2+2/2+3 same-exposure candidates when neither camera has an accepted full pose. Extends multi-view recovery without changing the accepted-pose cache or normal single-camera path. |
 | `0009-constellation-calibrated-controller-imu.patch` | Robust per-hand gyro calibration, measured sample intervals, Crystal Light IMU time-offset seed, and deterministic replay prediction/masking instrumentation. `PIMAX_CTRL_IMU_CALIBRATED=0` restores raw gyro; stock profile is unchanged. |
+| `0010-constellation-prior-lost-timeout.patch` | Inflate IMU covariance after a configurable optical-fix timeout so a stale prior stops vetoing re-acquisition. |
+| `0011-constellation-untrusted-prior-confirmed-recovery.patch` | Apply the same prior-confidence/reset condition to the confirmed-jump gyro residual veto, allowing consistent optical recovery after large IMU divergence while retaining all non-IMU safety checks. |
 
 The complete series has been replayed cleanly against the pin above and the
 result verified byte-identical to the verified ported tree.
@@ -162,7 +163,8 @@ option.
 | Option | Default | Area |
 |---|---|---|---|
 | `CONSTELLATION_JUMP_IMU_DEG` | 60 | gyro veto angle |
-| `CONSTELLATION_JUMP_IMU_MAX_SIGMA_DEG` | 10 | veto skipped above this prior sigma |
+| `CONSTELLATION_JUMP_IMU_MAX_SIGMA_DEG` | 10 | both gyro vetoes skipped above this prior sigma |
+| `CONSTELLATION_PRIOR_LOST_TIMEOUT_MS` | 1000 | optical-fix gap before time-based covariance inflation starts (0010; 0 = off) |
 | `CONSTELLATION_JUMP_IMU_WINDOW_S` | 0 | veto window, 0 = always |
 | `CONSTELLATION_JUMP_CONFIRM_CM` / `_DEG` | 25 / 25 | hold a step this large |
 | `CONSTELLATION_JUMP_AGREE_CM` / `_DEG` | 5 / 5 | second-exposure agreement |

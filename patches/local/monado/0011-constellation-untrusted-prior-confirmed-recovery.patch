@@ -1,0 +1,93 @@
+constellation: let confirmed optical recovery override an untrusted IMU prior
+
+The all-solve gyro veto already stands down when covariance inflation or a
+fusion reset makes the IMU prior untrustworthy. The later confirmed-jump
+residual veto did not, so even independent optical exposures that agreed with
+each other could be rejected forever after a large IMU divergence.
+
+Apply the same confidence and reset conditions to both vetoes. Confident IMU
+priors retain the 30-degree residual guard, while multi-exposure agreement,
+anti-steal and absolute plausibility checks remain active during recovery.
+Add regressions for both time-inflated covariance and reset priors.
+---
+diff --git a/src/xrt/tracking/constellation/t_constellation_tracker.cpp b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
+index 44adb087b..745080ef0 100644
+--- a/src/xrt/tracking/constellation/t_constellation_tracker.cpp
++++ b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
+@@ -3769,11 +3769,13 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+ 	 * turns 158 deg about a different axis differ by only 5 deg by that measure, while the poses are 163 deg apart;
+ 	 * that is exactly the 2026-12-07 04:24 log, where device 1 accepted "20 cm / 158 deg over 3 exposures" and then
+ 	 * refused every following solve at "163 deg from the IMU prediction". The residual is what the gyro does not
+-	 * explain, so it is the only number that can tell a real flick from a flip.
++	 * explain, so it is the only number that can tell a real flick from a flip. As with the all-solve veto above, an
++	 * uncertain or reset prior cannot contradict the independent exposures that have already agreed with each other.
+ 	 */
+ 	const int64_t gyro_agree_deg = debug_get_num_option_constellation_jump_gyro_agree_deg();
+ 	float imu_residual_deg = -1.0f;
+-	if (gyro_agree_deg > 0 && self_last.has_value() && Txr_world_device_prior.has_value()) {
++	if (gyro_agree_deg > 0 && prior_confident && !prior_untrusted && self_last.has_value() &&
++	    Txr_world_device_prior.has_value()) {
+ 		const float optical_deg =
+ 		    quat_angle_deg(self_last->Txr_world_device.orientation, Txr_world_device.orientation);
+ 		const float gyro_deg =
+diff --git a/tests/tests_constellation_recovery.cpp b/tests/tests_constellation_recovery.cpp
+index db7246c0e..f45ff9215 100644
+--- a/tests/tests_constellation_recovery.cpp
++++ b/tests/tests_constellation_recovery.cpp
+@@ -344,6 +344,56 @@ TEST_CASE("Startup recovery: confirmed gyro residual refusals count after the al
+ 	CHECK(confirmed_jump);
+ }
+ 
++TEST_CASE("Startup recovery: an untrusted IMU prior cannot veto confirmed optical re-acquisition",
++          "[constellation][recovery][imu]")
++{
++	setenv("CONSTELLATION_JUMP_IMU_DEG", "60", 1);
++	setenv("CONSTELLATION_JUMP_GYRO_AGREE_DEG", "30", 1);
++
++	auto run = [](Fixture &fixture, int64_t timestamp_ns, float prior_sigma_deg, bool prior_untrusted) {
++		CameraSample sample{};
++		sample.timestamp_ns = timestamp_ns;
++		bool recovery_rejected = false;
++		bool jump_candidate = false;
++		const bool accepted = jump_confirmation_accepts(
++		    &fixture.tracker, sample, fixture.device, rotated_z(80.0f), rotated_z(40.0f), prior_sigma_deg,
++		    std::nullopt, 6, true, prior_untrusted, &recovery_rejected, &jump_candidate);
++		return std::tuple<bool, bool, bool>{accepted, recovery_rejected, jump_candidate};
++	};
++
++	SECTION("time-inflated covariance stands down both IMU vetoes")
++	{
++		Fixture fixture;
++		const auto [first_accepted, first_vetoed, first_jump] = run(fixture, kBaseNs, 20.0f, false);
++		CHECK_FALSE(first_accepted);
++		CHECK_FALSE(first_vetoed);
++		CHECK(first_jump);
++
++		// Two independent optical exposures agree, but are 40 degrees from the drifted IMU prediction.
++		// The large sigma has already disabled the all-solve veto; it must also disable this residual veto.
++		const auto [confirmed_accepted, confirmed_vetoed, confirmed_jump] =
++		    run(fixture, kBaseNs + 40 * kMs, 20.0f, false);
++		CHECK(confirmed_accepted);
++		CHECK_FALSE(confirmed_vetoed);
++		CHECK(confirmed_jump);
++	}
++
++	SECTION("a fusion reset stands down both IMU vetoes")
++	{
++		Fixture fixture;
++		const auto [first_accepted, first_vetoed, first_jump] = run(fixture, kBaseNs, 0.0f, true);
++		CHECK_FALSE(first_accepted);
++		CHECK_FALSE(first_vetoed);
++		CHECK(first_jump);
++
++		const auto [confirmed_accepted, confirmed_vetoed, confirmed_jump] =
++		    run(fixture, kBaseNs + 40 * kMs, 0.0f, true);
++		CHECK(confirmed_accepted);
++		CHECK_FALSE(confirmed_vetoed);
++		CHECK(confirmed_jump);
++	}
++}
++
+ TEST_CASE("Startup recovery: timed-out no-prior input is rescued, accepted and seeded into fresh fusion",
+           "[constellation][recovery][startup][end_to_end]")
+ {

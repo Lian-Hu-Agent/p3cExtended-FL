@@ -1,0 +1,170 @@
+From a28f39527f16509bfccdd150b0bb9fa11d9d0350 Mon Sep 17 00:00:00 2001
+From: Lian-Hu-Agent <318825373+Lian-Hu-Agent@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 01:49:57 +0800
+Subject: [PATCH 2/5] ui: warn when session environment shadows managed
+ settings
+
+---
+ src/ui/main_view.rs          |  6 +++
+ src/ui/pimax_common.rs       | 78 ++++++++++++++++++++++++++++++++++++
+ src/ui/preferences_window.rs |  9 ++++-
+ src/ui/profile_editor.rs     |  9 +++++
+ 4 files changed, 101 insertions(+), 1 deletion(-)
+
+diff --git a/src/ui/main_view.rs b/src/ui/main_view.rs
+index 3c118e9..34c8666 100644
+--- a/src/ui/main_view.rs
++++ b/src/ui/main_view.rs
+@@ -607,6 +607,12 @@ impl AsyncComponent for MainView {
+                 init.selected_profile.features.openhmd.enabled,
+             ));
+ 
++        // Say once, at start-up, when a managed setting is shadowed by the session environment: the GUI reads the
++        // profile, the service inherits profile + session, and the session wins.
++        for line in crate::ui::pimax_common::audit_managed_keys(&init.config.global_preferences.env_vars) {
++            tracing::warn!("{line}");
++        }
++
+         // Pimax pages: Home summary + Headset / Eye Tracking / Controllers pages in the shell's slots.
+         let pimax_init = PimaxPageInit {
+             env_vars: std::rc::Rc::new(std::cell::RefCell::new(init.config.global_preferences.env_vars.clone())),
+diff --git a/src/ui/pimax_common.rs b/src/ui/pimax_common.rs
+index 29c232d..faad908 100644
+--- a/src/ui/pimax_common.rs
++++ b/src/ui/pimax_common.rs
+@@ -602,3 +602,81 @@ pub fn hint_label(text: &str) -> gtk::Label {
+ }
+ 
+ pub const STALE_HINT: &str = "Start the session to see live headset data.";
++
++/// Environment variables the Pimax pages own. The generic Environment Variables list must not offer a second
++/// editor for them: two editors for one value is how a leftover experiment silently cancels a GUI setting.
++pub const MANAGED_KEYS: &[&str] = &[
++    "CONSTELLATION_TRACKER_PROFILE",
++    "PIMAX_AUDIO_INPUT",
++    "PIMAX_AUDIO_OUTPUT",
++    "PIMAX_AUTO_IPD_AT",
++    "PIMAX_BRIGHTNESS",
++    "PIMAX_CAMERA_HZ",
++    "PIMAX_CA_SCALE",
++    "PIMAX_CONSTELLATION",
++    "PIMAX_DISTORTION_ZOOM",
++    "PIMAX_DOUBLE_TAP_PASSTHROUGH",
++    "PIMAX_EYE_CALIB",
++    "PIMAX_EYE_FLIP",
++    "PIMAX_EYE_TRACKING",
++    "PIMAX_FOVEATION",
++    "PIMAX_FOV_H_PERCENT",
++    "PIMAX_FOV_PERCENT",
++    "PIMAX_FOV_V_PERCENT",
++    "PIMAX_GPU",
++    "PIMAX_HAPTIC_INTENSITY",
++    "PIMAX_HIDDEN_AREA",
++    "PIMAX_IPD_MM",
++    "PIMAX_IPD_OFFSET_MM",
++    "PIMAX_LENS_SEP_MM",
++    "PIMAX_LIGHTHOUSE",
++    "PIMAX_LOCAL_DIMMING",
++    "PIMAX_REFRESH_HZ",
++    "PIMAX_RESTART_AT",
++    "PIMAX_ROOMMAP",
++    "PIMAX_SLAM",
++    "PIMAX_STICK_DEADZONE",
++    "PIMAX_UPSCALE",
++    "PIMAX_VOLUME_KEYS",
++    "XRT_COMPOSITOR_COLOR_B",
++    "XRT_COMPOSITOR_COLOR_G",
++    "XRT_COMPOSITOR_COLOR_R",
++    "XRT_COMPOSITOR_CONTRAST",
++    "XRT_COMPOSITOR_DYNAMIC_LENS",
++    "XRT_COMPOSITOR_GAZE_CA",
++    "XRT_COMPOSITOR_RADIAL_MTF",
++    "XRT_COMPOSITOR_SATURATION",
++    "XRT_COMPOSITOR_SCALE_PERCENTAGE",
++    "XRT_COMPOSITOR_SHARPNESS",
++    "XRT_FOVEATION_CONTEXT_PERCENT",
++    "XRT_FOVEATION_INSET_DEG",
++    "XRT_FOVEATION_INSET_DENSITY_PERCENT",
++    "XRT_SMART_SMOOTHING_FLOW",
++];
++
++pub fn is_managed_key(k: &str) -> bool {
++    MANAGED_KEYS.contains(&k)
++}
++
++/// Compare the managed keys as the profile stores them with what this process actually inherited.
++///
++/// The GUI reads the profile; the XR service inherits the profile *plus* the session environment (systemd
++/// `environment.d`, a shell export, a wrapper script). A key that only exists in the session is invisible to the
++/// GUI, and when both exist the session value wins. Both cases are silent otherwise, so say them out loud once.
++pub fn audit_managed_keys(env: &std::collections::HashMap<String, String>) -> Vec<String> {
++    let mut out = Vec::new();
++    for k in MANAGED_KEYS {
++        let profile = env.get(*k);
++        let inherited = std::env::var(k).ok().filter(|v| !v.is_empty());
++        match (profile, inherited) {
++            (Some(p), Some(i)) if p != &i => out.push(format!(
++                "{k}: the profile has {p:?} but this session exports {i:?}; the session value wins and the GUI shows {p:?}"
++            )),
++            (None, Some(i)) => out.push(format!(
++                "{k}={i:?} comes from the session environment, not the profile; the GUI cannot see or change it"
++            )),
++            _ => {}
++        }
++    }
++    out
++}
+diff --git a/src/ui/preferences_window.rs b/src/ui/preferences_window.rs
+index 62e636e..5b0a7ce 100644
+--- a/src/ui/preferences_window.rs
++++ b/src/ui/preferences_window.rs
+@@ -238,7 +238,9 @@ impl AsyncComponent for PreferencesWindow {
+             Self::Input::AddEnvVar(var) => {
+                 let mut conf = self.config.borrow_mut();
+                 let (name, value) = parse_var(&var);
+-                if !conf.global_preferences.env_vars.contains_key(&name) {
++                if crate::ui::pimax_common::is_managed_key(&name) {
++                    tracing::warn!("{name} is owned by the Pimax pages; change it there instead");
++                } else if !conf.global_preferences.env_vars.contains_key(&name) {
+                     conf.global_preferences
+                         .env_vars
+                         .insert(name.clone(), value.clone());
+@@ -347,6 +349,11 @@ impl AsyncComponent for PreferencesWindow {
+             let mut guard = model.env_rows.guard();
+             guard.clear();
+             for (k, v) in model.config.borrow().global_preferences.env_vars.iter() {
++                // Keys the Pimax pages own have a dedicated control; listing them here as well gives one setting two
++                // editors, which is how a leftover value silently overrides what the GUI shows.
++                if crate::ui::pimax_common::is_managed_key(k) {
++                    continue;
++                }
+                 guard.push_back(EnvVarModelInit {
+                     name: k.clone(),
+                     value: v.clone(),
+diff --git a/src/ui/profile_editor.rs b/src/ui/profile_editor.rs
+index be924bf..3a07bf9 100644
+--- a/src/ui/profile_editor.rs
++++ b/src/ui/profile_editor.rs
+@@ -395,6 +395,10 @@ impl SimpleComponent for ProfileEditor {
+                 }
+             }
+             Self::Input::EnvVarChanged(name, value) => {
++                if crate::ui::pimax_common::is_managed_key(&name) {
++                    tracing::warn!("{name} is owned by the Pimax pages; change it there instead");
++                    return;
++                }
+                 self.profile.borrow_mut().environment.insert(name, value);
+             }
+             Self::Input::EnvVarDelete(name) => {
+@@ -575,6 +579,11 @@ impl SimpleComponent for ProfileEditor {
+             let mut guard = model.env_rows.guard();
+             guard.clear();
+             for (k, v) in prof.borrow().environment.iter() {
++                // Values the Pimax pages already have a dedicated control for are not listed here: two editors for
++                // one setting is how a leftover experiment silently overrides what the GUI shows.
++                if crate::ui::pimax_common::is_managed_key(k) {
++                    continue;
++                }
+                 guard.push_back(EnvVarModelInit {
+                     name: k.clone(),
+                     value: v.clone(),

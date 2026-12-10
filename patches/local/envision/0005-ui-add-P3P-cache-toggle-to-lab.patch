@@ -1,7 +1,7 @@
-From 17f6b7d95fd26d1e22aca6fe24d43d2b6858c213 Mon Sep 17 00:00:00 2001
+From 5deb0b7a8ac0b3adb1e76e18e0c3c3086acf94c5 Mon Sep 17 00:00:00 2001
 From: Lian-Hu-Agent <318825373+Lian-Hu-Agent@users.noreply.github.com>
 Date: Wed, 9 Dec 2026 13:37:12 +0800
-Subject: [PATCH] ui: add P3P cache toggle to lab
+Subject: [PATCH 5/5] ui: add P3P cache toggle to lab
 
 ---
  src/ui/pimax_common.rs |  1 +
@@ -9,10 +9,10 @@ Subject: [PATCH] ui: add P3P cache toggle to lab
  2 files changed, 17 insertions(+)
 
 diff --git a/src/ui/pimax_common.rs b/src/ui/pimax_common.rs
-index 5e9a014..667b4cc 100644
+index e14f444..8398727 100644
 --- a/src/ui/pimax_common.rs
 +++ b/src/ui/pimax_common.rs
-@@ -618,6 +618,7 @@ pub fn stale_hint() -> String {
+@@ -619,6 +619,7 @@ pub fn stale_hint() -> String {
  /// Environment variables the Pimax pages own. The generic Environment Variables list must not offer a second
  /// editor for them: two editors for one value is how a leftover experiment silently cancels a GUI setting.
  pub const MANAGED_KEYS: &[&str] = &[
@@ -21,7 +21,7 @@ index 5e9a014..667b4cc 100644
      "PIMAX_AUDIO_INPUT",
      "PIMAX_AUDIO_OUTPUT",
 diff --git a/src/ui/pimax_pages.rs b/src/ui/pimax_pages.rs
-index 9b6049e..bf3e659 100644
+index 1945dbb..540f4ff 100644
 --- a/src/ui/pimax_pages.rs
 +++ b/src/ui/pimax_pages.rs
 @@ -63,6 +63,7 @@ const LAB_OPTION_KEYS: &[&str] = &[
@@ -32,7 +32,7 @@ index 9b6049e..bf3e659 100644
  ];
  
  type LabCallbacks = Rc<RefCell<Vec<Box<dyn Fn()>>>>;
-@@ -2214,6 +2215,16 @@ impl SimpleComponent for EnvironmentPage {
+@@ -2226,6 +2227,16 @@ impl SimpleComponent for EnvironmentPage {
              language.clone(),
              callbacks.clone(),
          ));
@@ -49,7 +49,7 @@ index 9b6049e..bf3e659 100644
          content.append(&lab);
  
          spawn_poll(sender.input_sender(), || EnvironmentMsg::Poll);
-@@ -2546,6 +2557,11 @@ mod lab_tests {
+@@ -2558,6 +2569,11 @@ mod lab_tests {
          assert!(LAB_OPTION_KEYS.contains(&"CONSTELLATION_RAW_PEAK_THRESHOLD"));
      }
  

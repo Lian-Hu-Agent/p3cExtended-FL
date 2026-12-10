@@ -129,16 +129,19 @@ calibration evidence and tunables remain applicable.
 
 ### Envision
 
-The standalone series applies on top of public base commit `469cce0303c1977b379dd7bcdab420b1eea3e4d5`
-from `Lian-Hu-Agent/envision-p-3-c-extended`. Patches `0002`–`0004` reconstruct
-the UI state previously identified by local commit `1783c7c`.
+The standalone series applies on top of upstream commit `11a288c429d7086350f93014cb15e5f4deb523f7`
+from `DByte308/envision-p-3-c-extended`. These five patches replay every additional
+code change needed to reconstruct the UI state previously identified by local
+commit `1783c7c`; the upstream base already includes the Min SLAM landmark-distance
+setting, so that change is not duplicated.
 
 | Patch | What it does |
 |---|---|
-| `0001` (in Envision) | Included in the pinned Envision history as `ef2b244`; the standalone patch was removed after verifying that its diff was byte-identical to that commit. Hide the 46 environment variables the Pimax pages own from the generic lists; refuse adding them elsewhere with a log line. At start-up, compare every managed key against what the process inherited — a session value the GUI cannot see, and it wins. |
-| `0002` | Add the raw-peak threshold editor to the tracking lab, including its option-list regression test. |
-| `0003` | Add the P3P result-cache toggle, register it as a managed environment variable, and cover it with an option-list regression test. |
-| `0004` | Add the live minimum SLAM landmark-distance editor and register `PIMAX_SLAM_MIN_LANDMARK_DIST` as a live setting. |
+| `0001` | Replay `3018631`: add the controller tracking lab with a Chinese toggle. |
+| `0002` | Replay `ef2b244`: hide the environment variables managed by the Pimax pages from generic editors, and warn when session values shadow them. |
+| `0003` | Replay `469cce0`: add application-wide Simplified Chinese translation, message catalog and translation maintenance updates. |
+| `0004` | Replay `cf7d80c`: add the raw-peak threshold editor to the tracking lab, including its option-list regression test. |
+| `0005` | Replay `17f6b7d`: add the P3P result-cache toggle, register it as a managed environment variable, and cover it with an option-list regression test. |
 
 ### Slow path
 

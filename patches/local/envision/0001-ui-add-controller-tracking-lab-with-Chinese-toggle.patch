@@ -1,0 +1,411 @@
+From d9d83d75a1e229e6ee566cf6c7274c4d9162ebd6 Mon Sep 17 00:00:00 2001
+From: Lian-Hu-Agent <318825373+Lian-Hu-Agent@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 01:41:40 +0800
+Subject: [PATCH 1/5] ui: add controller tracking lab with Chinese toggle
+
+---
+ src/ui/pimax_pages.rs | 378 +++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 377 insertions(+), 1 deletion(-)
+
+diff --git a/src/ui/pimax_pages.rs b/src/ui/pimax_pages.rs
+index e569d72..48c61a6 100644
+--- a/src/ui/pimax_pages.rs
++++ b/src/ui/pimax_pages.rs
+@@ -9,9 +9,122 @@ pub use super::pimax_eye::{EyeTrackingMsg, EyeTrackingPage};
+ use adw::prelude::*;
+ use relm4::{ComponentParts, ComponentSender, SimpleComponent, gtk};
+ 
+-use std::{cell::Cell, rc::Rc};
++use std::{
++    cell::{Cell, RefCell},
++    rc::Rc,
++};
+ 
+ const DASH: &str = "\u{2014}";
++const LAB_DISCLAIMER_ZH: &str = "这些选项未必会增加追踪质量，一般情况下为开发使用";
++#[cfg(test)]
++const LAB_OPTION_KEYS: &[&str] = &[
++    "CONSTELLATION_RAW_PEAK_FALLBACK",
++    "CONSTELLATION_TEMPORAL_HYPOTHESES",
++    "CONSTELLATION_TEMPORAL_HYPOTHESES_MAX",
++    "CONSTELLATION_TEMPORAL_HYPOTHESES_AGE_MS",
++    "CONSTELLATION_TEMPORAL_HYPOTHESES_ASSOC_PX",
++    "CONSTELLATION_TEMPORAL_HYPOTHESES_MAX_RMS_PX",
++    "CONSTELLATION_FEW_POINT_PRIOR",
++    "CONSTELLATION_FEW_POINT_MIN_SPREAD_PX",
++    "CONSTELLATION_FEW_POINT_MIN_BLOBS",
++    "CONSTELLATION_FEW_POINT_MAX_POS_SIGMA_CM",
++    "CONSTELLATION_FEW_POINT_MAX_ROT_SIGMA_DEG",
++    "CONSTELLATION_ASSOC_RADIUS_PX",
++    "CONSTELLATION_FAST_ICP_REFINE",
++    "CONSTELLATION_GAP_CLUSTER_PX",
++    "CONSTELLATION_DEEP_SEARCH_DELAY_MS",
++    "CONSTELLATION_DEEP_SEARCH_MIN_FAILS",
++    "CONSTELLATION_DROPOUT_TRACE",
++];
++
++type LabCallbacks = Rc<RefCell<Vec<Box<dyn Fn()>>>>;
++
++trait LabText {
++    fn set_lab_text(&self, title: &str, description: &str);
++}
++impl LabText for adw::SwitchRow {
++    fn set_lab_text(&self, title: &str, description: &str) {
++        self.set_title(title);
++        self.set_subtitle(description);
++    }
++}
++impl LabText for adw::SpinRow {
++    fn set_lab_text(&self, title: &str, description: &str) {
++        self.set_title(title);
++        self.set_subtitle(description);
++    }
++}
++impl LabText for adw::ExpanderRow {
++    fn set_lab_text(&self, title: &str, description: &str) {
++        self.set_title(title);
++        self.set_subtitle(description);
++    }
++}
++
++fn lab_i18n<T: LabText + Clone + 'static>(
++
++    row: T,
++    en_title: &'static str,
++    zh_title: &'static str,
++    en_desc: &'static str,
++    zh_desc: &'static str,
++    language: Rc<RefCell<bool>>,
++    callbacks: LabCallbacks,
++) -> T {
++    let apply = {
++        let row = row.clone();
++        let language = language.clone();
++        move || {
++            if *language.borrow() {
++                row.set_lab_text(zh_title, zh_desc);
++            } else {
++                row.set_lab_text(en_title, en_desc);
++            }
++        }
++    };
++    apply();
++    callbacks.borrow_mut().push(Box::new(apply));
++    row
++}
++
++fn lab_bool(
++    ctx: &Ctx,
++    key: &'static str,
++    en_title: &'static str,
++    zh_title: &'static str,
++    en_desc: &'static str,
++    zh_desc: &'static str,
++    language: Rc<RefCell<bool>>,
++    callbacks: LabCallbacks,
++) -> adw::SwitchRow {
++    lab_i18n(ctx.bool_row(key, en_title, en_desc, false), en_title, zh_title, en_desc, zh_desc, language, callbacks)
++}
++
++#[allow(clippy::too_many_arguments)]
++fn lab_num(
++    ctx: &Ctx,
++    key: &'static str,
++    en_title: &'static str,
++    zh_title: &'static str,
++    en_desc: &'static str,
++    zh_desc: &'static str,
++    unset: f64,
++    min: f64,
++    max: f64,
++    step: f64,
++    language: Rc<RefCell<bool>>,
++    callbacks: LabCallbacks,
++) -> adw::SpinRow {
++    lab_i18n(
++        ctx.num_row(key, en_title, en_desc, unset, min, max, step),
++        en_title,
++        zh_title,
++        en_desc,
++        zh_desc,
++        language,
++        callbacks,
++    )
++}
+ 
+ /// Render resolution slider: 1.00× = the panel's native resolution, lower values render fewer pixels.
+ /// The factor applies per axis (width and height), so the pixel count goes with its square.
+@@ -1458,6 +1571,248 @@ impl SimpleComponent for EnvironmentPage {
+         ));
+         content.append(&room_group);
+ 
++        // Experimental controller-tracking options, isolated from the normal settings. Every switch defaults off;
++        // changing one never changes the production guards or the upstream profile. The language row is UI-only.
++        let language = Rc::new(RefCell::new(ctx.bool_var("PIMAX_LAB_ZH", false)));
++        let callbacks: LabCallbacks = Rc::new(RefCell::new(Vec::new()));
++        let lab = lab_i18n(
++            adw::ExpanderRow::builder()
++                .title("Lab")
++                .subtitle("These options may not improve tracking quality and are primarily for development use.")
++                .build(),
++            "Lab",
++            "实验室",
++            "These options may not improve tracking quality and are primarily for development use.",
++            LAB_DISCLAIMER_ZH,
++            language.clone(),
++            callbacks.clone(),
++        );
++        lab.add_row(&ctx.bool_row(
++            "PIMAX_LAB_ZH",
++            "中文说明",
++            "Show Chinese labels and disclaimer / 显示中文标签和免责声明",
++            false,
++        ));
++        lab.add_row(&lab_bool(
++            &ctx,
++            "CONSTELLATION_RAW_PEAK_FALLBACK",
++            "Raw-peak fallback",
++            "原始峰值回退",
++            "Retry only after ordinary search fails, using secondary raw IR peaks; default off",
++            "仅在普通搜索无候选后，用原始红外峰值补充观测；默认关闭",
++            language.clone(),
++            callbacks.clone(),
++        ));
++        lab.add_row(&lab_bool(
++            &ctx,
++            "CONSTELLATION_TEMPORAL_HYPOTHESES",
++            "Temporal hypotheses",
++            "跨帧时序假设",
++            "Keep and retry a bounded set of prior pose hypotheses across frames",
++            "在后续帧中保留并重试有限数量的位姿假设",
++            language.clone(),
++            callbacks.clone(),
++        ));
++        lab.add_row(&lab_num(
++            &ctx,
++            "CONSTELLATION_TEMPORAL_HYPOTHESES_MAX",
++            "Temporal hypothesis capacity",
++            "时序假设数量上限",
++            "Maximum retained hypotheses (driver default 3)",
++            "最多保留的假设数量（驱动默认 3）",
++            3.0,
++            1.0,
++            4.0,
++            1.0,
++            language.clone(),
++            callbacks.clone(),
++        ));
++        lab.add_row(&lab_num(
++            &ctx,
++            "CONSTELLATION_TEMPORAL_HYPOTHESES_AGE_MS",
++            "Hypothesis retention (ms)",
++            "假设保留时间（毫秒）",
++            "How long a hypothesis may be reused (driver default 240 ms)",
++            "假设可被重试使用的时间（驱动默认 240 毫秒）",
++            240.0,
++            40.0,
++            2000.0,
++            10.0,
++            language.clone(),
++            callbacks.clone(),
++        ));
++        lab.add_row(&lab_num(
++            &ctx,
++            "CONSTELLATION_TEMPORAL_HYPOTHESES_ASSOC_PX",
++            "Temporal association radius (px)",
++            "时序重关联半径（像素）",
++            "Association radius when retrying a temporal hypothesis",
++            "重试时序假设时使用的关联半径",
++            8.0,
++            1.0,
++            50.0,
++            1.0,
++            language.clone(),
++            callbacks.clone(),
++        ));
++        lab.add_row(&lab_num(
++            &ctx,
++            "CONSTELLATION_TEMPORAL_HYPOTHESES_MAX_RMS_PX",
++            "Temporal maximum RMS (px)",
++            "时序最大 RMS（像素）",
++            "Reject hypotheses whose reprojection RMS exceeds this limit",
++            "重投影 RMS 超过该上限的假设将被拒绝",
++            6.0,
++            1.0,
++            20.0,
++            0.5,
++            language.clone(),
++            callbacks.clone(),
++        ));
++        lab.add_row(&lab_bool(
++            &ctx,
++            "CONSTELLATION_FEW_POINT_PRIOR",
++            "Few-point prior relaxation",
++            "少点先验放宽",
++            "Allow well-spread 3–4 LED arcs only with a confident prior covariance; may be unstable",
++            "仅在先验协方差可信时允许分布良好的 3–4 点弧；可能不稳定",
++            language.clone(),
++            callbacks.clone(),
++        ));
++        lab.add_row(&lab_num(
++            &ctx,
++            "CONSTELLATION_FEW_POINT_MIN_SPREAD_PX",
++            "Few-point minimum spread (px)",
++            "少点最小分布范围（像素）",
++            "Reject arcs whose LED spread is below this threshold",
++            "拒绝分布范围低于该阈值的 LED 小弧",
++            30.0,
++            0.0,
++            200.0,
++            5.0,
++            language.clone(),
++            callbacks.clone(),
++        ));
++        lab.add_row(&lab_num(
++            &ctx,
++            "CONSTELLATION_FEW_POINT_MIN_BLOBS",
++            "Few-point minimum distinct LEDs",
++            "少点最少不同 LED 数",
++            "Minimum distinct LEDs accepted for a relaxed solve",
++            "放宽求解时允许的最少不同 LED 数量",
++            3.0,
++            3.0,
++            8.0,
++            1.0,
++            language.clone(),
++            callbacks.clone(),
++        ));
++        lab.add_row(&lab_num(
++            &ctx,
++            "CONSTELLATION_FEW_POINT_MAX_POS_SIGMA_CM",
++            "Few-point max position sigma (cm)",
++            "少点最大位置 sigma（厘米）",
++            "Maximum prior position uncertainty accepted for a few-point solve",
++            "少点求解允许的最大先验位置不确定度",
++            15.0,
++            1.0,
++            100.0,
++            1.0,
++            language.clone(),
++            callbacks.clone(),
++        ));
++        lab.add_row(&lab_num(
++            &ctx,
++            "CONSTELLATION_FEW_POINT_MAX_ROT_SIGMA_DEG",
++            "Few-point max rotation sigma (deg)",
++            "少点最大旋转 sigma（度）",
++            "Maximum prior rotation uncertainty accepted for a few-point solve",
++            "少点求解允许的最大先验旋转不确定度",
++            10.0,
++            1.0,
++            90.0,
++            1.0,
++            language.clone(),
++            callbacks.clone(),
++        ));
++        lab.add_row(&lab_num(
++            &ctx,
++            "CONSTELLATION_ASSOC_RADIUS_PX",
++            "Prior association radius (px)",
++            "先验关联半径（像素）",
++            "Override one-to-one prior association radius; 0 uses each LED's own radius",
++            "覆盖先验一对一关联半径；0 表示使用各 LED 自身半径",
++            0.0,
++            0.0,
++            50.0,
++            1.0,
++            language.clone(),
++            callbacks.clone(),
++        ));
++        lab.add_row(&lab_bool(
++            &ctx,
++            "CONSTELLATION_FAST_ICP_REFINE",
++            "Fast ICP refinement",
++            "快速 ICP 精修",
++            "Run three-round ICP refinement on the first prior-gated candidate; can reduce valid accepts",
++            "对首个先验门候选进行三轮 ICP 精修；实测可能减少有效接受",
++            language.clone(),
++            callbacks.clone(),
++        ));
++        lab.add_row(&lab_num(
++            &ctx,
++            "CONSTELLATION_GAP_CLUSTER_PX",
++            "Gap spatial clustering (px)",
++            "缺口空间聚类（像素）",
++            "Cluster blobs before ring-gap search; 0 disables clustering",
++            "环缺口搜索前进行空间聚类；0 表示关闭",
++            0.0,
++            0.0,
++            250.0,
++            5.0,
++            language.clone(),
++            callbacks.clone(),
++        ));
++        lab.add_row(&lab_num(
++            &ctx,
++            "CONSTELLATION_DEEP_SEARCH_DELAY_MS",
++            "Deep search delay (ms)",
++            "深度搜索延迟（毫秒）",
++            "Wait this long before allowing a deep search after repeated shallow failures",
++            "连续浅搜失败达到等待时间后才允许深搜",
++            200.0,
++            0.0,
++            2000.0,
++            50.0,
++            language.clone(),
++            callbacks.clone(),
++        ));
++        lab.add_row(&lab_num(
++            &ctx,
++            "CONSTELLATION_DEEP_SEARCH_MIN_FAILS",
++            "Deep search minimum failures",
++            "深搜最少连续失败次数",
++            "Number of consecutive shallow failures required before a deep search",
++            "允许多次连续浅搜失败后才启动深搜",
++            2.0,
++            1.0,
++            16.0,
++            1.0,
++            language.clone(),
++            callbacks.clone(),
++        ));
++        lab.add_row(&lab_bool(
++            &ctx,
++            "CONSTELLATION_DROPOUT_TRACE",
++            "Dropout diagnostics",
++            "丢追诊断记录",
++            "Record per-camera failure reasons for offline analysis; does not itself improve tracking",
++            "记录各相机失败原因供离线分析；本身不会改善追踪",
++            language.clone(),
++            callbacks.clone(),
++        ));
++        content.append(&lab);
++
+         spawn_poll(sender.input_sender(), || EnvironmentMsg::Poll);
+         ComponentParts {
+             model: Self { status: read_status(), passthrough: None, passthrough_err: None },
+@@ -1706,3 +2061,24 @@ impl SimpleComponent for ControllersPage {
+         w.right.show(self.status.as_ref(), false);
+     }
+ }
++
++#[cfg(test)]
++mod lab_tests {
++    use super::*;
++
++    #[test]
++    fn experimental_option_keys_are_unique() {
++        let mut seen = std::collections::HashSet::new();
++        for key in LAB_OPTION_KEYS {
++            assert!(seen.insert(key), "duplicate experimental option key: {key}");
++        }
++        assert_eq!(seen.len(), LAB_OPTION_KEYS.len());
++    }
++
++    #[test]
++    fn chinese_disclaimer_is_exact_and_development_focused() {
++        assert_eq!(LAB_DISCLAIMER_ZH, "这些选项未必会增加追踪质量，一般情况下为开发使用");
++        assert!(LAB_DISCLAIMER_ZH.contains("未必会增加追踪质量"));
++        assert!(LAB_DISCLAIMER_ZH.contains("开发使用"));
++    }
++}

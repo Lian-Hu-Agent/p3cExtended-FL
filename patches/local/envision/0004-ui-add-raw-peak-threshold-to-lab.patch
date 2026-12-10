@@ -1,14 +1,14 @@
-From cf7d80cf46b09e3b24c5bdf8225cdd40cf91e29a Mon Sep 17 00:00:00 2001
+From 292e15101622545443ea65a2e43a10103e79d40e Mon Sep 17 00:00:00 2001
 From: Lian-Hu-Agent <318825373+Lian-Hu-Agent@users.noreply.github.com>
 Date: Wed, 9 Dec 2026 08:32:40 +0800
-Subject: [PATCH] ui: add raw-peak threshold to lab
+Subject: [PATCH 4/5] ui: add raw-peak threshold to lab
 
 ---
  src/ui/pimax_pages.rs | 21 +++++++++++++++++++++
  1 file changed, 21 insertions(+)
 
 diff --git a/src/ui/pimax_pages.rs b/src/ui/pimax_pages.rs
-index b71c242..9b6049e 100644
+index 3f46e7c..1945dbb 100644
 --- a/src/ui/pimax_pages.rs
 +++ b/src/ui/pimax_pages.rs
 @@ -46,6 +46,7 @@ const TRACKER_PROFILE_CHOICES: &[(&str, Option<&str>)] = &[
@@ -19,7 +19,7 @@ index b71c242..9b6049e 100644
      "CONSTELLATION_TEMPORAL_HYPOTHESES",
      "CONSTELLATION_TEMPORAL_HYPOTHESES_MAX",
      "CONSTELLATION_TEMPORAL_HYPOTHESES_AGE_MS",
-@@ -1991,6 +1992,20 @@ impl SimpleComponent for EnvironmentPage {
+@@ -2003,6 +2004,20 @@ impl SimpleComponent for EnvironmentPage {
              language.clone(),
              callbacks.clone(),
          ));
@@ -40,7 +40,7 @@ index b71c242..9b6049e 100644
          lab.add_row(&lab_bool(
              &ctx,
              "CONSTELLATION_TEMPORAL_HYPOTHESES",
-@@ -2525,6 +2540,12 @@ mod lab_tests {
+@@ -2537,6 +2552,12 @@ mod lab_tests {
          assert_eq!(seen.len(), LAB_OPTION_KEYS.len());
      }
  

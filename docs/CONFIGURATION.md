@@ -70,11 +70,36 @@ Do **not** set `XRT_COMPOSITOR_DESIRED_MODE`.
 | Variable | Meaning | Default |
 |---|---|---|
 | `PIMAX_CONSTELLATION` | Inside-out LED controller tracking (`1` / `0`) | `1` |
-| `PIMAX_CTRL_IMU_CALIBRATED` | Measured per-hand gyro bias/affine calibration (`1` = calibrated, `0` = raw gyro); clock auto-calibration stays on; stock/upstream ignores it; in Envision **Environment → Lab** | `1` for the Pimax profile |
+| `PIMAX_CTRL_IMU_CALIBRATED` | Measured per-hand gyro bias/affine calibration; explicit `1` enables it in either tracker profile, `0` selects raw gyro; clock auto-calibration stays on. In Envision **Environment → Lab**, which displays the selected profile's default and writes `0`/`1` explicitly | `1` for Pimax Extended; `0` for `upstream`/`stock`/`beyley` when unset |
 | `PIMAX_CTRL_IMU_OFFSET_MS` | Optional fixed controller IMU-to-camera offset override (`-50`–`50` ms); unset uses the model seed and per-hand online auto-lock | Unset / automatic |
-| `CONSTELLATION_TRACKER_PROFILE` | Controller tracker mode (`pimax` = Pimax Extended tuning, `upstream` / `stock` / `beyley` = unmodified upstream Beyley constellation) | `pimax` |
+| `CONSTELLATION_TRACKER_PROFILE` | Controller tracker mode (`pimax` = Pimax Extended tuning, `upstream` / `stock` / `beyley` = upstream Beyley constellation defaults; case and surrounding whitespace are ignored) | `pimax` |
+| `CONSTELLATION_TEMPORAL_HYPOTHESES` | Bounded IMU-carried optical candidate retries (`1` / `0`) | `1` |
+| `CONSTELLATION_FEW_POINT_PRIOR` | Covariance-gated 3–4 LED prior matches (`1` / `0`; `0` = legacy ratio-only behavior) | `1` |
+| `CONSTELLATION_DEEP_SEARCH_DELAY_MS` | Delay before deep search after shallow failures | `0 ms` |
+| `CONSTELLATION_DEEP_SEARCH_MIN_FAILS` | Shallow failures before deep search | `1` |
+| `CONSTELLATION_PRIOR_LOST_TIMEOUT_MS` | Optical-fix gap after which per-frame gate-sigma inflation starts; Lab range `0`–`5000 ms`, `0` disables inflation | `1000 ms` |
 | `PIMAX_STICK_DEADZONE` | Thumbstick center dead zone (`0`–`50`%) — **Applies live** | `0` |
 | `PIMAX_HAPTIC_INTENSITY` | Controller vibration gain (`0.0` = muted, `1.0` = stock, up to `1.5` = 150%) — **Applies live** | `1.0` |
 | `PIMAX_VOLUME_KEYS` | Use headset volume buttons for system audio volume (`1` / `0`) — **Applies live** | `1` |
 | `PIMAX_AUDIO_OUTPUT`, `PIMAX_AUDIO_INPUT` | Auto-switch default audio sink/source while VR is running (`headset` or device name) | Unset |
 | `PIMAX_LENS_SEP_MM` | Override optical distortion lens-centre spacing (`60.0`–`76.0` mm; Crystal Super measured `68.81`) | Headset default |
+
+The tracking variables above are read by the service, so restart Monado after
+changing them. In the Lab, selecting `200` ms / `2` failures saves those explicit
+values; they are not treated as unset sentinels. The measured left/right sample
+intervals remain in use even when the stock/upstream profile disables fixed gyro
+calibration by default.
+
+Timeout inflation is gradual: only after the gap is strictly greater than the
+configured timeout does the driver add `+30°/s` rotation and `+50 cm/s` position
+to the per-frame gate sigmas. The IMU vetoes stand down when rotation sigma
+exceeds `CONSTELLATION_JUMP_IMU_MAX_SIGMA_DEG` (default `10°`). This does not
+modify Ceres covariance or immediately discard the prior at the timeout boundary.
+
+Effective environment precedence is **selected profile > global preferences/Lab >
+inherited session**. Existing managed values in a custom profile remain visible
+and can be kept or deleted; Envision does not silently remove them. Adding or
+editing managed keys in the generic profile editor is blocked. To manage a value
+from the global Pimax pages/Lab, first delete the profile override, then change
+the global value. Every Lab key is automatically included in managed-key handling
+and start-up auditing. These were fixes to existing controls, not new Lab items.

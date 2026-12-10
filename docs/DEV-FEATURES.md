@@ -7,9 +7,12 @@ Overview of **recently landed features** alongside **planned features not yet im
 ## 1. Recently Landed
 - **Measured controller IMU calibration (local `monado/0009`)**:
   - Per-hand robust gyro calibration with online residual-bias estimation, measured left/right sample intervals, and Crystal Light IMU/camera offset seeding.
-  - Deterministic replay now supports calibrated IMU A/B, targeted visual masking, and pre-fusion prediction metrics. Raw-gyro fallback is available in Envision Lab as `PIMAX_CTRL_IMU_CALIBRATED=0`.
-- **Real GitLab Forks (`monado-p-3-c-extended`, `basalt-p-3-c-extended`, `envision-p-3-c-extended`)**:
-  - Replaced local `.patch` queues with proper upstream-tracked GitLab forks so `scripts/install.sh` clones pinned fork commits directly and stock Envision users can test via custom profile repo URLs.
+  - Deterministic replay supports calibrated IMU A/B, targeted visual masking, and pre-fusion prediction metrics. Fixed calibration defaults on for Pimax Extended and off for `upstream`/`stock`/`beyley`; explicit `PIMAX_CTRL_IMU_CALIBRATED=1` enables it in either profile and `0` selects raw gyro.
+- **Long-occlusion optical recovery (local `monado/0010`–`0011`)**:
+  - After the configured optical-fix timeout, per-frame gate sigmas grow gradually until an untrusted IMU prior can no longer veto consistent optical recovery. Confirmed recovery resets a stale fusion before handoff while retaining multi-exposure and physical safety guards.
+  - Existing Envision Lab controls now match driver defaults and profile precedence. No new runtime feature or Lab item was added by the audit fixes.
+- **Pinned GitLab fork baselines plus local patch series**:
+  - `scripts/install.sh` clones the fork commits recorded in `sources.lock`, then applies `patches/local/monado/0001–0011` and `patches/local/envision/0001–0007` in filename order. The local patch queues were **not** replaced by the forks; both layers are required to reconstruct the tested trees.
 - **Smart Smoothing Stage 1 (`XRT_SMART_SMOOTHING`)**:
   - Generic half-rate ATW reprojection pacer (`Off`, `Auto` with 6-frame engage / 45-frame disengage hysteresis, and `Always On (Half-Rate)` e.g. 45→90 Hz, 36→72 Hz, 60→120 Hz). Controls live in Envision's **Debug** tab.
   - Phase-locked `predict_display_time` stepping so intermediate ATW vsyncs never slip cadence.
@@ -47,6 +50,8 @@ Features we intend to build next that do not exist yet:
   - Vulkan layer using `VK_KHR_fragment_shading_rate` (VRS) steered by 120 Hz Tobii gaze, bringing OpenXR-Toolkit-style foveated rendering performance gains to standard stereo OpenXR and xrizer/OpenVR titles.
 - **Additional Validation & Polish**:
   - Test hidden-area mask (`XR_KHR_visibility_mask`) & `PIMAX_FOV_PERCENT` in-headset.
+  - Run real-headset A/B for fixed gyro calibration and `0010`/`0011` recovery, including p95/jitter, long occlusion, fast swings, close hands, fusion handoff and host-stall recovery. The shared `src/monado` checkout still needs its missing `0006` drift resolved by the code owner; the complete patch chain is not missing it.
+  - Add a capture that has not participated in any model/policy selection: `session-20261208-142921` remains useful holdout evidence but has already influenced multiple accept/reject decisions.
   - VRChat OSC gaze streaming (`xrosc`) live testing.
   - Crystal Light hardware validation (`34a4:0016` shares `pimax_p3c`).
   - Analog trigger curve verification and SteamVR Monado plugin polish (`scripts/steamvr-monado.sh`).

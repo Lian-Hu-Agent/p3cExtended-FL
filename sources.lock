@@ -1,11 +1,11 @@
 # Sources this setup is built from. scripts/install.sh reads the monado, basalt, pimax-configs and envision
 # lines (columns: name, url, "branch <name>", full commit) and checks them out under src/ directly from our
 # GitLab forks; the rest are recorded for reference.
-monado        https://gitlab.freedesktop.org/DByte308/monado-p-3-c-extended.git   branch pimax-linux  827b103c24f82f45528493396d9b4b3606c4de14  (BSL-1.0; fork of monado/monado via ultradev/monado pimax_p3c)
+monado        https://gitlab.freedesktop.org/DByte308/monado-p-3-c-extended.git   branch pimax-linux  827b103c24f82f45528493396d9b4b3606c4de14  (BSL-1.0; fork of monado/monado via ultradev/monado pimax_p3c; upstream base for patches/local/monado/0001-0011)
 basalt        https://gitlab.freedesktop.org/DByte308/basalt-p-3-c-extended.git   branch pimax        8876831ff7fd76ada3cf0b167e722899f5943444  (BSD-3-Clause; fork of ultradev/basalt; VIT 2.1.0; with submodules)
 pimax-protocol https://gitlab.freedesktop.org/ultradev/pimax-protocol.git          rev 72c13fa23d50aa5b28e06a0b1122a82bdc79e7e3  (no licence file; fetched by cargo, pinned in the driver's Cargo.toml)
 pimax-configs https://gitlab.com/notfranko/pimax-configs.git                       branch main         0a0fdccc0cd69821dddf7d4a3e8fcc942e45328c  (headset display/controller configs)
-envision      https://gitlab.com/DByte308/envision-p-3-c-extended.git              branch pimax        11a288c429d7086350f93014cb15e5f4deb523f7  (AGPL-3.0; upstream base for patches/local/envision/0001-0005, equivalent to 1783c7c; installed as envision-pimax)
+envision      https://gitlab.com/DByte308/envision-p-3-c-extended.git              branch pimax        11a288c429d7086350f93014cb15e5f4deb523f7  (AGPL-3.0; upstream base for patches/local/envision/0001-0007; 0001-0005 reconstruct the UI state previously identified by local commit 1783c7c, with 0006-0007 as subsequent tracking controls/fixes; installed as envision-pimax)
 linux         vanilla linux-7.3.1 + patches/kernel/0001  (GPL-2.0)  -> 7.3.1-pimaxq
 wayvr         GitHub release v26.12.0 AppImage
 xrizer        GitHub release v0.6

@@ -27,12 +27,21 @@ subsequent numbered fixes, applied in filename order on top of Monado commit
 | `0006-hmd-clock-stall-recovery.patch` | Recover HMD tracking after host stalls without accumulating clock offset; includes clock-gate and camera-timestamp regression tests. |
 | `0007-constellation-multiview-recovery.patch` | After a cross-camera seed is refused, jointly optimize both same-exposure views using their native LED correspondences. Supports guarded single-ray recovery without replacing the complete pose history; includes synthetic multi-view tests and raw-IR blobwatch replay. |
 | `0008-constellation-sparse-multiview.patch` | Cache unaccepted 2–3 LED views separately and jointly recover 2+2/2+3 same-exposure candidates when neither camera has an accepted full pose. Extends multi-view recovery without changing the accepted-pose cache or normal single-camera path. |
-| `0009-constellation-calibrated-controller-imu.patch` | Robust per-hand gyro calibration, measured sample intervals, Crystal Light IMU time-offset seed, and deterministic replay prediction/masking instrumentation. `PIMAX_CTRL_IMU_CALIBRATED=0` restores raw gyro; stock profile is unchanged. |
-| `0010-constellation-prior-lost-timeout.patch` | Inflate IMU covariance after a configurable optical-fix timeout so a stale prior stops vetoing re-acquisition. |
-| `0011-constellation-untrusted-prior-confirmed-recovery.patch` | Apply the same prior-confidence/reset condition to the confirmed-jump gyro residual veto, allowing consistent optical recovery after large IMU divergence while retaining all non-IMU safety checks. |
+| `0009-constellation-calibrated-controller-imu.patch` | Robust per-hand gyro calibration, measured sample intervals, Crystal Light IMU time-offset seed, and deterministic replay prediction/masking instrumentation. Fixed calibration defaults on for Pimax Extended and off when `upstream`/`stock`/`beyley` is selected; explicit `PIMAX_CTRL_IMU_CALIBRATED=1` enables it in either profile and `0` selects raw gyro. Measured sample intervals do not revert with the profile. |
+| `0010-constellation-prior-lost-timeout.patch` | In `Camera::processSampleFast`, inflate only the per-frame gate sigmas after the optical-fix gap exceeds the configured timeout (`+30°/s`, `+50cm/s`). The IMU vetoes stand down only after rotation sigma exceeds the 10° confidence bound; Ceres covariance is unchanged and timeout does not immediately discard the prior. |
+| `0011-constellation-untrusted-prior-confirmed-recovery.patch` | Apply the same prior-confidence/reset condition to both gyro vetoes, allowing consistent optical recovery after large IMU divergence while retaining all non-IMU safety checks. When acceptance relies on timeout inflation, request fusion reset before handoff so a late divergence reset cannot erase the confirmed exposure; the next exposure completes the fresh fusion handoff. |
 
-The complete series has been replayed cleanly against the pin above and the
-result verified byte-identical to the verified ported tree.
+The complete series has been applied in order to a clean checkout of the pin above;
+the resulting source tree matched the exported-patch tree used for the full-chain
+build. That build passed `constellation|clock` 7/7, recovery 6 cases/66 assertions,
+and clock 4 cases/26,539 assertions. The new timeout/handoff scenario went from
+15/16 assertions on the unfixed runtime to 18/18 after the fix.
+
+This full-chain verification is separate from the shared `src/monado` development
+checkout: the 2026-12-11 audit found three files there still missing `0006`. M3 did
+not edit that shared checkout, so neither its old binaries nor its old 7/7 result
+prove that the complete patch series was built. The patch series itself includes
+`0006` and applies completely.
 
 ## Feature notes
 
@@ -136,16 +145,24 @@ The standalone series applies on top of upstream commit `11a288c429d7086350f9301
 from `DByte308/envision-p-3-c-extended`. The first five patches replay every additional
 code change needed to reconstruct the UI state previously identified by local
 commit `1783c7c`; the upstream base already includes the Min SLAM landmark-distance
-setting, so that change is not duplicated.
+setting, so that change is not duplicated. `0006` and `0007` are subsequent tracking
+controls, with the final audit fixes rebuilt into the series below.
 
 | Patch | What it does |
 |---|---|
-| `0001` | Replay `3018631`: add the controller tracking lab with a Chinese toggle. |
-| `0002` | Replay `ef2b244`: hide the environment variables managed by the Pimax pages from generic editors, and warn when session values shadow them. |
+| `0001` | Replay `3018631`: add the controller tracking lab with a Chinese toggle. Final defaults match the driver: temporal hypotheses/few-point prior `1`, deep-search delay/min-fails `0/1`; explicit 200/2 is saved rather than treated as unset. |
+| `0002` | Replay `ef2b244` and fix effective-environment handling: selected profile > global preferences/Lab > inherited session. Existing managed profile overrides stay visible and deletable; new/edit attempts are blocked with a warning to remove the override before using the global Pimax page. |
 | `0003` | Replay `469cce0`: add application-wide Simplified Chinese translation, message catalog and translation maintenance updates. |
 | `0004` | Replay `cf7d80c`: add the raw-peak threshold editor to the tracking lab, including its option-list regression test. |
 | `0005` | Replay `17f6b7d`: add the P3P result-cache toggle, register it as a managed environment variable, and cover it with an option-list regression test. |
-| `0006` | Add the default-on `PIMAX_CTRL_IMU_CALIBRATED` controller-IMU calibration switch to Lab, register it as managed, and cover its option-list membership. |
+| `0006` | Add the `PIMAX_CTRL_IMU_CALIBRATED` controller-IMU calibration switch to Lab. It displays the profile-aware default (Pimax Extended 1; upstream/stock/beyley 0), always writes explicit 0/1, and has option-list/default regressions. |
+| `0007` | Add the existing `CONSTELLATION_PRIOR_LOST_TIMEOUT_MS` control (default 1000 ms, UI 0–5000, 0 off) with gradual-inflation wording. A shared Lab-key list automatically manages/audits every Lab option, including this one. |
+
+The final series was checked and actually applied patch by patch on the pin above.
+The resulting Git tree was `4ba48d81a957625dd9aee29e0923fd152a5e37ac`, identical
+to the source tree where direct `cargo test --offline` passed 37/37. `0003` was
+unchanged; `0004`/`0005` were only re-exported with preceding context. The later
+IMU-tool R2 change did not alter Envision and did not rerun this Cargo validation.
 
 ### Slow path
 
@@ -161,10 +178,10 @@ rest are upstream. `0` usually means "off/unbounded", per the comment above the
 option.
 
 | Option | Default | Area |
-|---|---|---|---|
+|---|---|---|
 | `CONSTELLATION_JUMP_IMU_DEG` | 60 | gyro veto angle |
 | `CONSTELLATION_JUMP_IMU_MAX_SIGMA_DEG` | 10 | both gyro vetoes skipped above this prior sigma |
-| `CONSTELLATION_PRIOR_LOST_TIMEOUT_MS` | 1000 | optical-fix gap before time-based covariance inflation starts (0010; 0 = off) |
+| `CONSTELLATION_PRIOR_LOST_TIMEOUT_MS` | 1000 | optical-fix gap before per-frame gate-sigma inflation starts (0010; 0 = off; +30°/s and +50cm/s after the boundary, veto ends only above the 10° rotation-sigma confidence bound) |
 | `CONSTELLATION_JUMP_IMU_WINDOW_S` | 0 | veto window, 0 = always |
 | `CONSTELLATION_JUMP_CONFIRM_CM` / `_DEG` | 25 / 25 | hold a step this large |
 | `CONSTELLATION_JUMP_AGREE_CM` / `_DEG` | 5 / 5 | second-exposure agreement |
@@ -213,7 +230,7 @@ option.
 | `CONSTELLATION_MULTICAM_JOINT_MAX_REPROJ_PX` | 3 | maximum per-view RMS after joint refinement (0007) |
 | `CONSTELLATION_MULTICAM_JOINT_SPARSE` | 1 | joint recovery when neither camera has an accepted full pose (0008) |
 | `CONSTELLATION_MULTICAM_JOINT_SPARSE_MAX_BLOBS` | 3 | per-view sparse candidate limit (0008; 4 was also replay-tested) |
-| `PIMAX_CTRL_IMU_CALIBRATED` | 1 | measured per-hand gyro bias/affine calibration (0009; 0 = raw IMU; stock ignores it) |
+| `PIMAX_CTRL_IMU_CALIBRATED` | Pimax 1; upstream/stock/beyley 0 when unset | measured per-hand gyro bias/affine calibration (0009); explicit 1 enables either profile, 0 selects raw gyro; measured sample intervals remain in use |
 
 ## Adding a patch
 

@@ -2,13 +2,19 @@
 
 Goal: the useful headset features in our own stack (Envision + the pimax_p3c Monado driver), without depending
 on proprietary software. RGB/LED colour features are out of scope.
-Sources: our driver, the `pimax-protocol` crate (rev `00e0f99`, see `sources.lock`), our own USB measurements
+Sources: our driver, the `pimax-protocol` crate (rev `72c13fa23d50aa5b28e06a0b1122a82bdc79e7e3`, see `sources.lock`), our own USB measurements
 on the headset, public user documentation (IPD).
 
 Status: **done** = works and verified in the headset; **built** = code exists, not tested on hardware;
 **todo** = not started. Effort S/M/L.
 
-## Envision UI (branch `pimax` of `src/envision-src`, patches in `patches/envision/`)
+> **Patch-number note:** references such as `monado/0067`, `envision/0032`, or a bare
+> historical patch number are archival pre-consolidation IDs, not current
+> `patches/local/` filenames. Entries explicitly marked local `monado/0009`–`0011`
+> or local `envision/0001`–`0007` use the current series. See the
+> [current local patch index](../patches/local/README.md).
+
+## Envision UI (branch `pimax` of `src/envision`, patches in `patches/local/envision/`)
 **Redesigned 2026-11-23:** sidebar app. Pages: Home (Start/Stop, status, summary tiles, warnings), Headset (device
 info + self-test, display, IPD, tracking, advanced), Eye Tracking (status, Recalibrate / Gaze / Foveation test,
 settings, foveation detail), Controllers (status, dead zone, tracking), Devices & Apps, Logs; Settings opens the
@@ -24,7 +30,9 @@ To do: try every page and the restart banner with a running session.
 Run it with `envision-pimax` (installed to `~/.local/opt/envision-pimax`; a distribution Envision is untouched).
 Envision's system profile starts `/usr/bin/monado-service`: after a driver build, refresh `/usr` with
 `scripts/install.sh --system` (copies the `~/.local` build).
-Settings are stored as global env vars in `~/.config/envision/envision.json` and apply on the next service start.
+Pimax pages and Lab store global env vars in `~/.config/envision/envision.json` for the next service start.
+A selected custom profile can override them, and its values override the inherited session; see
+[Configuration Reference](CONFIGURATION.md) for precedence and managed-profile behavior.
 
 | Item | Status |
 |---|---|
@@ -48,9 +56,9 @@ Settings are stored as global env vars in `~/.config/envision/envision.json` and
 | Display upscaling | command 0x5A to the display unit, live setting `PIMAX_UPSCALE` (bring-up leaves it off) | showed no visible effect on a Crystal Super in testing: the driver ignores the setting on that series (monado patch 0034) and Envision greys it out while one is connected, re-checked live (USB product 0040, envision patches 0021–0022) |
 | Headset volume keys → system volume | `pactl` on a worker thread, 5 % steps, repeat while held, never above 100 %; `PIMAX_VOLUME_KEYS=0` turns it off | built; **todo: test** |
 | Local dimming (mini-LED models) | Vision KV `ld_level` (`0x26`, `opt = 0x05`, `0–100%`), live setting `PIMAX_LOCAL_DIMMING`, Envision Headset spin row (`monado/0102`, `envision/0036`) | **done** (hardware local dimming active in panel firmware + live `ld_level` `0–100%` write/readback verified on Crystal Super) |
-| FOV levels (smaller field of view for less GPU load) | `PIMAX_FOV_PERCENT` 50–100: the driver narrows the view tangents; the compositor scales the recommended render size by the same tangent ratio (same sharpness, fewer pixels) and keeps its own scratch images at full size; the cropped edge is black. Envision: Headset → Display → Field of view | built (patch 0021), **untested in the headset**; no hidden-area mask yet |
+| FOV levels (smaller field of view for less GPU load) | `PIMAX_FOV_PERCENT` 50–100: the driver narrows the view tangents; the compositor scales the recommended render size by the same tangent ratio (same sharpness, fewer pixels) and keeps its own scratch images at full size; the cropped edge is black. `PIMAX_HIDDEN_AREA` also serves standard and reduced-FOV `XR_KHR_visibility_mask` triangles. Envision: Headset → Display → Field of view | built (archival patch 0021 plus later hidden-area support), **untested in the headset** |
 | Panel on/off command | `04 29 00 01` | todo S (only if panels fail to wake) |
-| Smart Smoothing / Brainwarp | runtime reprojection | out of scope for now (L) |
+| Smart Smoothing / Brainwarp | runtime reprojection | Stage 1 half-rate ATW and experimental Stage 2 optical flow are implemented but off by default; see [DEV-FEATURES.md](DEV-FEATURES.md) for current limitations |
 
 ## IPD
 The Crystal Super moves its lenses with motors (58–72 mm); the headset reports the current lens IPD (HMD status,
@@ -85,7 +93,8 @@ Why it matters: lens IPD wrong → blur, a small sweet spot, eye strain; render 
 | Joystick dead zone | `PIMAX_STICK_DEADZONE` + Envision row; 5 unit tests pass; not tried in the headset |
 | Controller connected state in Envision | done (status file) |
 | Controller battery | **done** (`monado/0083`, HID byte 46 → `status.json` + OpenXR `get_battery_status`, live battery % on Home tile) |
-| Per-hand controller IMU calibration | **done, offline/replay verified** (local `monado/0009`): robust multi-camera gyro bias + affine matrix, measured per-hand sample intervals and Crystal Light time-offset seed; raw-gyro fallback in Envision Lab. Live headset A/B still required |
+| Per-hand controller IMU calibration | **built; offline/replay verified** (current local `monado/0009`): robust multi-camera gyro bias + affine matrix, measured per-hand sample intervals and Crystal Light time-offset seed; profile-aware default and raw-gyro fallback in Envision Lab. Current implementation regressions are Python 19/19 and Envision 37/37; live headset A/B is still required |
+| Long-occlusion confirmed optical recovery | **built; offline regression verified** (current local `monado/0010`–`0011`): gradual per-frame gate-sigma inflation, untrusted-prior veto stand-down, and pre-handoff fusion reset. Full-chain CTest 7/7; real recovery latency, fusion output and safety A/B remain pending |
 
 ## Tracking (2026-12-02)
 | Item | Status |
@@ -101,8 +110,8 @@ Why it matters: lens IPD wrong → blur, a small sweet spot, eye strain; render 
 | Grip/aim orientation offset | **done**: separate grip (+34° + lever) and aim (−48.4°) offsets (`PIMAX_AIM_OFFSET_L/R` still override). |
 | Basalt abort on a repeated camera frame | **fixed** (patch 0026): a frame 16 ns older than the previous one aborted the service; such frames are now dropped before SLAM and logged |
 | Head SLAM runs away mid-session / visual dropout | **fixed** (`basalt/0001`–`0004`, `monado/0064`–`0065`, `0081`): side cameras keep keypoints (`0001`), near-depth triangulation lowered to 12.5 cm (`0002`), pairwise epipolar matrices & stationary non-cam0 stereo fixed (`0003`), IMU bias/velocity divergence guard (`0004`), 4 TBB threads (`monado/0064`), `SLAM_RUNAWAY_WATCHDOG=1` (`0065`), visual AE capped at `8000 µs` / gain `110` (`0081`). |
-| Beam jumps to the other controller / overlapping rings | **fixed** (`monado/0028`, `0047`–`0051`, `0066`, `0076`–`0080`): prior gate (`25° / 25 cm`, covariance-scaled up to `50° / 45 cm`) + `20°` gravity-aligned tilt gate + 3D/2D anti-merge + startup fast escape + blob-label restoration + closer-device arbitration. |
-| Controllers drift / rubberband / fast occlusion recovery | **fixed** (`monado/0035`–`0038`, `0076`, `0082`, `0085`–`0093`): inverted `imu_to_device`, `imu_extrinsics_known` locked in Ceres (`f64` precision + shortest-arc quaternion manifold), Pimax ±4000 dps / ±32 g noise model, fixed IR `40 µs` / gain `62`, `200 ms / 2 fails` deep-search recovery, and C4 same-exposure cross-camera stereo 2-LED seeding. |
+| Beam jumps to the other controller / overlapping rings | **fixed** (archival `monado/0028`, `0047`–`0051`, `0066`, `0076`–`0080`): prior gate (`25° / 25 cm`, covariance-scaled up to `50° / 45 cm`) + gravity-aligned tilt gate + 3D/2D anti-merge + startup fast escape + blob-label restoration + closer-device arbitration. The archival tilt default was `20°`; the current consolidated default is `30°` |
+| Controllers drift / rubberband / fast occlusion recovery | **fixed** (archival `monado/0035`–`0038`, `0076`, `0082`, `0085`–`0093`): inverted `imu_to_device`, `imu_extrinsics_known` locked in Ceres (`f64` precision + shortest-arc quaternion manifold), Pimax ±4000 dps / ±32 g noise model, fixed IR `40 µs` / gain `62`, deep-search recovery, and C4 same-exposure cross-camera stereo 2-LED seeding. Archival `0085` used `200 ms / 2 fails`; current consolidated local `0005` defaults to `0 ms / 1 fail`, matching Envision Lab |
 | Controller teleports across the room after a bad solve | **fixed** (`monado/0108`): a re-acquisition farther than `25 cm / 25°` from the last pose now needs a second agreeing exposure (5 cm / 5°), a solve beyond arm's reach (130 cm from the head) needs three, and the driver holds a >15 m/s step for up to two frames and clamps the rest to 10 m/s |
 | Controller stopped dead when the LEDs left the cameras | **improved** (`monado/0109` + local `0001`): past `CONSTELLATION_MAX_DEAD_RECKON_S` the position coasts to a stop with `exp(-t / 0.20 s)` velocity decay and a speed-adaptive 5–15 cm bound (`CONSTELLATION_DEAD_RECKON_DAMP_S`, `_MIN_CM`, `_MAX_CM`) |
 | Controller snaps to the origin as soon as it is occluded | **improved** (`monado/0110`): `POSITION_TRACKED` now lasts `CONSTELLATION_TRACKED_GRACE_S` (1.5 s) past the hold (2 s after the last optical fix) instead of 0.5 s, and is dropped early when the damped coast hits its bound; apps that fall back to identity on "untracked" keep drawing the controller where it was |

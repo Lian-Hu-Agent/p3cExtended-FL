@@ -1,35 +1,36 @@
-From ed7f4833e4a3f2016b9d8c7a6e5f4a3b2c1d0e9f8 Mon Sep 17 00:00:00 2001
-From: Lian-Hu-Agent <318825373+Lian-Hu-Agent@users.noreply.github.com>
-Date: Thu, 10 Dec 2026 14:30:00 +0800
-Subject: [PATCH] constellation: inflate IMU covariance after long occlusion
+From e37aaa9fa96f006b210fcf69670dfe66f2a792c9 Mon Sep 17 00:00:00 2001
+From: organize-monado11 <organize-monado11@localhost>
+Date: Fri, 11 Dec 2026 03:15:38 +0800
+Subject: [PATCH] constellation: inflate IMU gate sigma after long occlusion
 
-After a long occlusion the IMU prior drifts but the Ceres covariance does not
-grow on its own, so the IMU veto keeps refusing correct optical solves. This
-adds a time-based covariance inflation: once the device has been unseen for
-CONSTELLATION_PRIOR_LOST_TIMEOUT_MS (default 1000ms), the rotation and position
-sigmas grow linearly with the gap, causing prior_confident to become false and
-the IMU veto to stand down.
+Camera::processSampleFast reads the fusion covariance and adds separate per-sample gating sigma after the optical-fix gap exceeds CONSTELLATION_PRIOR_LOST_TIMEOUT_MS (default 1000ms). Beyond the timeout, rotation and position gate sigmas grow by 30 deg/s and 50 cm/s.
 
+Once the inflated rotation sigma exceeds the configured confidence bound, the IMU vetoes stand down. This does not modify the Ceres covariance or immediately discard the prior.
 ---
+ .../constellation/t_constellation_tracker.cpp | 22 +++++++++++++++++++
+ 1 file changed, 22 insertions(+)
 
+diff --git a/src/xrt/tracking/constellation/t_constellation_tracker.cpp b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
+index 725946e24..15d0ac25d 100644
 --- a/src/xrt/tracking/constellation/t_constellation_tracker.cpp
 +++ b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
-@@ -204,4 +204,5 @@ DEBUG_GET_ONCE_NUM_OPTION(constellation_jump_imu_deg, "CONSTELLATION_JUMP_IMU_D
+@@ -205,6 +205,7 @@ DEBUG_GET_ONCE_NUM_OPTION(constellation_jump_exclude_cm, "CONSTELLATION_JUMP_EXC
+ DEBUG_GET_ONCE_NUM_OPTION(constellation_jump_far_min_leds, "CONSTELLATION_JUMP_FAR_MIN_LEDS", 6)
+ DEBUG_GET_ONCE_NUM_OPTION(constellation_jump_imu_deg, "CONSTELLATION_JUMP_IMU_DEG", 60)
  DEBUG_GET_ONCE_NUM_OPTION(constellation_jump_imu_max_sigma_deg, "CONSTELLATION_JUMP_IMU_MAX_SIGMA_DEG", 10)
 +DEBUG_GET_ONCE_NUM_OPTION(constellation_prior_lost_timeout_ms, "CONSTELLATION_PRIOR_LOST_TIMEOUT_MS", 1000)
  DEBUG_GET_ONCE_NUM_OPTION(constellation_jump_imu_window_s, "CONSTELLATION_JUMP_IMU_WINDOW_S", 0)
  DEBUG_GET_ONCE_NUM_OPTION(constellation_escape_min_blobs, "CONSTELLATION_ESCAPE_MIN_BLOBS", 4)
  DEBUG_GET_ONCE_NUM_OPTION(constellation_escape_max_reproj_px, "CONSTELLATION_ESCAPE_MAX_REPROJ_PX", 3)
-@@ -2940,6 +2941,27 @@ Camera::processSampleSlow(CameraSample &sample)
- 			if (std::isfinite(rot_var) && rot_var > 0.0) {
+@@ -2951,6 +2952,27 @@ Camera::processSampleFast(CameraSample &sample)
  				device_state.prior_rot_sigma_deg =
  				    static_cast<float>(std::sqrt(rot_var) * (180.0 / M_PI));
-+			}
+ 			}
 +			/*
 +			 * After a long occlusion the IMU prior drifts but the Ceres covariance does not grow on its own,
-+			 * so the IMU veto keeps refusing correct optical solves. Inflate the sigmas with the time since
-+			 * the last accepted optical fix: once the device has been unseen for the configured timeout the
-+			 * prior is no longer "confident" and the veto stands down, allowing re-acquisition.
++			 * so the IMU veto keeps refusing correct optical solves. Inflate only the per-sample gate sigmas
++			 * with the time since the last accepted optical fix; the fusion covariance and prior are unchanged.
++			 * Once the inflated rotation sigma exceeds the configured confidence bound, the veto stands down.
 +			 */
 +			const int64_t lost_timeout_ms = debug_get_num_option_constellation_prior_lost_timeout_ms();
 +			if (lost_timeout_ms > 0) {
@@ -45,6 +46,10 @@ the IMU veto to stand down.
 +						device_state.prior_pos_sigma_cm += (float)(extra_s * 50.0);
 +					}
 +				}
- 			}
++			}
  		}
  		device_state.Tcv_cam_device_predicted = Tcv_cam_device_predicted;
+ 	}
+-- 
+2.56.1
+

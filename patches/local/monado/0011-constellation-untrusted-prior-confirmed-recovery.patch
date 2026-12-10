@@ -1,6 +1,10 @@
-constellation: let confirmed optical recovery override an untrusted IMU prior
+From 10a7183777b0586a39d8658019467e417f632f5d Mon Sep 17 00:00:00 2001
+From: organize-monado11 <organize-monado11@localhost>
+Date: Fri, 11 Dec 2026 03:15:38 +0800
+Subject: [PATCH] constellation: let confirmed optical recovery override an
+ untrusted IMU prior
 
-The all-solve gyro veto already stands down when covariance inflation or a
+The all-solve gyro veto already stands down when gate-sigma inflation or a
 fusion reset makes the IMU prior untrustworthy. The later confirmed-jump
 residual veto did not, so even independent optical exposures that agreed with
 each other could be rejected forever after a large IMU divergence.
@@ -8,13 +12,31 @@ each other could be rejected forever after a large IMU divergence.
 Apply the same confidence and reset conditions to both vetoes. Confident IMU
 priors retain the 30-degree residual guard, while multi-exposure agreement,
 anti-steal and absolute plausibility checks remain active during recovery.
-Add regressions for both time-inflated covariance and reset priors.
+
+Add direct gate regressions and a real processSampleFast timeout-boundary
+test. When an accepted jump candidate relies on timeout inflation to make its
+prior unconfident, reset fusion before handoff so a late divergence reset
+cannot erase the confirmed exposure; the following exposure then completes
+the fresh fusion handoff.
 ---
+ .../constellation/t_constellation_tracker.cpp |  16 +-
+ .../t_constellation_tracker_internal.hpp      |   2 +
+ tests/tests_constellation_recovery.cpp        | 195 +++++++++++++++++-
+ 3 files changed, 206 insertions(+), 7 deletions(-)
+
 diff --git a/src/xrt/tracking/constellation/t_constellation_tracker.cpp b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
-index 44adb087b..745080ef0 100644
+index 15d0ac25d..43b498c47 100644
 --- a/src/xrt/tracking/constellation/t_constellation_tracker.cpp
 +++ b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
-@@ -3769,11 +3769,13 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+@@ -2970,6 +2970,7 @@ Camera::processSampleFast(CameraSample &sample)
+ 						// 30 deg/s and 50 cm/s of additional uncertainty beyond the timeout.
+ 						device_state.prior_rot_sigma_deg += (float)(extra_s * 30.0);
+ 						device_state.prior_pos_sigma_cm += (float)(extra_s * 50.0);
++						device_state.prior_timeout_inflated = true;
+ 					}
+ 				}
+ 			}
+@@ -3769,11 +3770,13 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
  	 * turns 158 deg about a different axis differ by only 5 deg by that measure, while the poses are 163 deg apart;
  	 * that is exactly the 2026-12-07 04:24 log, where device 1 accepted "20 cm / 158 deg over 3 exposures" and then
  	 * refused every following solve at "163 deg from the IMU prediction". The residual is what the gyro does not
@@ -30,11 +52,123 @@ index 44adb087b..745080ef0 100644
  		const float optical_deg =
  		    quat_angle_deg(self_last->Txr_world_device.orientation, Txr_world_device.orientation);
  		const float gyro_deg =
+@@ -4740,6 +4743,15 @@ Camera::pushPose(CameraSample &camera_sample,
+ 		return false;
+ 	}
+ 
++	const int64_t max_prior_sigma = debug_get_num_option_constellation_jump_imu_max_sigma_deg();
++	if (jump_candidate && device_state.prior_timeout_inflated && max_prior_sigma > 0 &&
++	    device_state.prior_rot_sigma_deg > (float)max_prior_sigma) {
++		// This solve passed the IMU vetoes only because timeout inflation made the old prior unconfident. Reset
++		// before handleStepComplete so this accepted exposure seeds the new fusion instead of being erased by a late
++		// reset.
++		device->sensor_fusion->requestReset();
++	}
++
+ 	const bool accepted = this->finalizePose(camera_sample, device_state, device, score, Tcv_cam_device,
+ 	                                         blob_match_info, was_optimized, from_multicam_seed, path_tag);
+ 	push_scope.set_result(accepted);
+diff --git a/src/xrt/tracking/constellation/t_constellation_tracker_internal.hpp b/src/xrt/tracking/constellation/t_constellation_tracker_internal.hpp
+index c2c735e90..3fe4c2be7 100644
+--- a/src/xrt/tracking/constellation/t_constellation_tracker_internal.hpp
++++ b/src/xrt/tracking/constellation/t_constellation_tracker_internal.hpp
+@@ -111,6 +111,8 @@ struct DeviceState
+ 	//! Propagated 1-sigma uncertainty of the prior pose (cm / deg); 0 when unavailable.
+ 	float prior_pos_sigma_cm{0.0f};
+ 	float prior_rot_sigma_deg{0.0f};
++	//! Whether those sigmas include this sample's optical-fix timeout inflation.
++	bool prior_timeout_inflated{false};
+ 	//! The predicted pose of the device relative to the camera at the time of the sample.
+ 	std::optional<xrt_space_relation> Tcv_cam_device_predicted{std::nullopt};
+ 
 diff --git a/tests/tests_constellation_recovery.cpp b/tests/tests_constellation_recovery.cpp
-index db7246c0e..f45ff9215 100644
+index db7246c0e..a493d82a9 100644
 --- a/tests/tests_constellation_recovery.cpp
 +++ b/tests/tests_constellation_recovery.cpp
-@@ -344,6 +344,56 @@ TEST_CASE("Startup recovery: confirmed gyro residual refusals count after the al
+@@ -197,7 +197,7 @@ push_imu(Fixture &fixture, int64_t timestamp_ns)
+ }
+ 
+ CameraSample
+-make_optical_sample(Fixture &fixture, int64_t timestamp_ns)
++make_optical_sample(Fixture &fixture, int64_t timestamp_ns, const xrt_pose &correct)
+ {
+ 	CameraSample sample{};
+ 	sample.source = &fixture.blobwatch;
+@@ -213,7 +213,6 @@ make_optical_sample(Fixture &fixture, int64_t timestamp_ns)
+ 	sample.device_ids_by_distance[0] = fixture.device->id;
+ 	sample.putDeviceState(fixture.device->id);
+ 
+-	const xrt_pose correct = correct_camera_pose();
+ 	sample.blob_count = Fixture::kNumLeds;
+ 	for (uint32_t i = 0; i < Fixture::kNumLeds; i++) {
+ 		xrt_vec3 point;
+@@ -241,9 +240,9 @@ make_optical_sample(Fixture &fixture, int64_t timestamp_ns)
+ }
+ 
+ std::pair<bool, CameraSample>
+-run_push(Fixture &fixture, int64_t timestamp_ns)
++run_push(Fixture &fixture, int64_t timestamp_ns, const xrt_pose &correct)
+ {
+-	CameraSample sample = make_optical_sample(fixture, timestamp_ns);
++	CameraSample sample = make_optical_sample(fixture, timestamp_ns, correct);
+ 	DeviceState &state = *sample.getDeviceState(fixture.device->id).value();
+ 	pose_metrics score{};
+ 	score.matched_blobs = Fixture::kNumLeds;
+@@ -251,10 +250,52 @@ run_push(Fixture &fixture, int64_t timestamp_ns)
+ 	score.visible_leds = Fixture::kNumLeds;
+ 	score.match_flags = POSE_MATCH_GOOD;
+ 	const bool accepted =
+-	    fixture.camera->pushPose(sample, state, fixture.device, score, correct_camera_pose(), true);
++	    fixture.camera->pushPose(sample, state, fixture.device, score, correct, true);
+ 	return {accepted, std::move(sample)};
+ }
+ 
++std::pair<bool, CameraSample>
++run_push(Fixture &fixture, int64_t timestamp_ns)
++{
++	return run_push(fixture, timestamp_ns, correct_camera_pose());
++}
++
++CameraSample
++prepare_real_prior(Fixture &fixture, int64_t timestamp_ns, const xrt_pose &correct)
++{
++	CameraSample sample = make_optical_sample(fixture, timestamp_ns, correct);
++	// Populate the real fusion prior and timeout-inflated gate sigmas on an occluded sample, then restore its
++	// optical observations.
++	const uint32_t blob_count = sample.blob_count;
++	sample.blob_count = 0;
++	sample.device_count = 0;
++	fixture.camera->processSampleFast(sample);
++	sample.blob_count = blob_count;
++	return sample;
++}
++
++std::pair<bool, CameraSample>
++run_push_with_real_prior(Fixture &fixture, int64_t timestamp_ns, const xrt_pose &correct)
++{
++	CameraSample sample = prepare_real_prior(fixture, timestamp_ns, correct);
++	DeviceState &state = *sample.getDeviceState(fixture.device->id).value();
++	pose_metrics score{};
++	score.matched_blobs = Fixture::kNumLeds;
++	score.matched_leds = Fixture::kNumLeds;
++	score.visible_leds = Fixture::kNumLeds;
++	score.match_flags = POSE_MATCH_GOOD;
++	const bool accepted = fixture.camera->pushPose(sample, state, fixture.device, score, correct, true, false,
++	                                               "test_real_prior", false);
++	return {accepted, std::move(sample)};
++}
++
++void
++complete_fusion_sample(Fixture &fixture, CameraSample &sample)
++{
++	std::shared_lock lock(fixture.tracker.device_lock);
++	fixture.camera->handleStepComplete(sample);
++}
++
+ float
+ pose_angle_deg(const xrt_pose &a, const xrt_pose &b)
+ {
+@@ -344,6 +385,150 @@ TEST_CASE("Startup recovery: confirmed gyro residual refusals count after the al
  	CHECK(confirmed_jump);
  }
  
@@ -55,7 +189,7 @@ index db7246c0e..f45ff9215 100644
 +		return std::tuple<bool, bool, bool>{accepted, recovery_rejected, jump_candidate};
 +	};
 +
-+	SECTION("time-inflated covariance stands down both IMU vetoes")
++	SECTION("time-inflated gate sigma stands down both IMU vetoes")
 +	{
 +		Fixture fixture;
 +		const auto [first_accepted, first_vetoed, first_jump] = run(fixture, kBaseNs, 20.0f, false);
@@ -88,6 +222,103 @@ index db7246c0e..f45ff9215 100644
 +	}
 +}
 +
++TEST_CASE("Startup recovery: real timeout recovery resets the stale prior and hands off to fusion",
++          "[constellation][recovery][imu][end_to_end]")
++{
++	setenv("CONSTELLATION_PRIOR_LOST_TIMEOUT_MS", "1000", 1);
++	setenv("CONSTELLATION_JUMP_IMU_DEG", "60", 1);
++	setenv("CONSTELLATION_JUMP_GYRO_AGREE_DEG", "30", 1);
++	Fixture fixture(true);
++	const xrt_pose initial_camera = correct_camera_pose();
++	const xrt_pose initial_world = world_from_camera(initial_camera);
++	xrt_pose recovered_camera = initial_camera;
++	recovered_camera.orientation = rotated_z(80.0f).orientation;
++	const xrt_pose recovered_world = world_from_camera(recovered_camera);
++	constexpr auto required = XRT_SPACE_RELATION_POSITION_VALID_BIT | XRT_SPACE_RELATION_ORIENTATION_VALID_BIT;
++
++	// Establish a real two-keyframe fusion prior at the initial orientation.
++	fixture.device->locked_data.last_known_pose = DeviceLastPose(initial_world, kBaseNs - 40 * kMs);
++	push_imu(fixture, kBaseNs - 2 * kMs);
++	auto initial = run_push(fixture, kBaseNs, initial_camera);
++	REQUIRE(initial.first);
++	push_imu(fixture, kBaseNs + 2 * kMs);
++	complete_fusion_sample(fixture, initial.second);
++	push_imu(fixture, kBaseNs + 42 * kMs);
++	auto initial_confirming = run_push(fixture, kBaseNs + 40 * kMs, initial_camera);
++	REQUIRE(initial_confirming.first);
++	complete_fusion_sample(fixture, initial_confirming.second);
++	for (int64_t ts = kBaseNs + 80 * kMs; ts <= kBaseNs + 1522 * kMs; ts += 40 * kMs) {
++		push_imu(fixture, ts);
++	}
++	xrt_space_relation fused = XRT_SPACE_RELATION_ZERO;
++	fixture.device->sensor_fusion->getTrackedPose(kBaseNs + 42 * kMs, fused);
++	REQUIRE((fused.relation_flags & required) == required);
++
++	auto unfused_sigma = [&](int64_t timestamp_ns, float &rot_sigma, float &pos_sigma) {
++		xrt_space_relation relation = XRT_SPACE_RELATION_ZERO;
++		optimizer::PoseCovarianceMatrix covariance = optimizer::PoseCovarianceMatrix::Zero();
++		fixture.device->sensor_fusion->getKeyframeTrackedPose(timestamp_ns, relation, &covariance);
++		REQUIRE((relation.relation_flags & required) == required);
++		const double pos_var = covariance(optimizer::kPosePosCovIndex, optimizer::kPosePosCovIndex) +
++		                       covariance(optimizer::kPosePosCovIndex + 1, optimizer::kPosePosCovIndex + 1) +
++		                       covariance(optimizer::kPosePosCovIndex + 2, optimizer::kPosePosCovIndex + 2);
++		const double rot_var = covariance(optimizer::kPoseRotCovIndex, optimizer::kPoseRotCovIndex) +
++		                       covariance(optimizer::kPoseRotCovIndex + 1, optimizer::kPoseRotCovIndex + 1) +
++		                       covariance(optimizer::kPoseRotCovIndex + 2, optimizer::kPoseRotCovIndex + 2);
++		rot_sigma = static_cast<float>(std::sqrt(rot_var) * (180.0 / M_PI));
++		pos_sigma = static_cast<float>(std::sqrt(pos_var) * 100.0);
++	};
++
++	const int64_t last_fix_ns = kBaseNs + 40 * kMs;
++	const int64_t timeout_ns = last_fix_ns + 1000 * kMs;
++	float base_rot_sigma = 0.0f;
++	float base_pos_sigma = 0.0f;
++	unfused_sigma(timeout_ns, base_rot_sigma, base_pos_sigma);
++	auto at_boundary = prepare_real_prior(fixture, timeout_ns, recovered_camera);
++	const auto &boundary_state = *at_boundary.getDeviceState(fixture.device->id).value();
++	REQUIRE(boundary_state.Txr_world_device_prior.has_value());
++	CHECK(boundary_state.prior_rot_sigma_deg == Catch::Approx(base_rot_sigma).margin(0.001));
++	CHECK(boundary_state.prior_pos_sigma_cm == Catch::Approx(base_pos_sigma).margin(0.001));
++
++	float after_base_rot_sigma = 0.0f;
++	float after_base_pos_sigma = 0.0f;
++	unfused_sigma(timeout_ns + kMs, after_base_rot_sigma, after_base_pos_sigma);
++	auto just_after_boundary = prepare_real_prior(fixture, timeout_ns + kMs, recovered_camera);
++	const auto &after_state = *just_after_boundary.getDeviceState(fixture.device->id).value();
++	CHECK(after_state.prior_rot_sigma_deg == Catch::Approx(after_base_rot_sigma + 0.03f).margin(0.001));
++	CHECK(after_state.prior_pos_sigma_cm == Catch::Approx(after_base_pos_sigma + 0.05f).margin(0.001));
++
++	// The first exposure is held and the second confirms it through the real, time-inflated sigma.
++	const int64_t first_recovery_ns = timeout_ns + 400 * kMs;
++	auto first = run_push_with_real_prior(fixture, first_recovery_ns, recovered_camera);
++	CHECK_FALSE(first.first);
++	const auto &first_state = *first.second.getDeviceState(fixture.device->id).value();
++	CHECK(first_state.prior_rot_sigma_deg > 10.0f);
++	auto confirmed = run_push_with_real_prior(fixture, first_recovery_ns + 40 * kMs, recovered_camera);
++	REQUIRE(confirmed.first);
++
++	// The diverged fusion must be reset before this accepted exposure is handed off, so the exposure survives as
++	// the first keyframe of the new fusion instead of being erased by a late divergence reset.
++	push_imu(fixture, first_recovery_ns + 42 * kMs);
++	complete_fusion_sample(fixture, confirmed.second);
++	fused = XRT_SPACE_RELATION_ZERO;
++	fixture.device->sensor_fusion->getTrackedPose(first_recovery_ns + 42 * kMs, fused);
++	CHECK((fused.relation_flags & required) != required);
++	auto third = run_push_with_real_prior(fixture, first_recovery_ns + 80 * kMs, recovered_camera);
++	REQUIRE(third.first);
++	push_imu(fixture, first_recovery_ns + 82 * kMs);
++	complete_fusion_sample(fixture, third.second);
++
++	fused = XRT_SPACE_RELATION_ZERO;
++	fixture.device->sensor_fusion->getTrackedPose(first_recovery_ns + 82 * kMs, fused);
++	REQUIRE((fused.relation_flags & required) == required);
++	CHECK(pose_angle_deg(fused.pose, recovered_world) < 2.0f);
++	CHECK(m_vec3_len(fused.pose.position - recovered_world.position) < 0.02f);
++}
++
  TEST_CASE("Startup recovery: timed-out no-prior input is rescued, accepted and seeded into fresh fusion",
            "[constellation][recovery][startup][end_to_end]")
  {
+-- 
+2.56.1
+

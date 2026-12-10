@@ -129,6 +129,13 @@ def _quat_matrix(q: np.ndarray) -> np.ndarray:
     return np.eye(3) + 2.0 * (q[3] * skew + skew @ skew)
 
 
+def _eskf_transition(omega: np.ndarray, matrix: np.ndarray, dt: float) -> np.ndarray:
+    transition = np.eye(6)
+    transition[:3, :3] = _quat_matrix(quat_exp(-omega * dt))
+    transition[:3, 3:] = -matrix * dt
+    return transition
+
+
 def eskf_bias_estimates(
     data,
     calibration,
@@ -177,10 +184,8 @@ def eskf_bias_estimates(
                 dt = max(0.0, (times[imu_index] - times[imu_index - 1]) * 1e-9)
                 if 0.0 < dt < 0.05:
                     average_gyro = 0.5 * (previous_gyro + raw_gyro[imu_index])
-                    omega = average_gyro - bias
-                    transition = np.eye(6)
-                    transition[:3, :3] = _quat_matrix(quat_exp(-omega * dt))
-                    transition[:3, 3:] = -np.eye(3) * dt
+                    omega = average_gyro - bias @ calibration.matrix.T
+                    transition = _eskf_transition(omega, calibration.matrix, dt)
                     process = np.zeros((6, 6))
                     process[:3, :3] = np.eye(3) * (gyro_noise**2 * dt)
                     process[3:, 3:] = np.eye(3) * (1e-4**2 * dt)
@@ -254,9 +259,9 @@ def ukf_bias_estimates(data, calibration, gyro_noise: float = 0.002) -> np.ndarr
                     ), axis=0)
                     orientations = quat_normalize(quat_multiply(q, quat_exp(sigma[:, :3])))
                     biases = bias + sigma[:, 3:]
-                    omega = average_gyro[None, :] - biases
+                    omega = average_gyro[None, :] - biases @ calibration.matrix.T
                     orientations = quat_normalize(quat_multiply(orientations, quat_exp(omega * dt)))
-                    mean_q = quat_normalize(quat_multiply(q, quat_exp((average_gyro - bias) * dt)))
+                    mean_q = quat_normalize(quat_multiply(q, quat_exp((average_gyro - bias @ calibration.matrix.T) * dt)))
                     for _ in range(3):
                         rotation_errors = quat_log_local(mean_q, orientations)
                         mean_q = quat_normalize(quat_multiply(

@@ -1,7 +1,7 @@
-From 5deb0b7a8ac0b3adb1e76e18e0c3c3086acf94c5 Mon Sep 17 00:00:00 2001
+From b5a22d5dada6b21d49eee21a615322c06d2104fc Mon Sep 17 00:00:00 2001
 From: Lian-Hu-Agent <318825373+Lian-Hu-Agent@users.noreply.github.com>
-Date: Wed, 9 Dec 2026 13:37:12 +0800
-Subject: [PATCH 5/5] ui: add P3P cache toggle to lab
+Date: Fri, 11 Dec 2026 03:28:34 +0800
+Subject: [PATCH 5/7] ui: add P3P cache toggle to lab
 
 ---
  src/ui/pimax_common.rs |  1 +
@@ -9,7 +9,7 @@ Subject: [PATCH 5/5] ui: add P3P cache toggle to lab
  2 files changed, 17 insertions(+)
 
 diff --git a/src/ui/pimax_common.rs b/src/ui/pimax_common.rs
-index e14f444..8398727 100644
+index 807ac1a..61352ff 100644
 --- a/src/ui/pimax_common.rs
 +++ b/src/ui/pimax_common.rs
 @@ -619,6 +619,7 @@ pub fn stale_hint() -> String {
@@ -21,7 +21,7 @@ index e14f444..8398727 100644
      "PIMAX_AUDIO_INPUT",
      "PIMAX_AUDIO_OUTPUT",
 diff --git a/src/ui/pimax_pages.rs b/src/ui/pimax_pages.rs
-index 1945dbb..540f4ff 100644
+index 4722717..5114a70 100644
 --- a/src/ui/pimax_pages.rs
 +++ b/src/ui/pimax_pages.rs
 @@ -63,6 +63,7 @@ const LAB_OPTION_KEYS: &[&str] = &[
@@ -32,7 +32,7 @@ index 1945dbb..540f4ff 100644
  ];
  
  type LabCallbacks = Rc<RefCell<Vec<Box<dyn Fn()>>>>;
-@@ -2226,6 +2227,16 @@ impl SimpleComponent for EnvironmentPage {
+@@ -2239,6 +2240,16 @@ impl SimpleComponent for EnvironmentPage {
              language.clone(),
              callbacks.clone(),
          ));
@@ -49,8 +49,8 @@ index 1945dbb..540f4ff 100644
          content.append(&lab);
  
          spawn_poll(sender.input_sender(), || EnvironmentMsg::Poll);
-@@ -2558,6 +2569,11 @@ mod lab_tests {
-         assert!(LAB_OPTION_KEYS.contains(&"CONSTELLATION_RAW_PEAK_THRESHOLD"));
+@@ -2579,6 +2590,11 @@ mod lab_tests {
+         assert_eq!(DEEP_SEARCH_MIN_FAILS_DEFAULT, 1.0);
      }
  
 +    #[test]
@@ -61,3 +61,6 @@ index 1945dbb..540f4ff 100644
      #[test]
      fn chinese_disclaimer_is_exact_and_development_focused() {
          assert_eq!(
+-- 
+2.56.1
+

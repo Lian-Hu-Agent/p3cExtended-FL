@@ -1,14 +1,15 @@
-From 6a1f5c9d2e4b47f0a8c6d3b1f0e9a2c4b5d6e7f8 Mon Sep 17 00:00:00 2001
+From b4f34def140f017dcacb7ffbfaaf4d4a0e938b51 Mon Sep 17 00:00:00 2001
 From: Lian-Hu-Agent <318825373+Lian-Hu-Agent@users.noreply.github.com>
-Date: Thu, 10 Dec 2026 14:00:00 +0800
-Subject: [PATCH 6/6] ui: add calibrated controller IMU toggle to lab
+Date: Fri, 11 Dec 2026 03:28:34 +0800
+Subject: [PATCH 6/7] ui: add calibrated controller IMU toggle to lab
 
 ---
  src/ui/pimax_common.rs |  1 +
- src/ui/pimax_pages.rs  | 20 ++++++++++++++++++++
- 2 files changed, 21 insertions(+)
+ src/ui/pimax_pages.rs  | 41 +++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 42 insertions(+)
 
 diff --git a/src/ui/pimax_common.rs b/src/ui/pimax_common.rs
+index 61352ff..3738dde 100644
 --- a/src/ui/pimax_common.rs
 +++ b/src/ui/pimax_common.rs
 @@ -619,6 +619,7 @@ pub fn stale_hint() -> String {
@@ -20,6 +21,7 @@ diff --git a/src/ui/pimax_common.rs b/src/ui/pimax_common.rs
      "CONSTELLATION_TRACKER_PROFILE",
      "PIMAX_AUDIO_INPUT",
 diff --git a/src/ui/pimax_pages.rs b/src/ui/pimax_pages.rs
+index 5114a70..25367fe 100644
 --- a/src/ui/pimax_pages.rs
 +++ b/src/ui/pimax_pages.rs
 @@ -64,6 +64,7 @@ const LAB_OPTION_KEYS: &[&str] = &[
@@ -30,28 +32,47 @@ diff --git a/src/ui/pimax_pages.rs b/src/ui/pimax_pages.rs
  ];
  
  type LabCallbacks = Rc<RefCell<Vec<Box<dyn Fn()>>>>;
-@@ -2230,6 +2231,20 @@ impl SimpleComponent for EnvironmentPage {
+@@ -167,6 +168,15 @@ fn lab_num(
+     )
+ }
+ 
++fn calibrated_controller_imu_default(tracker_profile: Option<&str>) -> bool {
++    !tracker_profile.is_some_and(|value| {
++        matches!(
++            value.trim().to_ascii_lowercase().as_str(),
++            "upstream" | "stock" | "beyley"
++        )
++    })
++}
++
+ /// Render resolution slider: 1.00× = the panel's native resolution, lower values render fewer pixels.
+ /// The factor applies per axis (width and height), so the pixel count goes with its square.
+ fn render_resolution_row<F: Fn(f64) + 'static>(percent: f64, on_change: F) -> adw::ActionRow {
+@@ -2250,6 +2260,23 @@ impl SimpleComponent for EnvironmentPage {
              language.clone(),
              callbacks.clone(),
          ));
++        let calibrated_imu_default = calibrated_controller_imu_default(
++            ctx.get("CONSTELLATION_TRACKER_PROFILE").as_deref(),
++        );
 +        lab.add_row(&lab_i18n(
-+            ctx.bool_row(
++            ctx.explicit_bool_row(
 +                "PIMAX_CTRL_IMU_CALIBRATED",
 +                "Calibrated controller IMU",
-+                "Measured per-hand gyro bias/matrix; disable for uncalibrated gyro; clock auto-calibration stays on; restart Monado",
-+                true,
++                "Measured per-hand gyro bias/matrix; Pimax Extended defaults on, upstream defaults off; explicit 1 enables either profile; restart Monado",
++                calibrated_imu_default,
 +            ),
 +            "Calibrated controller IMU",
 +            "手柄惯性校准",
-+            "Measured per-hand gyro bias/matrix; disable for uncalibrated gyro; clock auto-calibration stays on; restart Monado",
-+            "使用实测的双手陀螺零偏/矩阵；关闭后使用原始陀螺；时间自动校准仍开启；重启 Monado 生效",
++            "Measured per-hand gyro bias/matrix; Pimax Extended defaults on, upstream defaults off; explicit 1 enables either profile; restart Monado",
++            "使用实测的双手陀螺零偏/矩阵；Pimax Extended 默认开启，upstream 默认关闭；显式 1 可在两者开启；重启 Monado 生效",
 +            language.clone(),
 +            callbacks.clone(),
 +        ));
          content.append(&lab);
  
          spawn_poll(sender.input_sender(), || EnvironmentMsg::Poll);
-@@ -2572,6 +2587,11 @@ mod lab_tests {
+@@ -2595,6 +2622,20 @@ mod lab_tests {
          assert!(LAB_OPTION_KEYS.contains(&"CONSTELLATION_P3P_CACHE"));
      }
  
@@ -60,9 +81,18 @@ diff --git a/src/ui/pimax_pages.rs b/src/ui/pimax_pages.rs
 +        assert!(LAB_OPTION_KEYS.contains(&"PIMAX_CTRL_IMU_CALIBRATED"));
 +    }
 +
++    #[test]
++    fn calibrated_controller_imu_default_follows_tracker_profile() {
++        assert!(calibrated_controller_imu_default(None));
++        assert!(calibrated_controller_imu_default(Some("pimax")));
++        assert!(!calibrated_controller_imu_default(Some("upstream")));
++        assert!(!calibrated_controller_imu_default(Some(" STOCK ")));
++        assert!(!calibrated_controller_imu_default(Some("beyley")));
++    }
++
      #[test]
      fn chinese_disclaimer_is_exact_and_development_focused() {
          assert_eq!(
 -- 
-2.51.2
+2.56.1
 

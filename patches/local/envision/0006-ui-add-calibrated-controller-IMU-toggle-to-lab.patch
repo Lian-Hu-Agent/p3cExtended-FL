@@ -1,0 +1,68 @@
+From 6a1f5c9d2e4b47f0a8c6d3b1f0e9a2c4b5d6e7f8 Mon Sep 17 00:00:00 2001
+From: Lian-Hu-Agent <318825373+Lian-Hu-Agent@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 14:00:00 +0800
+Subject: [PATCH 6/6] ui: add calibrated controller IMU toggle to lab
+
+---
+ src/ui/pimax_common.rs |  1 +
+ src/ui/pimax_pages.rs  | 20 ++++++++++++++++++++
+ 2 files changed, 21 insertions(+)
+
+diff --git a/src/ui/pimax_common.rs b/src/ui/pimax_common.rs
+--- a/src/ui/pimax_common.rs
++++ b/src/ui/pimax_common.rs
+@@ -619,6 +619,7 @@ pub fn stale_hint() -> String {
+ /// Environment variables the Pimax pages own. The generic Environment Variables list must not offer a second
+ /// editor for them: two editors for one value is how a leftover experiment silently cancels a GUI setting.
+ pub const MANAGED_KEYS: &[&str] = &[
++    "PIMAX_CTRL_IMU_CALIBRATED",
+     "CONSTELLATION_P3P_CACHE",
+     "CONSTELLATION_TRACKER_PROFILE",
+     "PIMAX_AUDIO_INPUT",
+diff --git a/src/ui/pimax_pages.rs b/src/ui/pimax_pages.rs
+--- a/src/ui/pimax_pages.rs
++++ b/src/ui/pimax_pages.rs
+@@ -64,6 +64,7 @@ const LAB_OPTION_KEYS: &[&str] = &[
+     "CONSTELLATION_DEEP_SEARCH_MIN_FAILS",
+     "CONSTELLATION_DROPOUT_TRACE",
+     "CONSTELLATION_P3P_CACHE",
++    "PIMAX_CTRL_IMU_CALIBRATED",
+ ];
+ 
+ type LabCallbacks = Rc<RefCell<Vec<Box<dyn Fn()>>>>;
+@@ -2230,6 +2231,20 @@ impl SimpleComponent for EnvironmentPage {
+             language.clone(),
+             callbacks.clone(),
+         ));
++        lab.add_row(&lab_i18n(
++            ctx.bool_row(
++                "PIMAX_CTRL_IMU_CALIBRATED",
++                "Calibrated controller IMU",
++                "Measured per-hand gyro bias/matrix; disable for uncalibrated gyro; clock auto-calibration stays on; restart Monado",
++                true,
++            ),
++            "Calibrated controller IMU",
++            "手柄惯性校准",
++            "Measured per-hand gyro bias/matrix; disable for uncalibrated gyro; clock auto-calibration stays on; restart Monado",
++            "使用实测的双手陀螺零偏/矩阵；关闭后使用原始陀螺；时间自动校准仍开启；重启 Monado 生效",
++            language.clone(),
++            callbacks.clone(),
++        ));
+         content.append(&lab);
+ 
+         spawn_poll(sender.input_sender(), || EnvironmentMsg::Poll);
+@@ -2572,6 +2587,11 @@ mod lab_tests {
+         assert!(LAB_OPTION_KEYS.contains(&"CONSTELLATION_P3P_CACHE"));
+     }
+ 
++    #[test]
++    fn calibrated_controller_imu_is_in_experimental_options() {
++        assert!(LAB_OPTION_KEYS.contains(&"PIMAX_CTRL_IMU_CALIBRATED"));
++    }
++
+     #[test]
+     fn chinese_disclaimer_is_exact_and_development_focused() {
+         assert_eq!(
+-- 
+2.51.2
+

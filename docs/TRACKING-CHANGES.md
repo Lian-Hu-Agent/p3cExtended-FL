@@ -181,6 +181,16 @@ All items below (unless noted as merged upstream) are also exported as clean, si
 
 ---
 
+## Measured controller inertial calibration (local `monado/0009`, 2026-12-10)
+
+* **Implementation:** Per-hand robust gyro bias + affine calibration is applied before constellation fusion; Ceres still estimates the power-on residual bias. Crystal Light starts its existing per-hand clock estimator at the measured `-8.65 ms`. Measured sample intervals are `2.520 ms` left / `2.503 ms` right. Set `PIMAX_CTRL_IMU_CALIBRATED=0` to use raw gyro, or select the stock profile to bypass all of this.
+* **Data separation:** Fits used only `session-20261208-132734` and `142102`. `session-rawpeak-20261208-170449` was validation; `142921` and the five `live-ab-20261209` captures were not fit inputs. Optical poses are the reference, not an independent motion-capture ground truth.
+* **Short-interval validation:** On 3,441 mutually consistent two-camera pairs, calibrated average integration reduced rotation RMS from `0.982°` to `0.595°`; on 377 fast-motion pairs from `2.528°` to `1.166°`. The frozen model reduced the independent session's fast-pair RMS from `0.780°` to `0.599°`.
+* **End-to-end deterministic replay:** With the production noise model and 12 targeted visual-occlusion windows, 384 masked predictions changed from `4.963 mm / 0.791°` RMS to `4.525 mm / 0.751°`; 11,062 normal quality-matched predictions changed from `0.869°` to `0.852°` rotation RMS. Both runs accepted exactly 58,387 optical rows. Masked rotation p95 was not uniformly better (`1.463°` → `1.512°` aggregate), so a live A/B remains necessary.
+* **Not enabled:** Higher-order integrators were negligible after calibration; AHRS, ESKF/UKF bias updates, local/startup bias fitting, ZUPT and learned residual models did not show robust cross-session gains. Accelerometer affine calibration improved pure INS but not enough to replace the bounded damped coast. See [`追踪测试结果.md`](../追踪测试结果.md) for the complete outcomes and reproduction commands.
+
+---
+
 ## Excluded from `patches/upstream-tracking/`
 
 * **Diagnostics & troubleshooting logs (kept only in `patches/monado/`):** `0015` (EuRoC SLAM recorder), `0016` / `0019` / `0030` / `0037` (pose/prior-gate diagnostic logging), `0044` (per-device IMU range sanity check).

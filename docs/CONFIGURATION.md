@@ -70,6 +70,8 @@ Do **not** set `XRT_COMPOSITOR_DESIRED_MODE`.
 | Variable | Meaning | Default |
 |---|---|---|
 | `PIMAX_CONSTELLATION` | Inside-out LED controller tracking (`1` / `0`) | `1` |
+| `PIMAX_CTRL_IMU_CALIBRATED` | Measured per-hand gyro bias/affine calibration (`1` = calibrated, `0` = raw gyro); clock auto-calibration stays on; stock/upstream ignores it; in Envision **Environment → Lab** | `1` for the Pimax profile |
+| `PIMAX_CTRL_IMU_OFFSET_MS` | Optional fixed controller IMU-to-camera offset override (`-50`–`50` ms); unset uses the model seed and per-hand online auto-lock | Unset / automatic |
 | `CONSTELLATION_TRACKER_PROFILE` | Controller tracker mode (`pimax` = Pimax Extended tuning, `upstream` / `stock` / `beyley` = unmodified upstream Beyley constellation) | `pimax` |
 | `PIMAX_STICK_DEADZONE` | Thumbstick center dead zone (`0`–`50`%) — **Applies live** | `0` |
 | `PIMAX_HAPTIC_INTENSITY` | Controller vibration gain (`0.0` = muted, `1.0` = stock, up to `1.5` = 150%) — **Applies live** | `1.0` |

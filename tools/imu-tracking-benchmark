@@ -1,0 +1,863 @@
+#!/usr/bin/env python3
+"""Reproducible controller inertial-tracking experiments on captured sessions."""
+
+from __future__ import annotations
+
+import argparse
+from collections import defaultdict
+import json
+from pathlib import Path
+import sys
+import time
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from imu_tracking.core import integrate_rotation_many, quat_error_deg, quat_multiply, quat_conjugate
+from imu_tracking.data import DeviceData, discover_sessions, load_session, optical_pairs, open_loop_windows
+from imu_tracking.data import consensus_pairs
+from imu_tracking.calibration import (
+    AccelCalibration, GyroCalibration, causal_bias_estimates, fit_accel_models, fit_gyro_models,
+    accel_calibration_from_dict, fit_session_bias, identity_calibration, calibration_from_dict,
+)
+from imu_tracking.filters import eskf_bias_estimates, integrate_ahrs_many, orientation_error_components, ukf_bias_estimates
+from imu_tracking.motion import integrate_motion_many, optical_velocities, optical_velocity_kalman, stationary_imu_mask
+
+
+def metrics(values: np.ndarray) -> dict[str, float | int]:
+    if not len(values):
+        return {"n": 0}
+    return {
+        "n": int(len(values)),
+        "mean": float(np.mean(values)),
+        "rms": float(np.sqrt(np.mean(np.square(values)))),
+        "p50": float(np.percentile(values, 50)),
+        "p90": float(np.percentile(values, 90)),
+        "p95": float(np.percentile(values, 95)),
+        "p99": float(np.percentile(values, 99)),
+        "max": float(np.max(values)),
+    }
+
+
+def summary(sessions: list) -> dict:
+    result = {}
+    for session in sessions:
+        rows = {}
+        for device, data in session.devices.items():
+            imu_dt = np.diff(data.imu_t) * 1e-9
+            pairs = optical_pairs(data)
+            still = np.linalg.norm(data.gyro, axis=1) < 0.05
+            rows[str(device)] = {
+                "imu_samples": len(data.imu_t),
+                "imu_span_s": float((data.imu_t[-1] - data.imu_t[0]) * 1e-9),
+                "imu_hz_median": float(1.0 / np.median(imu_dt)),
+                "imu_dt_p99_ms": float(np.percentile(imu_dt, 99) * 1e3),
+                "optical_unique_ticks": len(data.opt_t),
+                "quality_pairs": len(pairs),
+                "multi_view_ticks": int(np.sum(data.opt_views > 1)),
+                "still_gyro_mean_rad_s": np.mean(data.gyro[still], axis=0).tolist() if np.any(still) else None,
+                "still_accel_mean_m_s2": np.mean(data.accel[still], axis=0).tolist() if np.any(still) else None,
+            }
+        result[session.name] = rows
+    return result
+
+
+def orientation_baseline(sessions: list, schemes: list[str]) -> dict:
+    grouped: dict[str, list[float]] = defaultdict(list)
+    per_session = {}
+    for session in sessions:
+        for device, data in session.devices.items():
+            pairs = optical_pairs(data)
+            if not len(pairs):
+                continue
+            starts = data.opt_t[pairs]
+            ends = data.opt_t[pairs + 1]
+            target = quat_multiply(quat_conjugate(data.opt_q[pairs]), data.opt_q[pairs + 1])
+            local = {}
+            for scheme in schemes:
+                predicted = integrate_rotation_many(data.imu_t, data.gyro, starts, ends, scheme)
+                errors = quat_error_deg(predicted, target)
+                local[scheme] = errors
+                grouped[f"{scheme}/all"].extend(errors.tolist())
+                grouped[f"{scheme}/device{device}"].extend(errors.tolist())
+            for scheme in schemes:
+                per_session[f"{session.name}/device{device}/{scheme}"] = metrics(np.asarray(local[scheme]))
+    combined = {name: metrics(np.asarray(values)) for name, values in grouped.items()}
+    return {"combined": combined, "per_session": per_session}
+
+
+def orientation_errors(data: DeviceData, pairs: np.ndarray, calibration, scheme: str) -> np.ndarray:
+    starts = data.opt_t[pairs]
+    ends = data.opt_t[pairs + 1]
+    target = quat_multiply(quat_conjugate(data.opt_q[pairs]), data.opt_q[pairs + 1])
+    predicted = integrate_rotation_many(
+        calibration.shifted_times(data.imu_t), calibration.apply(data.gyro), starts, ends, scheme
+    )
+    return quat_error_deg(predicted, target)
+
+
+def evaluate_calibrations(sessions: list, fitted: dict[int, dict[str, tuple]]) -> dict:
+    grouped = defaultdict(list)
+    per_session = {}
+    for session in sessions:
+        for device, data in session.devices.items():
+            if device not in fitted:
+                continue
+            pairs = optical_pairs(data)
+            strict = consensus_pairs(data)
+            models = {"raw": (identity_calibration(), {})}
+            models.update(fitted[device])
+            for model, (calibration, _) in models.items():
+                for scheme in ("right", "average", "coning", "rk4"):
+                    name = f"{model}/{scheme}"
+                    errors = orientation_errors(data, pairs, calibration, scheme)
+                    grouped[f"{name}/all"].extend(errors.tolist())
+                    if len(strict):
+                        strict_errors = orientation_errors(data, strict, calibration, scheme)
+                        grouped[f"{name}/consensus"].extend(strict_errors.tolist())
+                        target = quat_multiply(quat_conjugate(data.opt_q[strict]), data.opt_q[strict + 1])
+                        dt = np.diff(data.opt_t)[strict] * 1e-9
+                        from imu_tracking.core import quat_log
+                        fast = np.linalg.norm(quat_log(target), axis=1) / dt >= 2.0
+                        grouped[f"{name}/fast_consensus"].extend(strict_errors[fast].tolist())
+                    per_session[f"{session.name}/device{device}/{name}"] = metrics(errors)
+    return {
+        "combined": {name: metrics(np.asarray(values)) for name, values in grouped.items()},
+        "per_session": per_session,
+    }
+
+
+def calibrate(args) -> dict:
+    train_names = args.train or ["session-20261208-132734", "session-20261208-142102"]
+    validation_names = args.validation or ["session-rawpeak-20261208-170449"]
+    training = [load_session(path) for path in discover_sessions(args.data, train_names)]
+    validation = [load_session(path) for path in discover_sessions(args.data, validation_names)]
+    fitted = {}
+    parameters = {}
+    fit_info = {}
+    for device in sorted(set().union(*(session.devices.keys() for session in training))):
+        datasets = [session.devices[device] for session in training if device in session.devices]
+        fitted[device] = fit_gyro_models(datasets, args.max_fit_pairs)
+        parameters[str(device)] = {
+            model: calibration.as_dict() for model, (calibration, _) in fitted[device].items()
+        }
+        fit_info[str(device)] = {model: info for model, (_, info) in fitted[device].items()}
+    evaluation = evaluate_calibrations(validation, fitted)
+    return {
+        "train_sessions": train_names,
+        "validation_sessions": validation_names,
+        "parameters": parameters,
+        "fit": fit_info,
+        **evaluation,
+    }
+
+
+def load_fitted_calibrations(path: Path, model_names: list[str]) -> dict[int, dict[str, tuple]]:
+    document = json.loads(path.read_text(encoding="utf-8"))
+    result = {}
+    for device, models in document["parameters"].items():
+        result[int(device)] = {
+            name: (calibration_from_dict(models[name]), {}) for name in model_names
+        }
+    return result
+
+
+def horizon_evaluation(sessions: list, fitted: dict[int, dict[str, tuple]], max_windows: int) -> dict:
+    combined = defaultdict(list)
+    per_session = {}
+    horizons = (0.04, 0.08, 0.16, 0.32, 0.64, 1.0)
+    for session in sessions:
+        for device, data in session.devices.items():
+            models = {"raw": (identity_calibration(), {})}
+            models.update(fitted.get(device, {}))
+            causal = {}
+            if "affine_time" in fitted.get(device, {}):
+                calibration = fitted[device]["affine_time"][0]
+                no_bias = GyroCalibration(np.zeros(3), calibration.matrix, calibration.offset_ns)
+                for window_s in (1.0, 2.0, 5.0, 10.0):
+                    estimates = causal_bias_estimates(data, calibration, window_s)
+                    causal[window_s] = (no_bias, estimates)
+            for horizon in horizons:
+                starts, ends = open_loop_windows(data, horizon, max_windows=max_windows)
+                if not len(starts):
+                    continue
+                target = quat_multiply(quat_conjugate(data.opt_q[starts]), data.opt_q[ends])
+                start_ns = data.opt_t[starts]
+                end_ns = data.opt_t[ends]
+                for model, (calibration, _) in models.items():
+                    times = calibration.shifted_times(data.imu_t)
+                    gyro = calibration.apply(data.gyro)
+                    for scheme in ("right", "average", "coning", "rk4"):
+                        predicted = integrate_rotation_many(times, gyro, start_ns, end_ns, scheme)
+                        errors = quat_error_deg(predicted, target)
+                        name = f"{horizon:.2f}s/{model}/{scheme}"
+                        combined[name].extend(errors.tolist())
+                        per_session[f"{session.name}/device{device}/{name}"] = metrics(errors)
+                for window_s, (calibration, estimates) in causal.items():
+                    offset = estimates[starts] @ calibration.matrix.T
+                    times = calibration.shifted_times(data.imu_t)
+                    gyro = calibration.apply(data.gyro)
+                    for scheme in ("average", "coning"):
+                        predicted = integrate_rotation_many(
+                            times, gyro, start_ns, end_ns, scheme, interval_gyro_offset=offset
+                        )
+                        errors = quat_error_deg(predicted, target)
+                        name = f"{horizon:.2f}s/causal{window_s:g}s/{scheme}"
+                        combined[name].extend(errors.tolist())
+                        per_session[f"{session.name}/device{device}/{name}"] = metrics(errors)
+    rows = {}
+    for name, values in combined.items():
+        row = metrics(np.asarray(values))
+        row["within_1deg_pct"] = float(100.0 * np.mean(np.asarray(values) <= 1.0))
+        row["within_5deg_pct"] = float(100.0 * np.mean(np.asarray(values) <= 5.0))
+        rows[name] = row
+    return {"combined": rows, "per_session": per_session}
+
+
+def ahrs_evaluation(sessions: list, fitted: dict[int, dict[str, tuple]], max_windows: int) -> dict:
+    combined = defaultdict(lambda: [[], [], []])
+    configurations = [("baseline", 0.0, 0.0)]
+    configurations += [(f"complementary_g{gain:g}_a{gate:g}", gain, gate)
+                       for gain in (0.1, 0.3, 1.0, 3.0) for gate in (0.5, 1.0)]
+    configurations += [(f"mahony_g{gain:g}", gain, 1.0) for gain in (0.1, 0.5, 1.0, 2.0)]
+    configurations += [(f"madgwick_g{gain:g}", gain, 1.0) for gain in (0.01, 0.05, 0.1, 0.3)]
+    gravity = np.array([0.0, -9.80665, 0.0])
+    world_up = -gravity / np.linalg.norm(gravity)
+    for session in sessions:
+        for device, data in session.devices.items():
+            if "affine_time" not in fitted.get(device, {}):
+                continue
+            calibration = fitted[device]["affine_time"][0]
+            times = calibration.shifted_times(data.imu_t)
+            gyro = calibration.apply(data.gyro)
+            for horizon in (0.16, 0.32, 0.64, 1.0, 2.0):
+                starts, ends = open_loop_windows(data, horizon, max_windows=max_windows)
+                if not len(starts):
+                    continue
+                start_ns = data.opt_t[starts]
+                end_ns = data.opt_t[ends]
+                q0 = data.opt_q[starts]
+                reference = data.opt_q[ends]
+                for name, gain, gate in configurations:
+                    if name == "baseline":
+                        relative = integrate_rotation_many(times, gyro, start_ns, end_ns, "average")
+                        predicted = quat_multiply(q0, relative)
+                    else:
+                        method = name.split("_", 1)[0]
+                        predicted = integrate_ahrs_many(
+                            times, data.accel, gyro, start_ns, end_ns, q0, gravity,
+                            method, gain, gate,
+                        )
+                    errors = orientation_error_components(predicted, reference, world_up)
+                    key = f"{horizon:.2f}s/{name}"
+                    for values, error in zip(combined[key], errors):
+                        values.extend(error.tolist())
+    rows = {}
+    for name, (total, tilt, yaw) in combined.items():
+        rows[name] = {
+            "n": len(total),
+            "rms": metrics(np.asarray(total))["rms"],
+            "p50": metrics(np.asarray(total))["p50"],
+            "p95": metrics(np.asarray(total))["p95"],
+            "tilt_rms": metrics(np.asarray(tilt))["rms"],
+            "yaw_rms": metrics(np.asarray(yaw))["rms"],
+        }
+    return {"combined": rows}
+
+
+def eskf_evaluation(sessions: list, fitted: dict[int, dict[str, tuple]], max_windows: int) -> dict:
+    combined = defaultdict(lambda: [[], [], []])
+    gravity = np.array([0.0, -9.80665, 0.0])
+    world_up = -gravity / np.linalg.norm(gravity)
+    for session in sessions:
+        for device, data in session.devices.items():
+            if "affine_time" not in fitted.get(device, {}):
+                continue
+            calibration = fitted[device]["affine_time"][0]
+            times = calibration.shifted_times(data.imu_t)
+            gyro = calibration.apply(data.gyro)
+            estimates = {
+                "eskf": eskf_bias_estimates(data, calibration, False),
+                "eskf_accel": eskf_bias_estimates(data, calibration, True),
+                "causal10": causal_bias_estimates(data, calibration, 10.0),
+            }
+            for horizon in (0.16, 0.32, 0.64, 1.0, 2.0):
+                starts, ends = open_loop_windows(data, horizon, max_windows=max_windows)
+                if not len(starts):
+                    continue
+                q0 = data.opt_q[starts]
+                reference = data.opt_q[ends]
+                for name in ("fixed", *estimates.keys()):
+                    if name == "fixed":
+                        offset = None
+                    else:
+                        offset = (estimates[name][starts] - calibration.bias) @ calibration.matrix.T
+                    relative = integrate_rotation_many(
+                        times, gyro, data.opt_t[starts], data.opt_t[ends], "average",
+                        interval_gyro_offset=offset,
+                    )
+                    predicted = quat_multiply(q0, relative)
+                    components = orientation_error_components(predicted, reference, world_up)
+                    key = f"{horizon:.2f}s/{name}"
+                    for values, error in zip(combined[key], components):
+                        values.extend(error.tolist())
+    rows = {}
+    for name, (total, tilt, yaw) in combined.items():
+        rows[name] = {
+            "n": len(total), "rms": metrics(np.asarray(total))["rms"],
+            "p50": metrics(np.asarray(total))["p50"], "p95": metrics(np.asarray(total))["p95"],
+            "tilt_rms": metrics(np.asarray(tilt))["rms"], "yaw_rms": metrics(np.asarray(yaw))["rms"],
+        }
+    return {"combined": rows}
+
+
+def startup_bias_evaluation(sessions: list, fitted: dict, max_windows: int) -> dict:
+    combined = defaultdict(list)
+    parameters = {}
+    startup_values = (5.0, 10.0, 20.0, 30.0, 60.0)
+    for session in sessions:
+        for device, data in session.devices.items():
+            if "affine_time" not in fitted.get(device, {}):
+                continue
+            base = fitted[device]["affine_time"][0]
+            models = {"fixed": (base, {})}
+            for startup in startup_values:
+                models[f"startup{startup:g}"] = fit_session_bias(data, base, startup)
+            models["session_oracle"] = fit_session_bias(data, base, None)
+            parameters[f"{session.name}/device{device}"] = {
+                name: info for name, (_, info) in models.items() if name != "fixed"
+            }
+            evaluation_start = data.opt_t[0] + 60_000_000_000
+            pairs = optical_pairs(data)
+            pairs = pairs[data.opt_t[pairs] >= evaluation_start]
+            for name, (calibration, _) in models.items():
+                errors = orientation_errors(data, pairs, calibration, "average")
+                combined[f"short/{name}"].extend(errors.tolist())
+                for horizon in (0.32, 1.0):
+                    starts, ends = open_loop_windows(data, horizon, max_windows=max_windows)
+                    keep = data.opt_t[starts] >= evaluation_start
+                    starts = starts[keep]
+                    ends = ends[keep]
+                    if not len(starts):
+                        continue
+                    target = quat_multiply(quat_conjugate(data.opt_q[starts]), data.opt_q[ends])
+                    predicted = integrate_rotation_many(
+                        calibration.shifted_times(data.imu_t), calibration.apply(data.gyro),
+                        data.opt_t[starts], data.opt_t[ends], "average",
+                    )
+                    errors = quat_error_deg(predicted, target)
+                    combined[f"{horizon:.2f}s/{name}"].extend(errors.tolist())
+    return {
+        "parameters": parameters,
+        "combined": {name: metrics(np.asarray(values)) for name, values in combined.items()},
+        "note": "All variants are evaluated after the same 60 s boundary; session_oracle is non-causal upper bound.",
+    }
+
+
+def ukf_evaluation(sessions: list, fitted: dict, max_windows: int) -> dict:
+    combined = defaultdict(list)
+    for session in sessions:
+        for device, data in session.devices.items():
+            if "affine_time" not in fitted.get(device, {}):
+                continue
+            calibration = fitted[device]["affine_time"][0]
+            times = calibration.shifted_times(data.imu_t)
+            gyro = calibration.apply(data.gyro)
+            estimate = ukf_bias_estimates(data, calibration)
+            for horizon in (0.16, 0.32, 0.64, 1.0, 2.0):
+                starts, ends = open_loop_windows(data, horizon, max_windows=max_windows)
+                if not len(starts):
+                    continue
+                target = quat_multiply(quat_conjugate(data.opt_q[starts]), data.opt_q[ends])
+                for name in ("fixed", "ukf"):
+                    offset = None if name == "fixed" else (
+                        (estimate[starts] - calibration.bias) @ calibration.matrix.T
+                    )
+                    predicted = integrate_rotation_many(
+                        times, gyro, data.opt_t[starts], data.opt_t[ends], "average",
+                        interval_gyro_offset=offset,
+                    )
+                    errors = quat_error_deg(predicted, target)
+                    combined[f"{horizon:.2f}s/{name}"].extend(errors.tolist())
+    return {"combined": {name: metrics(np.asarray(values)) for name, values in combined.items()}}
+
+
+def position_evaluation(sessions: list, fitted: dict[int, dict[str, tuple]], max_windows: int) -> dict:
+    combined = defaultdict(list)
+    gravity = np.array([0.0, -9.80665, 0.0])
+    for session in sessions:
+        for device, data in session.devices.items():
+            if "affine_time" not in fitted.get(device, {}):
+                continue
+            calibration = fitted[device]["affine_time"][0]
+            calibrations = {"raw": identity_calibration(), "gyro": calibration}
+            velocities = {
+                "causal": optical_velocities(data, "linear5"),
+                "oracle": optical_velocities(data, "oracle"),
+            }
+            for horizon in (0.04, 0.08, 0.16, 0.32, 0.64, 1.0):
+                starts, ends = open_loop_windows(
+                    data, horizon, max_windows=max_windows, consensus_only=True
+                )
+                if not len(starts):
+                    continue
+                start_ns = data.opt_t[starts]
+                end_ns = data.opt_t[ends]
+                p0 = data.opt_p[starts]
+                q0 = data.opt_q[starts]
+                reference = data.opt_p[ends]
+                duration_s = (end_ns - start_ns) * 1e-9
+                for velocity_name, all_velocities in velocities.items():
+                    v0 = all_velocities[starts]
+                    for calibration_name, calib in calibrations.items():
+                        times = calib.shifted_times(data.imu_t)
+                        gyro = calib.apply(data.gyro)
+                        for scheme in ("right", "average", "midpoint", "coning"):
+                            result = integrate_motion_many(
+                                times, data.accel, gyro, start_ns, end_ns, p0, v0, q0, gravity, scheme
+                            )
+                            name = f"{horizon:.2f}s/{velocity_name}/{calibration_name}/{scheme}"
+                            combined[name].extend((np.linalg.norm(result.position - reference, axis=1) * 1000.0).tolist())
+                    times = calibration.shifted_times(data.imu_t)
+                    gyro = calibration.apply(data.gyro)
+                    policies = [
+                        ("hold", 0.0, 0.0, False),
+                        ("damp0.10", 0.0, 0.10, False),
+                        ("damp0.20", 0.0, 0.20, False),
+                        ("damp0.35", 0.0, 0.35, False),
+                        ("damp0.35_exact", 0.0, 0.35, True),
+                        ("damp0.70", 0.0, 0.70, False),
+                        ("ins0.5_hold", 0.5, 0.0, False),
+                        ("ins0.5_damp", 0.5, 0.35, False),
+                        ("ins0.5_damp_exact", 0.5, 0.35, True),
+                    ]
+                    for policy, cutoff, tau, exact in policies:
+                        result = integrate_motion_many(
+                            times, data.accel, gyro, start_ns, end_ns, p0, v0, q0, gravity, "midpoint",
+                            damped_from_s=cutoff, damping_tau_s=tau, exact_damping=exact,
+                        )
+                        name = f"{horizon:.2f}s/{velocity_name}/{policy}"
+                        combined[name].extend((np.linalg.norm(result.position - reference, axis=1) * 1000.0).tolist())
+                    constant = p0 + v0 * duration_s[:, None]
+                    name = f"{horizon:.2f}s/{velocity_name}/constant"
+                    combined[name].extend((np.linalg.norm(constant - reference, axis=1) * 1000.0).tolist())
+    rows = {}
+    for name, values in combined.items():
+        row = metrics(np.asarray(values))
+        row["within_10mm_pct"] = float(100.0 * np.mean(np.asarray(values) <= 10.0))
+        row["within_50mm_pct"] = float(100.0 * np.mean(np.asarray(values) <= 50.0))
+        rows[name] = row
+    return {"combined": rows}
+
+
+def velocity_evaluation(sessions: list, fitted: dict[int, dict[str, tuple]], max_windows: int) -> dict:
+    combined = defaultdict(list)
+    gravity = np.array([0.0, -9.80665, 0.0])
+    configurations = [("linear5", None), ("backward2", None), ("quadratic5", None), ("oracle", None)]
+    configurations += [
+        (f"cv_q{q:g}_r{r:g}", (q, r, False))
+        for q in (0.5, 2.0, 8.0, 20.0) for r in (0.001, 0.003, 0.008)
+    ]
+    configurations += [
+        (f"ca_q{q:g}_r{r:g}", (q, r, True))
+        for q in (2.0, 10.0, 50.0) for r in (0.001, 0.003, 0.008)
+    ]
+    for session in sessions:
+        for device, data in session.devices.items():
+            if "affine_time" not in fitted.get(device, {}):
+                continue
+            calibration = fitted[device]["affine_time"][0]
+            times = calibration.shifted_times(data.imu_t)
+            gyro = calibration.apply(data.gyro)
+            velocities = {}
+            for name, parameters in configurations:
+                if parameters is None:
+                    velocities[name] = optical_velocities(data, name)
+                else:
+                    q, r, ca = parameters
+                    velocities[name] = optical_velocity_kalman(data, q, r, ca)
+            for horizon in (0.04, 0.08, 0.16, 0.32, 0.64):
+                starts, ends = open_loop_windows(
+                    data, horizon, max_windows=max_windows, consensus_only=True
+                )
+                if not len(starts):
+                    continue
+                for name, velocity in velocities.items():
+                    v0 = velocity[starts]
+                    for policy, cutoff, tau in (("ins", None, 0.35), ("damp", 0.0, 0.35), ("hybrid", 0.5, 0.35)):
+                        prediction = integrate_motion_many(
+                            times, data.accel, gyro, data.opt_t[starts], data.opt_t[ends],
+                            data.opt_p[starts], v0, data.opt_q[starts], gravity, "midpoint",
+                            damped_from_s=cutoff, damping_tau_s=tau,
+                        ).position
+                        error = np.linalg.norm(prediction - data.opt_p[ends], axis=1) * 1000.0
+                        combined[f"{horizon:.2f}s/{policy}/{name}"].extend(error.tolist())
+    return {"combined": {name: metrics(np.asarray(values)) for name, values in combined.items()}}
+
+
+def policy_evaluation(args, sessions: list, gyro: dict, accel: dict) -> dict:
+    combined = defaultdict(list)
+    gravity = np.array([0.0, -9.80665, 0.0])
+    cutoffs = (0.0, 0.04, 0.08, 0.12, 0.16, 0.24, 0.32, 0.5, 2.0)
+    taus = (0.05, 0.10, 0.20, 0.35, 0.50, 0.70)
+    caps = (0.05, 0.10, 0.15, 0.25)
+    for session in sessions:
+        for device, data in session.devices.items():
+            if device not in gyro or device not in accel:
+                continue
+            gyro_cal = gyro[device]["affine_time"][0]
+            accel_cal = accel[device]["affine"][0]
+            times = gyro_cal.shifted_times(data.imu_t)
+            corrected_gyro = gyro_cal.apply(data.gyro)
+            corrected_accel = accel_cal.apply(data.accel)
+            velocities = {
+                "oracle": optical_velocities(data, "oracle"),
+                "backward2": optical_velocities(data, "backward2"),
+                "quadratic5": optical_velocities(data, "quadratic5"),
+            }
+            for horizon in (0.08, 0.16, 0.32, 0.64, 1.0):
+                starts, ends = open_loop_windows(
+                    data, horizon, max_windows=args.max_windows, consensus_only=True
+                )
+                if not len(starts):
+                    continue
+                start_ns = data.opt_t[starts]
+                end_ns = data.opt_t[ends]
+                duration = (end_ns - start_ns) * 1e-9
+                p0 = data.opt_p[starts]
+                q0 = data.opt_q[starts]
+                reference = data.opt_p[ends]
+                for velocity_name, velocity in velocities.items():
+                    v0 = velocity[starts]
+                    for cutoff in cutoffs:
+                        active_duration = np.minimum(duration, cutoff)
+                        if cutoff == 0.0:
+                            p_cut = p0.copy()
+                            v_cut = v0.copy()
+                        else:
+                            cut_ns = start_ns + np.rint(active_duration * 1e9).astype(np.int64)
+                            result = integrate_motion_many(
+                                times, corrected_accel, corrected_gyro, start_ns, cut_ns,
+                                p0, v0, q0, gravity, "midpoint",
+                            )
+                            p_cut = result.position
+                            v_cut = result.velocity
+                        remaining = np.maximum(0.0, duration - active_duration)
+                        for tau in taus:
+                            travel = tau * (-np.expm1(-remaining / tau))
+                            predicted = p_cut + v_cut * travel[:, None]
+                            for cap in caps:
+                                coasted = predicted.copy()
+                                adaptive = np.clip(np.linalg.norm(v_cut, axis=1) * tau * 0.5, 0.05, cap)
+                                offset = coasted - p_cut
+                                distance = np.linalg.norm(offset, axis=1)
+                                clipped = distance > adaptive
+                                coasted[clipped] = p_cut[clipped] + offset[clipped] * (
+                                    adaptive[clipped] / distance[clipped]
+                                )[:, None]
+                                error = np.linalg.norm(coasted - reference, axis=1) * 1000.0
+                                name = f"{horizon:.2f}s/{velocity_name}/cut{cutoff:g}_tau{tau:g}_cap{cap:g}"
+                                combined[name].extend(error.tolist())
+                    # Existing production shape: uncalibrated sample-end INS,
+                    # discrete damping after 0.2 s, tau=0.2 s, adaptive 15 cm ceiling.
+                    current = integrate_motion_many(
+                        data.imu_t, data.accel, data.gyro, start_ns, end_ns,
+                        p0, v0, q0, gravity, "right", damped_from_s=0.2,
+                        damping_tau_s=0.20, exact_damping=False, coast_limit_m=0.15,
+                    ).position
+                    error = np.linalg.norm(current - reference, axis=1) * 1000.0
+                    combined[f"{horizon:.2f}s/{velocity_name}/current"].extend(error.tolist())
+    return {"combined": {name: metrics(np.asarray(values)) for name, values in combined.items()}}
+
+
+def zupt_evaluation(args, sessions: list, gyro: dict, accel: dict) -> dict:
+    combined = defaultdict(list)
+    gravity = np.array([0.0, -9.80665, 0.0])
+    detectors = [
+        (0.08, 0.02, 0.06), (0.16, 0.01, 0.03), (0.16, 0.02, 0.06),
+        (0.16, 0.04, 0.12), (0.32, 0.02, 0.06), (0.32, 0.04, 0.12),
+    ]
+    for session in sessions:
+        for device, data in session.devices.items():
+            gyro_cal = gyro[device]["affine_time"][0]
+            accel_cal = accel[device]["affine"][0]
+            times = gyro_cal.shifted_times(data.imu_t)
+            corrected_gyro = gyro_cal.apply(data.gyro)
+            corrected_accel = accel_cal.apply(data.accel)
+            masks = {
+                f"w{w:g}_g{g:g}_a{a:g}": stationary_imu_mask(data, w, g, a)
+                for w, g, a in detectors
+            }
+            for horizon in (0.32, 0.64, 1.0):
+                starts, ends = open_loop_windows(
+                    data, horizon, max_windows=args.max_windows, consensus_only=True
+                )
+                if not len(starts):
+                    continue
+                for velocity_name in ("backward2", "oracle"):
+                    velocity = optical_velocities(data, velocity_name)[starts]
+                    for name, mask in masks.items():
+                        for after in (0.0, 0.08, 0.16, 0.24):
+                            prediction = integrate_motion_many(
+                                times, corrected_accel, corrected_gyro, data.opt_t[starts], data.opt_t[ends],
+                                data.opt_p[starts], velocity, data.opt_q[starts], gravity, "midpoint",
+                                damped_from_s=0.24, damping_tau_s=0.10, coast_limit_m=0.05,
+                                stationary_mask=mask, zupt_after_s=after,
+                            ).position
+                            error = np.linalg.norm(prediction - data.opt_p[ends], axis=1) * 1000.0
+                            combined[f"{horizon:.2f}s/{velocity_name}/{name}/after{after:g}"].extend(error.tolist())
+                    prediction = integrate_motion_many(
+                        times, corrected_accel, corrected_gyro, data.opt_t[starts], data.opt_t[ends],
+                        data.opt_p[starts], velocity, data.opt_q[starts], gravity, "midpoint",
+                        damped_from_s=0.24, damping_tau_s=0.10, coast_limit_m=0.05,
+                    ).position
+                    error = np.linalg.norm(prediction - data.opt_p[ends], axis=1) * 1000.0
+                    combined[f"{horizon:.2f}s/{velocity_name}/none"].extend(error.tolist())
+    return {"combined": {name: metrics(np.asarray(values)) for name, values in combined.items()}}
+
+
+def accel_evaluation(sessions: list, gyro: dict, fitted: dict, max_windows: int) -> dict:
+    combined = defaultdict(list)
+    gravity = np.array([0.0, -9.80665, 0.0])
+    for session in sessions:
+        for device, data in session.devices.items():
+            if device not in fitted:
+                continue
+            gyro_cal = gyro[device]["affine_time"][0]
+            models = {"uncalibrated": AccelCalibration(np.zeros(3), np.eye(3))}
+            models.update({name: value for name, (value, _) in fitted[device].items()})
+            for horizon in (0.04, 0.08, 0.16, 0.32, 0.64, 1.0):
+                starts, ends = open_loop_windows(
+                    data, horizon, max_windows=max_windows, consensus_only=True
+                )
+                if not len(starts):
+                    continue
+                for velocity_name in ("linear5", "oracle"):
+                    velocity = optical_velocities(data, velocity_name)[starts]
+                    for model, accel_cal in models.items():
+                        prediction = integrate_motion_many(
+                            gyro_cal.shifted_times(data.imu_t), accel_cal.apply(data.accel),
+                            gyro_cal.apply(data.gyro), data.opt_t[starts], data.opt_t[ends],
+                            data.opt_p[starts], velocity, data.opt_q[starts], gravity, "midpoint",
+                        ).position
+                        error = np.linalg.norm(prediction - data.opt_p[ends], axis=1) * 1000.0
+                        combined[f"{horizon:.2f}s/{velocity_name}/{model}"].extend(error.tolist())
+    return {"combined": {name: metrics(np.asarray(values)) for name, values in combined.items()}}
+
+
+def load_accel_calibrations(path: Path, model_names: list[str]) -> dict[int, dict[str, tuple]]:
+    document = json.loads(path.read_text(encoding="utf-8"))
+    return {
+        int(device): {
+            name: (accel_calibration_from_dict(models[name]), {}) for name in model_names
+        }
+        for device, models in document["parameters"].items()
+    }
+
+
+def calibrate_accel(args) -> dict:
+    train_names = args.train or ["session-20261208-132734", "session-20261208-142102"]
+    validation_names = args.validation or ["session-rawpeak-20261208-170449"]
+    training = [load_session(path) for path in discover_sessions(args.data, train_names)]
+    validation = [load_session(path) for path in discover_sessions(args.data, validation_names)]
+    gyro = load_fitted_calibrations(args.calibration, ["affine_time"])
+    fitted = {}
+    parameters = {}
+    fit_info = {}
+    for device in sorted(gyro):
+        datasets = [session.devices[device] for session in training if device in session.devices]
+        calibration = gyro[device]["affine_time"][0]
+        fitted[device] = fit_accel_models(datasets, calibration, args.max_windows)
+        parameters[str(device)] = {
+            model: value.as_dict() for model, (value, _) in fitted[device].items()
+        }
+        fit_info[str(device)] = {model: info for model, (_, info) in fitted[device].items()}
+    evaluation = accel_evaluation(validation, gyro, fitted, args.max_windows)
+    return {
+        "train_sessions": train_names, "validation_sessions": validation_names,
+        "parameters": parameters, "fit": fit_info,
+        **evaluation,
+    }
+
+
+def learned_training(args) -> dict:
+    from imu_tracking.learned import train_learned
+
+    train_names = args.train or ["session-20261208-132734", "session-20261208-142102"]
+    validation_names = args.validation or ["session-rawpeak-20261208-170449"]
+    training = [load_session(path) for path in discover_sessions(args.data, train_names)]
+    validation = [load_session(path) for path in discover_sessions(args.data, validation_names)]
+    gyro = load_fitted_calibrations(args.calibration, ["affine_time"])
+    return train_learned(training, validation, gyro, args.model_dir, args.epochs)
+
+
+def learned_evaluation(args, sessions) -> dict:
+    from imu_tracking.learned import evaluate_learned
+
+    gyro = load_fitted_calibrations(args.calibration, ["affine_time"])
+    return evaluate_learned(sessions, gyro, args.learned_model)
+
+
+def replay_evaluation(args) -> dict:
+    from imu_tracking.replay import compare_replays
+
+    predictions = {}
+    if not args.prediction:
+        raise SystemExit("replay-metrics requires at least one --prediction label=CSV")
+    for item in args.prediction:
+        name, separator, path = item.partition("=")
+        if not separator:
+            raise SystemExit("--prediction requires label=CSV")
+        predictions[name] = Path(path)
+    session = args.session[0] if args.session and len(args.session) == 1 else None
+    if session is None:
+        raise SystemExit("replay-metrics requires exactly one --session")
+    path = discover_sessions(args.data, [session])[0]
+    return compare_replays(path, predictions)
+
+
+def export_replay_masks(args) -> dict:
+    from imu_tracking.replay import targeted_mask_windows
+
+    if not args.session or len(args.session) != 1 or not args.output:
+        raise SystemExit("export-masks requires one --session and --output")
+    path = discover_sessions(args.data, args.session)[0]
+    windows = targeted_mask_windows(path, args.mask_duration, args.mask_spacing)
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    with args.output.open("w", encoding="utf-8") as stream:
+        stream.write("start_ns,end_ns\n")
+        for start, end in windows:
+            stream.write(f"{start},{end}\n")
+    return {"session": args.session[0], "windows": len(windows), "output": str(args.output)}
+
+
+def compact_result(result: dict) -> dict:
+    if "models" in result:
+        return {
+            "baseline": result.get("baseline"),
+            "models": {name: value["validation"] for name, value in result["models"].items()},
+            "best_model": result.get("best_model"), "runtime_s": result.get("runtime_s"),
+        }
+    if "combined" not in result:
+        return result
+    combined = result["combined"]
+    rows = {}
+    for name, values in combined.items():
+        if name[0].isdigit() or name.endswith("/all") or name.endswith("/consensus") or name.endswith("/fast_consensus"):
+            rows[name] = {key: values.get(key) for key in ("n", "rms", "p50", "p90", "p95")}
+    return {
+        "combined": rows,
+        "parameters": result.get("parameters"),
+        "runtime_s": result.get("runtime_s"),
+    }
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("command", choices=["summary", "orientation", "calibrate", "calibrate-accel", "accel", "horizon", "ahrs", "eskf", "ukf", "startup-bias", "position", "velocity", "policy", "zupt", "learned", "learned-eval", "replay-metrics", "export-masks"])
+    parser.add_argument("--data", type=Path, default=Path("/home/fcrubv-isolate/p3c-cnn-data"))
+    parser.add_argument("--session", action="append", help="session directory name; repeatable, default: all captures")
+    parser.add_argument("--train", action="append", help="calibration training session; repeatable")
+    parser.add_argument("--validation", action="append", help="calibration validation session; repeatable")
+    parser.add_argument("--max-fit-pairs", type=int, default=4000)
+    parser.add_argument("--calibration", type=Path, help="frozen calibration JSON from the calibrate command")
+    parser.add_argument("--accel-calibration", type=Path, help="frozen calibration JSON from calibrate-accel")
+    parser.add_argument("--models", default="affine_time", help="comma-separated fitted models to evaluate")
+    parser.add_argument("--max-windows", type=int, default=2500)
+    parser.add_argument("--model-dir", type=Path, default=Path("build/imu-models"))
+    parser.add_argument("--learned-model", type=Path)
+    parser.add_argument("--epochs", type=int, default=60)
+    parser.add_argument("--prediction", action="append", help="replay prediction CSV as label=path; repeatable")
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--mask-duration", type=float, default=0.32)
+    parser.add_argument("--mask-spacing", type=float, default=4.0)
+    parser.add_argument("--schemes", default="right,left,average,midpoint,coning,rk4")
+    parser.add_argument("--json", type=Path, help="also write the full machine-readable result")
+    args = parser.parse_args()
+    started = time.monotonic()
+    if args.command == "calibrate":
+        result = calibrate(args)
+    elif args.command == "calibrate-accel":
+        if not args.calibration:
+            parser.error("calibrate-accel requires --calibration from gyro calibration")
+        result = calibrate_accel(args)
+    elif args.command == "accel":
+        if not args.calibration or not args.accel_calibration:
+            parser.error("accel requires --calibration and --accel-calibration")
+        paths = discover_sessions(args.data, args.session)
+        sessions = [load_session(path) for path in paths]
+        gyro = load_fitted_calibrations(args.calibration, ["affine_time"])
+        fitted = load_accel_calibrations(args.accel_calibration, ["bias", "scale", "affine"])
+        result = accel_evaluation(sessions, gyro, fitted, args.max_windows)
+    elif args.command == "learned":
+        if not args.calibration or not args.json:
+            parser.error("learned requires --calibration and --json")
+        result = learned_training(args)
+    elif args.command == "learned-eval":
+        if not args.calibration or not args.learned_model:
+            parser.error("learned-eval requires --calibration and --learned-model")
+        paths = discover_sessions(args.data, args.session)
+        sessions = [load_session(path) for path in paths]
+        result = learned_evaluation(args, sessions)
+    elif args.command == "policy":
+        if not args.calibration or not args.accel_calibration:
+            parser.error("policy requires --calibration and --accel-calibration")
+        paths = discover_sessions(args.data, args.session)
+        sessions = [load_session(path) for path in paths]
+        gyro = load_fitted_calibrations(args.calibration, ["affine_time"])
+        accel = load_accel_calibrations(args.accel_calibration, ["affine"])
+        result = policy_evaluation(args, sessions, gyro, accel)
+    elif args.command == "zupt":
+        if not args.calibration or not args.accel_calibration:
+            parser.error("zupt requires --calibration and --accel-calibration")
+        paths = discover_sessions(args.data, args.session)
+        sessions = [load_session(path) for path in paths]
+        gyro = load_fitted_calibrations(args.calibration, ["affine_time"])
+        accel = load_accel_calibrations(args.accel_calibration, ["affine"])
+        result = zupt_evaluation(args, sessions, gyro, accel)
+    elif args.command == "replay-metrics":
+        result = replay_evaluation(args)
+    elif args.command == "export-masks":
+        result = export_replay_masks(args)
+    else:
+        paths = discover_sessions(args.data, args.session)
+        if not paths:
+            parser.error("no sessions with both pose.csv and imu.csv found")
+        sessions = [load_session(path) for path in paths]
+        if args.command == "summary":
+            result = summary(sessions)
+        elif args.command in {"horizon", "ahrs", "eskf", "ukf", "startup-bias", "position", "velocity"}:
+            if not args.calibration:
+                parser.error(f"{args.command} requires --calibration")
+            fitted = load_fitted_calibrations(args.calibration, args.models.split(","))
+            if args.command == "horizon":
+                result = horizon_evaluation(sessions, fitted, args.max_windows)
+            elif args.command == "ahrs":
+                result = ahrs_evaluation(sessions, fitted, args.max_windows)
+            elif args.command == "eskf":
+                result = eskf_evaluation(sessions, fitted, args.max_windows)
+            elif args.command == "ukf":
+                result = ukf_evaluation(sessions, fitted, args.max_windows)
+            elif args.command == "startup-bias":
+                result = startup_bias_evaluation(sessions, fitted, args.max_windows)
+            elif args.command == "position":
+                result = position_evaluation(sessions, fitted, args.max_windows)
+            else:
+                result = velocity_evaluation(sessions, fitted, args.max_windows)
+        elif args.calibration:
+            fitted = load_fitted_calibrations(args.calibration, args.models.split(","))
+            result = evaluate_calibrations(sessions, fitted)
+        else:
+            result = orientation_baseline(sessions, args.schemes.split(","))
+    result["runtime_s"] = time.monotonic() - started
+    text = json.dumps(result, indent=2, ensure_ascii=False)
+    print(json.dumps(compact_result(result) if args.command in {"calibrate", "calibrate-accel", "accel", "horizon", "ahrs", "eskf", "ukf", "startup-bias", "position", "velocity", "policy", "zupt", "learned"} else result, indent=2, ensure_ascii=False))
+    if args.json:
+        args.json.parent.mkdir(parents=True, exist_ok=True)
+        args.json.write_text(text + "\n", encoding="utf-8")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

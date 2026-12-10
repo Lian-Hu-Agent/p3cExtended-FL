@@ -5,6 +5,9 @@ Overview of **recently landed features** alongside **planned features not yet im
 ---
 
 ## 1. Recently Landed
+- **Measured controller IMU calibration (local `monado/0009`)**:
+  - Per-hand robust gyro calibration with online residual-bias estimation, measured left/right sample intervals, and Crystal Light IMU/camera offset seeding.
+  - Deterministic replay now supports calibrated IMU A/B, targeted visual masking, and pre-fusion prediction metrics. Raw-gyro fallback is available in Envision Lab as `PIMAX_CTRL_IMU_CALIBRATED=0`.
 - **Real GitLab Forks (`monado-p-3-c-extended`, `basalt-p-3-c-extended`, `envision-p-3-c-extended`)**:
   - Replaced local `.patch` queues with proper upstream-tracked GitLab forks so `scripts/install.sh` clones pinned fork commits directly and stock Envision users can test via custom profile repo URLs.
 - **Smart Smoothing Stage 1 (`XRT_SMART_SMOOTHING`)**:

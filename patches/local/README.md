@@ -13,7 +13,8 @@ order, and aborts if one does not apply:
 
 ## Consolidated Monado series
 
-The former 57-file Monado series is consolidated into eight patches, applied in
+The former 57-file Monado series is consolidated into eight patches, plus the
+subsequent inertial-calibration patch, applied in
 filename order on top of Monado commit
 `827b103c24f82f45528493396d9b4b3606c4de14`:
 
@@ -27,6 +28,7 @@ filename order on top of Monado commit
 | `0006-hmd-clock-stall-recovery.patch` | Recover HMD tracking after host stalls without accumulating clock offset; includes clock-gate and camera-timestamp regression tests. |
 | `0007-constellation-multiview-recovery.patch` | After a cross-camera seed is refused, jointly optimize both same-exposure views using their native LED correspondences. Supports guarded single-ray recovery without replacing the complete pose history; includes synthetic multi-view tests and raw-IR blobwatch replay. |
 | `0008-constellation-sparse-multiview.patch` | Cache unaccepted 2–3 LED views separately and jointly recover 2+2/2+3 same-exposure candidates when neither camera has an accepted full pose. Extends multi-view recovery without changing the accepted-pose cache or normal single-camera path. |
+| `0009-constellation-calibrated-controller-imu.patch` | Robust per-hand gyro calibration, measured sample intervals, Crystal Light IMU time-offset seed, and deterministic replay prediction/masking instrumentation. `PIMAX_CTRL_IMU_CALIBRATED=0` restores raw gyro; stock profile is unchanged. |
 
 The complete series has been replayed cleanly against the pin above and the
 result verified byte-identical to the verified ported tree.
@@ -130,7 +132,7 @@ calibration evidence and tunables remain applicable.
 ### Envision
 
 The standalone series applies on top of upstream commit `11a288c429d7086350f93014cb15e5f4deb523f7`
-from `DByte308/envision-p-3-c-extended`. These five patches replay every additional
+from `DByte308/envision-p-3-c-extended`. The first five patches replay every additional
 code change needed to reconstruct the UI state previously identified by local
 commit `1783c7c`; the upstream base already includes the Min SLAM landmark-distance
 setting, so that change is not duplicated.
@@ -142,6 +144,7 @@ setting, so that change is not duplicated.
 | `0003` | Replay `469cce0`: add application-wide Simplified Chinese translation, message catalog and translation maintenance updates. |
 | `0004` | Replay `cf7d80c`: add the raw-peak threshold editor to the tracking lab, including its option-list regression test. |
 | `0005` | Replay `17f6b7d`: add the P3P result-cache toggle, register it as a managed environment variable, and cover it with an option-list regression test. |
+| `0006` | Add the default-on `PIMAX_CTRL_IMU_CALIBRATED` controller-IMU calibration switch to Lab, register it as managed, and cover its option-list membership. |
 
 ### Slow path
 
@@ -208,6 +211,7 @@ option.
 | `CONSTELLATION_MULTICAM_JOINT_MAX_REPROJ_PX` | 3 | maximum per-view RMS after joint refinement (0007) |
 | `CONSTELLATION_MULTICAM_JOINT_SPARSE` | 1 | joint recovery when neither camera has an accepted full pose (0008) |
 | `CONSTELLATION_MULTICAM_JOINT_SPARSE_MAX_BLOBS` | 3 | per-view sparse candidate limit (0008; 4 was also replay-tested) |
+| `PIMAX_CTRL_IMU_CALIBRATED` | 1 | measured per-hand gyro bias/affine calibration (0009; 0 = raw IMU; stock ignores it) |
 
 ## Adding a patch
 

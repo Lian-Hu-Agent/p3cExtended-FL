@@ -177,6 +177,7 @@ single-purpose, troubleshooting-free counterparts under
 
 * **Before:** at `CONSTELLATION_MAX_DEAD_RECKON_S` (0.5 s) without an optical fix, `integrateToTimestampHistory` snapped the position back to where it was and zeroed the velocity. A hand that was still moving stopped dead, and the re-acquisition had to correct from that point.
 * **Now (archival `monado/0109`, adjusted by archival `0028`):** the position keeps integrating while the velocity decays as `exp(-t / CONSTELLATION_DEAD_RECKON_DAMP_S)` (current default `0.20 s`), so a short occlusion ends with the hand gliding to a stop instead of hitting a wall. Damping bounds the velocity but not the distance (`v * tau`), so each stale interval captures a speed-adaptive radius: `clamp(speed * tau * 0.5, CONSTELLATION_DEAD_RECKON_MIN_CM, CONSTELLATION_DEAD_RECKON_MAX_CM)`. The defaults are 5–15 cm: at τ=0.20 s, 0.5 m/s may coast 5 cm, 1 m/s 10 cm, and ≥1.5 m/s retains 15 cm. Hitting the bound zeroes the velocity.
+* **Adaptive update (local `0014`):** each stale interval now captures its damping once from its initial speed: below `0.1 m/s` it uses `0.05 s`; otherwise it keeps the configured `0.20 s`. The optical-fix hold remains `0.20 s`, and the distance limit uses the same captured tau. `CONSTELLATION_ADAPTIVE_COAST=0` restores fixed damping. Static-window position RMS improves while the tested dynamic windows retain the fixed-coast trajectory; see the 2026-12-12 results for exact values and limits.
 * **Unchanged:** the tracked bit still clears at the same time, the orientation still integrates the gyro, and the fusion state is not written to by the coasting pose.
 * **Tuning:** `CONSTELLATION_DEAD_RECKON_DAMP_S=0` restores the hard freeze; `CONSTELLATION_DEAD_RECKON_MAX_CM=0` disables the distance bound (not recommended), and `CONSTELLATION_DEAD_RECKON_MIN_CM` changes its lower floor (default 5 cm). All are read once at service start.
 
@@ -241,6 +242,16 @@ single-purpose, troubleshooting-free counterparts under
 
 ---
 
+## Rescue, gyro-noise and adaptive-coast tuning (local `monado/0014`, 2026-12-12)
+
+* **Implementation:** independent rescue now requires 6 final matched blobs; Pimax gyro noise densities are 75% of their former values in production and replay. Each stale interval captures damping once: below 0.1 m/s use 0.05 s, otherwise retain 0.20 s; the 0.20 s optical-fix hold is unchanged and `CONSTELLATION_ADAPTIVE_COAST=0` restores fixed damping.
+* **Recovery:** rescue 5→6 adds 65 right-hand final ticks and reduces total >=200 ms gap time from 64.361039 to 61.962493 s, with IMU candidates unchanged. Raw-peak right-hand coverage is unchanged and the left hand pays 0.039976 s; high motion is unchanged.
+* **Final replay:** natural normal position/rotation RMS become 4.471372 mm / 0.832481°. Static 320 ms, 1.2 s and 1.5 s masked position RMS become 4.199697, 6.244845 and 6.479509 mm. Dynamic target masked rows are identical between adaptive and fixed coast; the final dynamic 142102 position/rotation RMS improves to 24.406329 mm / 0.727391°. Validation normal position and several masked rotation p95 values have small regressions, all tabulated in the results.
+* **Rejected alternatives:** fixed strong damping improves static captures but more than doubles the tested moving-hand error; accelerometer anchors improve static replay but worsen high motion; temporal, robust-PnP and raw-IR split changes have no robust net win. Full finite-grid ranges and negative controls are in [`追踪测试结果.md`](../追踪测试结果.md#web-numeric-20261212).
+* **Verification:** complete 0001–0014 applies in order to the pinned base, the full service and replay build, and `constellation|clock` passes 7/7. Final replay uses unset rescue/noise/adaptive environment variables. Real-headset recovery, noise, static/dynamic occlusion and p95/jitter A/B remain pending.
+
+---
+
 ## Envision tracking-setting consistency (local `envision/0001`–`0007`)
 
 * Driver and Lab defaults now agree: temporal hypotheses `1`, few-point prior `1`, deep-search delay/min-fails `0 ms / 1`. Explicit 200/2 is saved rather than unset. The IMU calibration switch displays the profile-aware default and writes explicit 0/1. Timeout remains 1000 ms by default, with UI range 0–5000 ms and gradual-inflation wording.
@@ -251,7 +262,7 @@ single-purpose, troubleshooting-free counterparts under
 
 ## Offline controller major-scheme exhaustion (2026-12-11)
 
-The final audit covered optical acquisition/recovery, multi-view fusion, two-hand ownership, gyro calibration/integration, AHRS/ESKF/UKF and causal filtering, three/four/five-keyframe Ceres windows, position dead reckoning, learned residuals, clock recovery and reset-output handoff. On the current nine captures, five short captures, deterministic replay and synthetic regressions, no untried data-supported major controller scheme remains. A subsequent failure-driven numeric comparison adopted local `monado/0013`, raising the independent-rescue minimum from 4 to 5 matched blobs. Remaining work includes real-headset A/B and genuinely new failure captures; unbounded grids on the same holdout have no decision value. See the [full exhaustion matrix and reopen conditions](../追踪测试结果.md#major-exhaustion-20261211) and the [rescue numeric results](../追踪测试结果.md#rescue-min-blobs-20261211). Real hardware validation remains pending.
+The final audit covered optical acquisition/recovery, multi-view fusion, two-hand ownership, gyro calibration/integration, AHRS/ESKF/UKF and causal filtering, three/four/five-keyframe Ceres windows, position dead reckoning, learned residuals, clock recovery and reset-output handoff. The later 2026-12-12 pass added explicit finite grids, robust-PnP and raw-IR split experiments and speed-adaptive coast; local `monado/0014` records the adopted rescue/noise/damping values and all cross-session tradeoffs. Remaining work includes real-headset A/B and genuinely new failure captures. See the [2026-12-12 full results](../追踪测试结果.md#web-numeric-20261212) and earlier [exhaustion matrix](../追踪测试结果.md#major-exhaustion-20261211). Real hardware validation remains pending.
 
 ---
 

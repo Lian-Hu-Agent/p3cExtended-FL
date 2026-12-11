@@ -78,6 +78,9 @@ Do **not** set `XRT_COMPOSITOR_DESIRED_MODE`.
 | `CONSTELLATION_DEEP_SEARCH_DELAY_MS` | Delay before deep search after shallow failures | `0 ms` |
 | `CONSTELLATION_DEEP_SEARCH_MIN_FAILS` | Shallow failures before deep search | `1` |
 | `CONSTELLATION_PRIOR_LOST_TIMEOUT_MS` | Optical-fix gap after which per-frame gate-sigma inflation starts; Lab range `0`–`5000 ms`, `0` disables inflation | `1000 ms` |
+| `CONSTELLATION_RESCUE_MIN_FINAL_BLOBS` | Minimum finally reassociated LEDs for independent rescue; ordinary optical paths are unchanged | `6` |
+| `CONSTELLATION_ADAPTIVE_COAST` | Capture coast damping once per stale interval: `0.05 s` below `0.1 m/s`, otherwise the configured `CONSTELLATION_DEAD_RECKON_DAMP_S`; `0` restores fixed damping | `1` |
+| `CONSTELLATION_DEAD_RECKON_DAMP_S` | Base/moving-hand coast time constant; optical-fix hold remains `CONSTELLATION_MAX_DEAD_RECKON_S=0.20 s` | `0.20 s` |
 | `PIMAX_STICK_DEADZONE` | Thumbstick center dead zone (`0`–`50`%) — **Applies live** | `0` |
 | `PIMAX_HAPTIC_INTENSITY` | Controller vibration gain (`0.0` = muted, `1.0` = stock, up to `1.5` = 150%) — **Applies live** | `1.0` |
 | `PIMAX_VOLUME_KEYS` | Use headset volume buttons for system audio volume (`1` / `0`) — **Applies live** | `1` |

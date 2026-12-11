@@ -32,8 +32,9 @@ subsequent numbered fixes, applied in filename order on top of Monado commit
 | `0011-constellation-untrusted-prior-confirmed-recovery.patch` | Apply the same prior-confidence/reset condition to both gyro vetoes, allowing consistent optical recovery after large IMU divergence while retaining all non-IMU safety checks. When acceptance relies on timeout inflation, request fusion reset before handoff so a late divergence reset cannot erase the confirmed exposure; the next exposure completes the fresh fusion handoff. |
 | `0012-pimax-controller-reset-pose-hold.patch` | Cache the latest position-and-orientation-valid controller relation at the application-output boundary. When a fusion reset temporarily produces no relation, hold the last device pose for at most 250 ms with only position/orientation valid bits, zero velocities and no tracked/velocity-valid flags. Live fusion output takes precedence; startup, backwards and expired queries remain invalid. Includes two Rust state-machine regressions. |
 | `0013-constellation-rescue-min-final-blobs.patch` | Raise the independent-rescue post-association minimum from four to five matched blobs. Ordinary optical paths retain their thresholds. Full-chain replay reduced the long-session right-hand total >=200 ms gap time by 5.516665 s and IMU-inconsistent candidates from 8 to 2, with unchanged validation gap counts/times and IMU candidate counts. Explicit `CONSTELLATION_RESCUE_MIN_FINAL_BLOBS=4` restores the former default. |
+| `0014-constellation-adaptive-tracking-tuning.patch` | Raise independent rescue to six final blobs, scale Pimax gyro noise densities by 0.75 in production/replay, and capture speed-adaptive coast damping once per stale interval: 0.05 s below 0.1 m/s, otherwise the configured 0.20 s default. `CONSTELLATION_ADAPTIVE_COAST=0` restores fixed damping. Static and dynamic occlusion replay plus the full-chain build/tests are recorded in `追踪测试结果.md`. |
 
-The complete `0001–0013` series has been applied in order to a clean export of
+The complete `0001–0014` series has been applied in order to a clean export of
 the pin above; the independently applied and built tracker sources match.
 The earlier complete `0001–0012` tree passed the Pimax Rust suite **47/47**,
 including the four `0006` clock tests and the two `0012` reset-hold tests.
@@ -136,7 +137,7 @@ calibration evidence and tunables remain applicable.
 
 | Patch | What it does |
 |---|---|
-| `0028` | Scale the damped-coast distance bound with the velocity captured when tracking goes stale: `clamp(speed * DEAD_RECKON_DAMP_S * 0.5, DEAD_RECKON_MIN_CM, DEAD_RECKON_MAX_CM)`, defaults 5–15 cm. The 06:40 log reached the 0.2 s stale threshold in about 15% of sampled seconds. At the default τ=0.20 s, 0.5 m/s is limited to 5 cm, 1 m/s to 10 cm, and ≥1.5 m/s keeps the old 15 cm ceiling. The limit is captured once, not recomputed from the decaying velocity. |
+| `0028` | Scale the damped-coast distance bound with the velocity captured when tracking goes stale: `clamp(speed * DEAD_RECKON_DAMP_S * 0.5, DEAD_RECKON_MIN_CM, DEAD_RECKON_MAX_CM)`, defaults 5–15 cm. The 06:40 log reached the 0.2 s stale threshold in about 15% of sampled seconds. At the default τ=0.20 s, 0.5 m/s is limited to 5 cm, 1 m/s to 10 cm, and ≥1.5 m/s keeps the old 15 cm ceiling. The limit is captured once, not recomputed from the decaying velocity. Local `0014` additionally captures a speed-selected damping constant once per stale interval: 0.05 s below 0.1 m/s, otherwise the configured base value. |
 
 ### Diagnostics
 
@@ -224,7 +225,8 @@ option.
 | `CONSTELLATION_RESCUE_WEAK_BLOBS` | 6 | run the rescue below this |
 | `CONSTELLATION_RESCUE_MARGIN_PX` | 2 | |
 | `CONSTELLATION_RESCUE_MAX_PER_S` | 20 | |
-| `CONSTELLATION_RESCUE_MIN_FINAL_BLOBS` | 5 | minimum finally reassociated blobs for an independent rescue; 4 restores the former default (0013) |
+| `CONSTELLATION_RESCUE_MIN_FINAL_BLOBS` | 6 | minimum finally reassociated blobs for an independent rescue; 5 restores the previous default (0014), 4 the pre-0013 default |
+| `CONSTELLATION_ADAPTIVE_COAST` | 1 | capture damping once per stale interval: 0.05 s below 0.1 m/s, otherwise `DEAD_RECKON_DAMP_S` (0.20 s); 0 restores fixed damping (0014) |
 | `CONSTELLATION_DEAD_RECKON_MIN_CM` / `_MAX_CM` | 5 / 15 | speed-adaptive coast radius; `_MAX_CM=0` disables the clamp |
 | `CONSTELLATION_RAW_PEAK_THRESHOLD` | 75 | raw-peak fallback pixel threshold (0057); `0` = default |
 | `PIMAX_ROOMMAP_IR_FRAMES` | 0 | IR frame tap (0004) |

@@ -30,12 +30,17 @@ subsequent numbered fixes, applied in filename order on top of Monado commit
 | `0009-constellation-calibrated-controller-imu.patch` | Robust per-hand gyro calibration, measured sample intervals, Crystal Light IMU time-offset seed, and deterministic replay prediction/masking instrumentation. Fixed calibration defaults on for Pimax Extended and off when `upstream`/`stock`/`beyley` is selected; explicit `PIMAX_CTRL_IMU_CALIBRATED=1` enables it in either profile and `0` selects raw gyro. Measured sample intervals do not revert with the profile. |
 | `0010-constellation-prior-lost-timeout.patch` | In `Camera::processSampleFast`, inflate only the per-frame gate sigmas after the optical-fix gap exceeds the configured timeout (`+30°/s`, `+50cm/s`). The IMU vetoes stand down only after rotation sigma exceeds the 10° confidence bound; Ceres covariance is unchanged and timeout does not immediately discard the prior. |
 | `0011-constellation-untrusted-prior-confirmed-recovery.patch` | Apply the same prior-confidence/reset condition to both gyro vetoes, allowing consistent optical recovery after large IMU divergence while retaining all non-IMU safety checks. When acceptance relies on timeout inflation, request fusion reset before handoff so a late divergence reset cannot erase the confirmed exposure; the next exposure completes the fresh fusion handoff. |
+| `0012-pimax-controller-reset-pose-hold.patch` | Cache the latest position-and-orientation-valid controller relation at the application-output boundary. When a fusion reset temporarily produces no relation, hold the last device pose for at most 250 ms with only position/orientation valid bits, zero velocities and no tracked/velocity-valid flags. Live fusion output takes precedence; startup, backwards and expired queries remain invalid. Includes two Rust state-machine regressions. |
 
-The complete series has been applied in order to a clean checkout of the pin above;
-the resulting source tree matched the exported-patch tree used for the full-chain
-build. That build passed `constellation|clock` 7/7, recovery 6 cases/66 assertions,
-and clock 4 cases/26,539 assertions. The new timeout/handoff scenario went from
-15/16 assertions on the unfixed runtime to 18/18 after the fix.
+The complete `0001–0012` series has been applied in order to a clean export of the
+pin above. The clean full-chain tree passed the Pimax Rust suite **47/47**,
+including the four `0006` clock tests and the two new `0012` reset-hold tests. The
+`0012` controller source also matched the shared-tree source used to rebuild
+`monado-service` and pass `constellation|clock` 7/7.
+
+The earlier full-chain `0001–0011` C++ build passed recovery 6 cases/66 assertions,
+clock 4 cases/26,539 assertions, and `constellation|clock` 7/7. The timeout/handoff
+scenario went from 15/16 assertions on the unfixed runtime to 18/18 after the fix.
 
 This full-chain verification is separate from the shared `src/monado` development
 checkout: the 2026-12-11 audit found three files there still missing `0006`. M3 did
@@ -245,10 +250,18 @@ option.
 
 - Two hands close together: the same blob set can still be read as the other
   hand's pose rotated ~180° (1–13 cm while tracking, up to 9–144 cm on
-  re-acquisition).
-- Large motion: `Held solve` can still stall for tens of seconds (measured
-  30–72 s) because `agrees` compares in world space at 5 cm / 5°, which a moving
-  hand never satisfies.
-- Fusion reset without a pose: the driver returns zeros and apps hide the
-  controller (`PimaxController::get_tracked_pose`).
-- Right-hand gyro occasionally reports ~275 °/s while still.
+  re-acquisition). The current nine captures have no sustained close/same-orientation
+  sequence (only one isolated exposure), so joint blob-swap arbitration needs a
+  targeted raw-IR + dual-IMU capture before it can be enabled safely.
+- Large motion: `Held solve` historically stalled for tens of seconds (measured
+  30–72 s) because `agrees` compared in world space at 5 cm / 5°. The current code
+  adds elapsed-time motion allowance and optional IMU-rotation compensation; the
+  compensation remains off by default after replay showed no stable coverage win.
+  Long real-headset stalls still need verification against this current state.
+- Fusion reset without a pose is covered by current `0012`: the application-output
+  boundary holds the last valid device pose for at most 250 ms without tracked or
+  velocity flags. Real-headset application visibility during the handoff remains
+  a validation item.
+- Right-hand gyro occasionally reported ~275 °/s while still in an older log.
+  None of the nine current captures reproduces an isolated >100 °/s sample between
+  two <15 °/s samples; causal median/mean/EMA filtering was tested and not adopted.

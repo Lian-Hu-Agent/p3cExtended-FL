@@ -1,0 +1,207 @@
+diff --git a/src/xrt/drivers/pimax_p3c/src/device/controller/mod.rs b/src/xrt/drivers/pimax_p3c/src/device/controller/mod.rs
+index f7de203..a4510cb 100644
+--- a/src/xrt/drivers/pimax_p3c/src/device/controller/mod.rs
++++ b/src/xrt/drivers/pimax_p3c/src/device/controller/mod.rs
+@@ -5,15 +5,60 @@ use crate::device::constellation::Hand;
+ use crate::device::tracking::{ControllerHapticFrame, Tracking};
+ use crate::util::set_str;
+ 
+-use std::sync::Arc;
++use std::sync::{Arc, Mutex};
+ use monado_sys::{
+     m_relation_chain_push_pose, m_relation_chain_push_relation, m_relation_chain_resolve,
+     u_device_populate_function_pointers, xrt_device, xrt_device_name, xrt_device_type,
+     xrt_input_name, xrt_output, xrt_output_name, xrt_output_value, xrt_output_value_type,
+     xrt_pose, xrt_quat, xrt_relation_chain, xrt_result, xrt_result_t, xrt_space_relation,
+-    xrt_tracking_origin, xrt_vec3,
++    xrt_space_relation_flags, xrt_tracking_origin, xrt_vec3,
+ };
+ 
++const RESET_POSE_HOLD_NS: i64 = 250_000_000;
++
++#[derive(Clone, Copy)]
++struct CachedControllerPose {
++    timestamp_ns: i64,
++    relation: xrt_space_relation,
++}
++
++fn select_controller_relation(
++    current: Option<xrt_space_relation>,
++    cache: &mut Option<CachedControllerPose>,
++    at_ns: i64,
++    hold_ns: i64,
++) -> xrt_space_relation {
++    let valid = xrt_space_relation_flags::XRT_SPACE_RELATION_ORIENTATION_VALID_BIT
++        | xrt_space_relation_flags::XRT_SPACE_RELATION_POSITION_VALID_BIT;
++    if let Some(relation) = current {
++        if relation.relation_flags.0 != 0 {
++            if relation.relation_flags & valid == valid
++                && cache.as_ref().map_or(true, |cached| at_ns >= cached.timestamp_ns)
++            {
++                *cache = Some(CachedControllerPose {
++                    timestamp_ns: at_ns,
++                    relation,
++                });
++            }
++            return relation;
++        }
++    }
++
++    let Some(cached) = *cache else {
++        return xrt_space_relation::default();
++    };
++    let age_ns = at_ns.saturating_sub(cached.timestamp_ns);
++    if hold_ns <= 0 || age_ns < 0 || age_ns > hold_ns {
++        return xrt_space_relation::default();
++    }
++
++    let mut relation = cached.relation;
++    relation.relation_flags &= valid;
++    relation.linear_velocity = xrt_vec3::default();
++    relation.angular_velocity = xrt_vec3::default();
++    relation
++}
++
+ #[repr(C)]
+ pub struct PimaxController {
+     base: xrt_device, // must be first
+@@ -22,6 +67,7 @@ pub struct PimaxController {
+     hand: Hand,
+     tracking: Arc<Tracking>,
+     anchor: Option<Arc<Anchor>>,
++    pose_cache: Mutex<Option<CachedControllerPose>>,
+ }
+ 
+ impl PimaxController {
+@@ -39,6 +85,7 @@ impl PimaxController {
+             hand,
+             tracking,
+             anchor,
++            pose_cache: Mutex::new(None),
+         });
+ 
+         for (input, name) in me.inputs.iter_mut().zip(inputs::names(hand)) {
+@@ -244,13 +291,14 @@ unsafe extern "C" fn get_tracked_pose(
+         return xrt_result::XRT_ERROR_INPUT_UNSUPPORTED;
+     }
+     let me = unsafe { &*(xdev as *const PimaxController) };
+-    // Nothing valid until the tracker has seen the controller; apps show it hidden.
+-    let mut relation = me
++    let current = me
+         .tracking
+         .constellation
+         .get()
+-        .and_then(|c| c.get_pose(me.hand, at_ns))
+-        .unwrap_or_default();
++        .and_then(|c| c.get_pose(me.hand, at_ns));
++    let mut cache = me.pose_cache.lock().unwrap();
++    let mut relation = select_controller_relation(current, &mut cache, at_ns, RESET_POSE_HOLD_NS);
++    drop(cache);
+     if relation.relation_flags.0 != 0 {
+         let grip = matches!(
+             name,
+@@ -369,7 +417,103 @@ fn pose_offsets(hand: Hand) -> &'static PoseOffsets {
+ 
+ #[cfg(test)]
+ mod tests {
+-    use super::scale_haptic_amplitude;
++    use super::{scale_haptic_amplitude, select_controller_relation, CachedControllerPose, RESET_POSE_HOLD_NS};
++    use monado_sys::{xrt_space_relation, xrt_space_relation_flags};
++
++    fn test_relation(position_x: f32) -> xrt_space_relation {
++        let mut relation = xrt_space_relation::default();
++        relation.relation_flags = xrt_space_relation_flags::XRT_SPACE_RELATION_ORIENTATION_VALID_BIT
++            | xrt_space_relation_flags::XRT_SPACE_RELATION_POSITION_VALID_BIT
++            | xrt_space_relation_flags::XRT_SPACE_RELATION_ORIENTATION_TRACKED_BIT
++            | xrt_space_relation_flags::XRT_SPACE_RELATION_POSITION_TRACKED_BIT
++            | xrt_space_relation_flags::XRT_SPACE_RELATION_LINEAR_VELOCITY_VALID_BIT
++            | xrt_space_relation_flags::XRT_SPACE_RELATION_ANGULAR_VELOCITY_VALID_BIT;
++        relation.pose.orientation.w = 1.0;
++        relation.pose.position.x = position_x;
++        relation.linear_velocity.x = 3.0;
++        relation.angular_velocity.y = 4.0;
++        relation
++    }
++
++    #[test]
++    fn reset_pose_hold_bridges_empty_output_and_yields_to_live_pose() {
++        let mut cache = None;
++        let base_ns = 1_000_000_000;
++        let live = select_controller_relation(
++            Some(test_relation(1.0)),
++            &mut cache,
++            base_ns,
++            RESET_POSE_HOLD_NS,
++        );
++        assert_eq!(live.pose.position.x, 1.0);
++
++        let held = select_controller_relation(None, &mut cache, base_ns + 40_000_000, RESET_POSE_HOLD_NS);
++        let valid = xrt_space_relation_flags::XRT_SPACE_RELATION_ORIENTATION_VALID_BIT
++            | xrt_space_relation_flags::XRT_SPACE_RELATION_POSITION_VALID_BIT;
++        assert_eq!(held.pose.position.x, 1.0);
++        assert_eq!(held.pose.orientation.w, 1.0);
++        assert_eq!(held.relation_flags.0, valid.0);
++        assert_eq!(held.linear_velocity.x, 0.0);
++        assert_eq!(held.angular_velocity.y, 0.0);
++
++        let live = select_controller_relation(
++            Some(test_relation(2.0)),
++            &mut cache,
++            base_ns + 80_000_000,
++            RESET_POSE_HOLD_NS,
++        );
++        assert_eq!(live.pose.position.x, 2.0);
++        assert_eq!(live.relation_flags.0, test_relation(2.0).relation_flags.0);
++        let held = select_controller_relation(None, &mut cache, base_ns + 120_000_000, RESET_POSE_HOLD_NS);
++        assert_eq!(held.pose.position.x, 2.0);
++    }
++
++    #[test]
++    fn reset_pose_hold_rejects_startup_backwards_and_expired_queries() {
++        let mut cache: Option<CachedControllerPose> = None;
++        let base_ns = 1_000_000_000;
++        assert_eq!(
++            select_controller_relation(None, &mut cache, base_ns, RESET_POSE_HOLD_NS)
++                .relation_flags
++                .0,
++            0
++        );
++        select_controller_relation(
++            Some(test_relation(1.0)),
++            &mut cache,
++            base_ns,
++            RESET_POSE_HOLD_NS,
++        );
++        assert_eq!(
++            select_controller_relation(None, &mut cache, base_ns - 1, RESET_POSE_HOLD_NS)
++                .relation_flags
++                .0,
++            0
++        );
++        assert_eq!(
++            select_controller_relation(None, &mut cache, base_ns + 1, 0)
++                .relation_flags
++                .0,
++            0
++        );
++        assert_ne!(
++            select_controller_relation(None, &mut cache, base_ns + RESET_POSE_HOLD_NS, RESET_POSE_HOLD_NS)
++                .relation_flags
++                .0,
++            0
++        );
++        assert_eq!(
++            select_controller_relation(
++                None,
++                &mut cache,
++                base_ns + RESET_POSE_HOLD_NS + 1,
++                RESET_POSE_HOLD_NS,
++            )
++            .relation_flags
++            .0,
++            0
++        );
++    }
+ 
+     #[test]
+     fn scale_haptic_amplitude_behaviour() {

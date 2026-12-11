@@ -197,7 +197,7 @@ single-purpose, troubleshooting-free counterparts under
 * **Data separation:** Fits used only `session-20261208-132734` and `142102`. `session-rawpeak-20261208-170449` was validation; `142921` and the five `live-ab-20261209` captures were not fit inputs. However, `142921` subsequently participated in multiple accept/reject comparisons, so it is holdout evidence rather than a fresh final independent acceptance set. Optical poses are the reference, not an independent motion-capture ground truth.
 * **Short-interval validation:** On 3,441 mutually consistent two-camera pairs, calibrated average integration reduced rotation RMS from `0.982°` to `0.595°`; on 377 fast-motion pairs from `2.528°` to `1.166°`. The frozen model reduced the holdout session's fast-pair RMS from `0.780°` to `0.599°`.
 * **End-to-end deterministic replay:** With the production noise model and 12 targeted visual-occlusion windows, 384 masked predictions changed from `4.963 mm / 0.791°` RMS to `4.525 mm / 0.751°`; 11,062 normal quality-matched predictions changed from `0.869°` to `0.852°` rotation RMS. Both runs accepted exactly 58,387 optical rows. Masked rotation p95 was not uniformly better (`1.463°` → `1.512°` aggregate), so a live A/B remains necessary.
-* **Not enabled:** Higher-order integrators were negligible after calibration; AHRS, local/startup bias fitting, ZUPT and learned residual models did not show robust cross-session gains. Final corrected ESKF/UKF validation still did not win; holdout had some long-horizon RMS improvements but slightly worse 1 s p95. Neither filter entered the runtime. Accelerometer affine calibration improved pure INS but not enough to replace the bounded damped coast. See [`追踪测试结果.md`](../追踪测试结果.md) for every final validation/holdout value and the `--max-windows 600/500` reproduction commands.
+* **Not enabled:** Higher-order integrators were negligible after calibration; AHRS, local/startup bias fitting, ZUPT and learned residual models did not show robust cross-session gains. Final corrected ESKF/UKF validation still did not win; holdout had some long-horizon RMS improvements but slightly worse 1 s p95. Neither filter entered the runtime. Causal median, moving-average and exponential gyro low-pass filters also lost the validation fast-motion and open-loop RMS comparisons, with no stable holdout/short-capture win for the median variant. Increasing the Ceres sliding window from three to four or five keyframes kept optical acceptance byte-identical but worsened normal and masked fusion RMS and increased replay wall time, so three remains the default. Accelerometer affine calibration improved pure INS but not enough to replace the bounded damped coast. See [`追踪测试结果.md`](../追踪测试结果.md) for every final validation/holdout value and the `--max-windows 600/500` reproduction commands.
 * **Tooling verification:** Final IMU Python tests are 19/19 with `py_compile` passing. These are implementation handoff results, not tests rerun by the documentation audit.
 
 ---
@@ -213,11 +213,35 @@ single-purpose, troubleshooting-free counterparts under
 
 ---
 
+## Cross-model tie arbitration experiment (rejected, no local patch)
+
+* A temporary, default-off 1/2 px tie refusal was added to `cross_model_refuses`, initially requiring equal locked-LED counts and finite RMS. On high-motion replay every trigger was a 50.00 px visibility penalty on both models; accepted rows fell from 4,281 to 4,279 without changing final ticks, gaps or IMU-inconsistent candidates.
+* Requiring both models to satisfy the existing 7 px reprojection limit removed all tie events on both high-motion and raw-peak captures. Their 0/2 px accepted CSVs were byte-identical; raw-peak retained 21,477 accepted rows and the same four right-hand IMU-inconsistent candidates in both runs.
+* With no real quality-qualified tie to improve, a synthetic tie would not establish a production benefit. The experiment and its environment variable were fully removed, no `0013` or Lab item was created, and the restored build passed `constellation|clock` 7/7. A continuous close/same-orientation raw-IR + dual-IMU capture is still required before joint blob-swap arbitration can be evaluated.
+
+---
+
+## Fusion-reset controller output hold (local `monado/0012`, 2026-12-11)
+
+* **The hole:** `Device::resetLocked()` clears both relation histories and the latest solve/dead-reckon state. Until fresh optical input reaches fusion, `Slot::get_pose()` returns `None` and `PimaxController::get_tracked_pose` emits a zero relation, so applications lose the controller pose during the recovery handoff.
+* **Output-only hold:** Each controller caches its latest relation with both position and orientation valid, before grip/aim offsets and anchor application. Only an otherwise-empty output uses that cache, for at most 250 ms. Tracker priors and Ceres never read it.
+* **Honesty and recovery:** The held relation keeps only position/orientation valid bits; tracked and velocity-valid flags are cleared and linear/angular velocities are zeroed. Any live non-empty relation is returned unchanged and a fully valid live relation refreshes the cache. Startup, backwards-time and expired queries remain invalid.
+* **Verification:** Two Rust regressions cover reset hold, live recovery, flag/velocity clearing, disabled/expired hold and timestamp ordering. The shared tree passed 43/43 Rust tests and `constellation|clock` 7/7; the clean pinned tree with all `0001–0012` applied passed 47/47 Rust tests. Real-headset application visibility and recovery feel during the 250 ms handoff remain to be checked.
+* **Configuration:** Fixed internal handoff behavior; no environment variable or Lab item was added.
+
+---
+
 ## Envision tracking-setting consistency (local `envision/0001`–`0007`)
 
 * Driver and Lab defaults now agree: temporal hypotheses `1`, few-point prior `1`, deep-search delay/min-fails `0 ms / 1`. Explicit 200/2 is saved rather than unset. The IMU calibration switch displays the profile-aware default and writes explicit 0/1. Timeout remains 1000 ms by default, with UI range 0–5000 ms and gradual-inflation wording.
 * Effective environment precedence is selected profile > global preferences/Lab > inherited session. Existing managed profile overrides stay visible and deletable; adding/editing them generically is blocked. Remove a profile override before managing the value globally. Every Lab key is automatically managed/audited.
 * The final `0001–0007` series was checked and actually applied on `11a288c429d7086350f93014cb15e5f4deb523f7`; tree `4ba48d81a957625dd9aee29e0923fd152a5e37ac` matched the source tested by direct `cargo test --offline` 37/37. The later IMU-only R2 change did not rerun Envision. No new runtime feature or Lab item was added.
+
+---
+
+## Offline controller major-scheme exhaustion (2026-12-11)
+
+The final audit covered optical acquisition/recovery, multi-view fusion, two-hand ownership, gyro calibration/integration, AHRS/ESKF/UKF and causal filtering, three/four/five-keyframe Ceres windows, position dead reckoning, learned residuals, clock recovery and reset-output handoff. On the current nine captures, five short captures, deterministic replay and synthetic regressions, no untried data-supported major controller scheme remains. Remaining work requires real-headset A/B or a genuinely new failure capture; more grids on the same holdout have no decision value. See the [full exhaustion matrix and reopen conditions](../追踪测试结果.md#major-exhaustion-20261211). Real hardware validation remains pending.
 
 ---
 

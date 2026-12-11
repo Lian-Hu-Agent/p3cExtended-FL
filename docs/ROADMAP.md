@@ -3,8 +3,8 @@
 Open work, roughly in priority order. Status of every feature: [FEATURES.md](FEATURES.md).
 
 ## 1. Tracking
-- **Controller offline major-scheme exhaustion audit:** complete. No untried, data-supported major controller-tracking scheme remains on the current captures; see [the exhaustion matrix](../追踪测试结果.md#major-exhaustion-20261211). Continue only with hardware validation or genuinely new failure captures, rather than more parameter grids on the same holdout.
-- **Real-headset controller A/B:** verify calibrated gyro p95/jitter, fast swings, long-occlusion recovery and subsequent fusion, `0012` application visibility, close hands, and host-stall/USB catch-up. Offline replay does not replace these checks.
+- **Controller offline major-scheme exhaustion audit:** complete. No untried, data-supported major controller-tracking scheme remains on the current captures; see [the exhaustion matrix](../追踪测试结果.md#major-exhaustion-20261211). A subsequent targeted numeric A/B adopted local `monado/0013` (independent-rescue minimum 5 matched blobs); continue with measured failure-driven comparisons rather than unbounded grids on the same holdout.
+- **Real-headset controller A/B:** verify calibrated gyro p95/jitter, fast swings, long-occlusion recovery and subsequent fusion, `0012` application visibility, rescue minimum 4 versus 5 blobs, close hands, and host-stall/USB catch-up. Offline replay does not replace these checks.
 - **Verify `patch` optical flow + C4 multi-camera seeding on long play sessions** (`monado/0093`, `basalt/0004`).
 - **Controllers held close together with identical orientation:** "nearest device first" blob priority still breaks most ties. A guarded 1/2 px cross-model tie-rejection experiment was rejected: ungated hits were all 50 px visibility penalties, while quality-gated replay had zero ties and byte-identical acceptance. The current nine captures contain no sustained target sequence (only one isolated exposure), so collect a continuous raw-IR + dual-IMU repro before evaluating joint blob-swap arbitration again.
 

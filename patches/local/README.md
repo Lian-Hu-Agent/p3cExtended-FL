@@ -31,12 +31,16 @@ subsequent numbered fixes, applied in filename order on top of Monado commit
 | `0010-constellation-prior-lost-timeout.patch` | In `Camera::processSampleFast`, inflate only the per-frame gate sigmas after the optical-fix gap exceeds the configured timeout (`+30°/s`, `+50cm/s`). The IMU vetoes stand down only after rotation sigma exceeds the 10° confidence bound; Ceres covariance is unchanged and timeout does not immediately discard the prior. |
 | `0011-constellation-untrusted-prior-confirmed-recovery.patch` | Apply the same prior-confidence/reset condition to both gyro vetoes, allowing consistent optical recovery after large IMU divergence while retaining all non-IMU safety checks. When acceptance relies on timeout inflation, request fusion reset before handoff so a late divergence reset cannot erase the confirmed exposure; the next exposure completes the fresh fusion handoff. |
 | `0012-pimax-controller-reset-pose-hold.patch` | Cache the latest position-and-orientation-valid controller relation at the application-output boundary. When a fusion reset temporarily produces no relation, hold the last device pose for at most 250 ms with only position/orientation valid bits, zero velocities and no tracked/velocity-valid flags. Live fusion output takes precedence; startup, backwards and expired queries remain invalid. Includes two Rust state-machine regressions. |
+| `0013-constellation-rescue-min-final-blobs.patch` | Raise the independent-rescue post-association minimum from four to five matched blobs. Ordinary optical paths retain their thresholds. Full-chain replay reduced the long-session right-hand total >=200 ms gap time by 5.516665 s and IMU-inconsistent candidates from 8 to 2, with unchanged validation gap counts/times and IMU candidate counts. Explicit `CONSTELLATION_RESCUE_MIN_FINAL_BLOBS=4` restores the former default. |
 
-The complete `0001–0012` series has been applied in order to a clean export of the
-pin above. The clean full-chain tree passed the Pimax Rust suite **47/47**,
-including the four `0006` clock tests and the two new `0012` reset-hold tests. The
-`0012` controller source also matched the shared-tree source used to rebuild
-`monado-service` and pass `constellation|clock` 7/7.
+The complete `0001–0013` series has been applied in order to a clean export of
+the pin above; the independently applied and built tracker sources match.
+The earlier complete `0001–0012` tree passed the Pimax Rust suite **47/47**,
+including the four `0006` clock tests and the two `0012` reset-hold tests.
+`0013` changes only an existing C++ numeric default, not the Rust sources.
+The `0012` controller source also matched the shared-tree source used to rebuild
+`monado-service` and pass `constellation|clock` 7/7. The final `0013` C++
+service/build/test and replay evidence is recorded in `追踪测试结果.md`.
 
 The earlier full-chain `0001–0011` C++ build passed recovery 6 cases/66 assertions,
 clock 4 cases/26,539 assertions, and `constellation|clock` 7/7. The timeout/handoff
@@ -220,6 +224,7 @@ option.
 | `CONSTELLATION_RESCUE_WEAK_BLOBS` | 6 | run the rescue below this |
 | `CONSTELLATION_RESCUE_MARGIN_PX` | 2 | |
 | `CONSTELLATION_RESCUE_MAX_PER_S` | 20 | |
+| `CONSTELLATION_RESCUE_MIN_FINAL_BLOBS` | 5 | minimum finally reassociated blobs for an independent rescue; 4 restores the former default (0013) |
 | `CONSTELLATION_DEAD_RECKON_MIN_CM` / `_MAX_CM` | 5 / 15 | speed-adaptive coast radius; `_MAX_CM=0` disables the clamp |
 | `CONSTELLATION_RAW_PEAK_THRESHOLD` | 75 | raw-peak fallback pixel threshold (0057); `0` = default |
 | `PIMAX_ROOMMAP_IR_FRAMES` | 0 | IR frame tap (0004) |

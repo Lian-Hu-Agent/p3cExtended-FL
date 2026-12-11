@@ -10,7 +10,7 @@ Status: **done** = works and verified in the headset; **built** = code exists, n
 
 > **Patch-number note:** references such as `monado/0067`, `envision/0032`, or a bare
 > historical patch number are archival pre-consolidation IDs, not current
-> `patches/local/` filenames. Entries explicitly marked local `monado/0009`–`0012`
+> `patches/local/` filenames. Entries explicitly marked local `monado/0009`–`0013`
 > or local `envision/0001`–`0007` use the current series. See the
 > [current local patch index](../patches/local/README.md).
 
@@ -96,6 +96,7 @@ Why it matters: lens IPD wrong → blur, a small sweet spot, eye strain; render 
 | Per-hand controller IMU calibration | **built; offline/replay verified** (current local `monado/0009`): robust multi-camera gyro bias + affine matrix, measured per-hand sample intervals and Crystal Light time-offset seed; profile-aware default and raw-gyro fallback in Envision Lab. Current implementation regressions are Python 19/19 and Envision 37/37; live headset A/B is still required |
 | Long-occlusion confirmed optical recovery | **built; offline regression verified** (current local `monado/0010`–`0011`): gradual per-frame gate-sigma inflation, untrusted-prior veto stand-down, and pre-handoff fusion reset. Full-chain CTest 7/7; real recovery latency, fusion output and safety A/B remain pending |
 | Fusion-reset controller output hold | **built; state-machine and full-chain regression verified** (current local `monado/0012`): last valid device pose is held for at most 250 ms only when reset output is empty, with tracked/velocity flags cleared and velocities zeroed. Clean full-chain Rust 47/47; real application visibility and handoff feel remain pending |
+| Independent-rescue minimum matched blobs | **built; replay and full-chain regression verified** (current local `monado/0013`): existing minimum raised from 4 to 5, with explicit `CONSTELLATION_RESCUE_MIN_FINAL_BLOBS=4` fallback. Long-session right-hand total >=200 ms gap time fell by 5.516665 s and IMU-inconsistent candidates from 8 to 2; validation gap counts/times were unchanged. Full-chain `constellation\|clock` 7/7; real 4/5 rescue A/B and p95/jitter remain pending |
 
 ## Tracking (2026-12-02)
 | Item | Status |

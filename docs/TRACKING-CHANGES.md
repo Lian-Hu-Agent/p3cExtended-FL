@@ -217,7 +217,7 @@ single-purpose, troubleshooting-free counterparts under
 
 * A temporary, default-off 1/2 px tie refusal was added to `cross_model_refuses`, initially requiring equal locked-LED counts and finite RMS. On high-motion replay every trigger was a 50.00 px visibility penalty on both models; accepted rows fell from 4,281 to 4,279 without changing final ticks, gaps or IMU-inconsistent candidates.
 * Requiring both models to satisfy the existing 7 px reprojection limit removed all tie events on both high-motion and raw-peak captures. Their 0/2 px accepted CSVs were byte-identical; raw-peak retained 21,477 accepted rows and the same four right-hand IMU-inconsistent candidates in both runs.
-* With no real quality-qualified tie to improve, a synthetic tie would not establish a production benefit. The experiment and its environment variable were fully removed, no `0013` or Lab item was created, and the restored build passed `constellation|clock` 7/7. A continuous close/same-orientation raw-IR + dual-IMU capture is still required before joint blob-swap arbitration can be evaluated.
+* With no real quality-qualified tie to improve, a synthetic tie would not establish a production benefit. The experiment and its environment variable were fully removed, without creating a patch or Lab item, and the restored build passed `constellation|clock` 7/7. The later local `0013` is an independent rescue minimum-blob numeric adjustment, not this rejected experiment. A continuous close/same-orientation raw-IR + dual-IMU capture is still required before joint blob-swap arbitration can be evaluated.
 
 ---
 
@@ -231,6 +231,16 @@ single-purpose, troubleshooting-free counterparts under
 
 ---
 
+## Independent-rescue minimum matched blobs (local `monado/0013`, 2026-12-11)
+
+* **Numeric change:** `CONSTELLATION_RESCUE_MIN_FINAL_BLOBS` now defaults to **5** matched blobs after independent-rescue reassociation, raised from 4. Ordinary optical and few-point paths retain their existing thresholds; explicit `4` restores the former default. No new environment variable or Lab item was added.
+* **Long-session replay:** Right-hand >=200 ms total gap time fell from `69.877704` to `64.361039 s`, final ticks rose from `15,160` to `15,307`, and left/right IMU-inconsistent candidates fell from `0/8` to `0/2`. Quality-matched rotation RMS improved slightly from `0.848371` to `0.847603°`; p95 increased slightly from `1.519782` to `1.521452°`.
+* **Maximum-gap explanation:** The right-hand maximum increased from `4.837069` to `8.274990 s` because a 4-blob erroneous intermediate rescue was removed. Both variants later accepted the same pose at the same timestamp. The removed excursion rotated `173.991600°` while the gyro measured `61.716903°`, then rotated back `161.147066°` versus `38.536704°` of gyro motion.
+* **Validation and tradeoff:** Raw-peak validation kept left/right gap counts `44/111`, total gap times `31.620968/61.682922 s`, maximum gaps and `0/4` IMU candidates unchanged; rotation RMS improved slightly. High-motion final ticks, gaps and IMU candidates also stayed unchanged, while all-sample left-hand RMS had a small degradation. Full tables and sample counts are in [`追踪测试结果.md`](../追踪测试结果.md#rescue-min-blobs-20261211).
+* **Verification and limits:** Complete `0001–0013` applied in order, the full-chain service built, and `constellation|clock` passed 7/7. A final replay with rescue/timeout environment overrides removed was byte-identical to the explicit 5-blob candidate for both accepted and prediction CSVs. Real-headset 4/5 rescue A/B, fused output, long-occlusion recovery and jitter/p95 remain pending.
+
+---
+
 ## Envision tracking-setting consistency (local `envision/0001`–`0007`)
 
 * Driver and Lab defaults now agree: temporal hypotheses `1`, few-point prior `1`, deep-search delay/min-fails `0 ms / 1`. Explicit 200/2 is saved rather than unset. The IMU calibration switch displays the profile-aware default and writes explicit 0/1. Timeout remains 1000 ms by default, with UI range 0–5000 ms and gradual-inflation wording.
@@ -241,7 +251,7 @@ single-purpose, troubleshooting-free counterparts under
 
 ## Offline controller major-scheme exhaustion (2026-12-11)
 
-The final audit covered optical acquisition/recovery, multi-view fusion, two-hand ownership, gyro calibration/integration, AHRS/ESKF/UKF and causal filtering, three/four/five-keyframe Ceres windows, position dead reckoning, learned residuals, clock recovery and reset-output handoff. On the current nine captures, five short captures, deterministic replay and synthetic regressions, no untried data-supported major controller scheme remains. Remaining work requires real-headset A/B or a genuinely new failure capture; more grids on the same holdout have no decision value. See the [full exhaustion matrix and reopen conditions](../追踪测试结果.md#major-exhaustion-20261211). Real hardware validation remains pending.
+The final audit covered optical acquisition/recovery, multi-view fusion, two-hand ownership, gyro calibration/integration, AHRS/ESKF/UKF and causal filtering, three/four/five-keyframe Ceres windows, position dead reckoning, learned residuals, clock recovery and reset-output handoff. On the current nine captures, five short captures, deterministic replay and synthetic regressions, no untried data-supported major controller scheme remains. A subsequent failure-driven numeric comparison adopted local `monado/0013`, raising the independent-rescue minimum from 4 to 5 matched blobs. Remaining work includes real-headset A/B and genuinely new failure captures; unbounded grids on the same holdout have no decision value. See the [full exhaustion matrix and reopen conditions](../追踪测试结果.md#major-exhaustion-20261211) and the [rescue numeric results](../追踪测试结果.md#rescue-min-blobs-20261211). Real hardware validation remains pending.
 
 ---
 

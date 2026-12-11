@@ -15,7 +15,7 @@ Overview of **recently landed features** alongside **planned features not yet im
   - The controller application-output boundary caches the latest position-and-orientation-valid device relation and bridges an empty reset interval for at most 250 ms. The held relation retains valid bits only, clears tracked/velocity flags and zeroes velocity; live fusion output takes precedence.
   - The cache never feeds tracker priors or Ceres. Startup, backwards and expired queries stay invalid. Fixed internal behavior, with no environment variable or Lab item.
 - **Pinned GitLab fork baselines plus local patch series**:
-  - `scripts/install.sh` clones the fork commits recorded in `sources.lock`, then applies `patches/local/monado/0001–0012` and `patches/local/envision/0001–0007` in filename order. The local patch queues were **not** replaced by the forks; both layers are required to reconstruct the tested trees.
+  - `scripts/install.sh` clones the fork commits recorded in `sources.lock`, then applies `patches/local/monado/0001–0013` and `patches/local/envision/0001–0007` in filename order. The local patch queues were **not** replaced by the forks; both layers are required to reconstruct the tested trees.
 - **Smart Smoothing Stage 1 (`XRT_SMART_SMOOTHING`)**:
   - Generic half-rate ATW reprojection pacer (`Off`, `Auto` with 6-frame engage / 45-frame disengage hysteresis, and `Always On (Half-Rate)` e.g. 45→90 Hz, 36→72 Hz, 60→120 Hz). Controls live in Envision's **Debug** tab.
   - Phase-locked `predict_display_time` stepping so intermediate ATW vsyncs never slip cadence.

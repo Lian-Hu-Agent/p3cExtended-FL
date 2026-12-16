@@ -17,7 +17,7 @@ which implements it for the Pimax Dream Air. This repository adapts it to the Cr
 
 | Piece | Where | State |
 |---|---|---|
-| ORB features (FAST-9 + steered BRIEF) | `roommap/src/orb.rs` | ported, 35 tests pass |
+| ORB features (FAST-9 + steered BRIEF) | `roommap/src/orb.rs` | ported, 34 unit tests |
 | Kannala-Brandt fisheye model | `roommap/src/kb4.rs` | ported |
 | 3D / quaternion helpers | `roommap/src/geom.rs`, `quat.rs` | ported |
 | Camera rig, pinhole views, stereo triangulation | `roommap/src/stereo.rs` | ported |
@@ -28,11 +28,11 @@ which implements it for the Pimax Dream Air. This repository adapts it to the Cr
 | Tracker CSV reader | `roommap/src/tracking.rs` | done |
 | `build` / `relocalize` / `apply` CLI | `roommap/src/main.rs` | done |
 | Room setup (floor, centre, forward, STAGE bounds) | `roommap/src/setup.rs` | done: `setup capture/show/clear`, applied by `live-apply` |
-| End-to-end synthetic test | `roommap/tests/pipeline.rs` | passes (24/24 frames, yaw < 0.01 deg) |
-| Live camera tap for Crystal | `patches/monado/0105-...` | implemented: `PIMAX_ROOMMAP_FRAMES=1` ring + `shm:` reader |
-| Monado `PIMAX_STAGE_BOUNDS` | `patches/monado/0103-...` | patch included, applies cleanly on ultradev/monado |
-| Monado `PIMAX_ANCHOR` | `patches/monado/0104-...` | implemented in Rust, compiles against the p3c driver |
-| Envision integration | `patches/envision/0037-...` | done: runs `p3c-roommap live-apply` at XR service start |
+| End-to-end synthetic test | `roommap/tests/pipeline.rs` | passes (24-frame map/query, yaw error < 2 deg, translation error < 8 cm) |
+| Live camera tap for Crystal | Monado `pimax_p3c` frame tap (local `monado/0002` fixes ring sequencing) | implemented: `PIMAX_ROOMMAP_FRAMES=1` ring + `shm:` reader |
+| Monado `PIMAX_STAGE_BOUNDS` | Monado `ipc_server_handler.c` in the pinned `pimax_p3c` fork | implemented: `pimax-stage-bounds` file answers `xrGetReferenceSpaceBoundsRect(STAGE)` |
+| Monado `PIMAX_ANCHOR` | Monado `pimax_p3c` `anchor.rs` (local `monado/0002` adds orientation validity and ring fixes) | implemented; applies the offset to head, controllers and gaze |
+| Envision integration | Envision `pimax` fork hook (local `envision/0010`–`0011` add manual controls) | done: runs the hook automatically at XR service start |
 
 ## Usage
 
@@ -100,6 +100,20 @@ p3c-roommap apply --result offset.toml
 Writes `$XDG_RUNTIME_DIR/pimax-anchor.offset` for Monado's `PIMAX_ANCHOR=1` hook. The Monado pid is
 read from `$XDG_RUNTIME_DIR/pimax-anchor.head` unless `--pid` is given.
 
+### Migrate legacy maps
+
+Maps built before calibration fingerprints use `device_uid = "p3c"`. If the headset and calibration
+have **not changed**, upgrade one without recapturing:
+
+```sh
+p3c-roommap migrate --map room/ --calib calib.json
+```
+
+Running the command is the explicit confirmation of that calibration history. It validates the
+ordered camera IDs, writes the original binary to `room/map.bin.legacy`, then atomically updates the
+UID and `room.json`. Keyframes, points, anchors and `room-setup.toml` are preserved. Re-running it
+is a no-op; a different UID or camera layout is rejected rather than silently accepted.
+
 ### Inspect
 
 ```sh
@@ -123,12 +137,46 @@ p3c-roommap setup capture --map room/ --calib calib.json --apply
   (default 20) while you look around; `--min-frames` (default 3) frames must agree.
 - After it recognizes the room, stand still at the centre; the head pose is read after
   `--stand-seconds` (default 5) and becomes the play-area centre (x/z) and forward (yaw).
-- The floor is the lowest supported horizontal layer in the map points (0.4-2.1 m below the head);
-  `--floor Y` overrides it.
-- The play area is the free rectangle around the centre from the map points (0.4 m growing in 5 cm
-  steps up to 2.5 m per side, stopping at walls/furniture); `--width`/`--depth` override it.
+- The floor is the lowest supported horizontal layer in the map points (0.7-2.2 m below the head,
+  at least 0.7 m² of extent); `--floor Y` overrides it. `setup capture` prints the layer it picked
+  (support, extent), any higher layers it passed over, and the resulting head height — check that
+  height against your own, because the error in the floor is exactly that difference. To correct it
+  without re-capturing: `--floor <old floor> - (<your height> - <printed head height>)`.
+- The play area is the free rectangle around the centre from persistent map geometry (0.4 m growing
+  in 5 cm steps up to 2.5 m per side, stopping at walls/furniture). The initial centre requires 12
+  keyframes of support in each 7.5 cm voxel, while each expansion side accepts 6; scattered stereo
+  endpoints are filtered. Up to four unconfirmed voxels anywhere in the evaluated area still fail
+  closed for isolated obstacles.
+  `--width`/`--depth` override inference.
 - `--apply` writes `$XDG_RUNTIME_DIR/pimax-anchor.offset` with
   `setup_from_room * floor_shift * room_from_slam` and `$XDG_RUNTIME_DIR/pimax-stage-bounds`.
+
+While VR is running, **Envision → Environment → Room & Tracking** also provides **Set center** for
+this capture and **Relocalize** for `live-apply --apply`. Both use the configured
+`PIMAX_ROOMMAP_BIN`, `PIMAX_ROOMMAP_MAP` and `PIMAX_ROOMMAP_CALIB`, run in the background, and show
+progress and the final result in the GUI. **Set center** also has optional **Play-area width/depth**
+inputs. Leave both at `0` for automatic detection. If known geometry prevents safe automatic
+inference, measure the clear area and set both values (0.3–50 m), equivalent to passing
+`--width W --depth D` explicitly.
+
+If automatic inference reports `known obstacle lies inside the minimum 0.8 x 0.8 m play area`, the
+initial rectangle contains persistently observed geometry, or unconfirmed geometry preserved because
+the evaluated area has at most four unconfirmed voxels. A desk or other surface below head height
+still counts when it occupies the body's space. Repeating the same capture with the same binary and map checks the same
+geometry again. Check the printed head height and either move the physical centre or enter the
+measured clear-area dimensions. If the installed Envision does not have the two dimension inputs,
+run this while VR is running:
+
+```sh
+p3c-roommap setup capture \
+  --map ~/.local/share/pimax-roommap/room \
+  --calib "$XDG_RUNTIME_DIR/pimax-p3c/calibration.json" \
+  --width W --depth D --apply
+```
+
+Replace `W` and `D` with the **full** measured width and depth in metres, not the distances from the
+centre to an edge. Explicit dimensions bypass map-based free-space inference and confirm that the
+area is clear; they do not skip relocalization, floor detection, or the stationary check.
 
 Inspect or remove it:
 
@@ -149,9 +197,11 @@ behaviour: map origin and yaw only.
 
 ### L1 — live camera capture (DONE)
 
-`patches/monado/0105-...` adds `PIMAX_ROOMMAP_FRAMES=1` to `pimax_p3c`: every visual frame is
-copied to a shared-memory ring at `$XDG_RUNTIME_DIR/p3c-cam.frames` (8 slots, 4 cameras,
-640x480 grey, host timestamp). It does not touch the SLAM path.
+The pinned `pimax_p3c` Monado driver includes the frame tap (`camera/tap.rs`; local `monado/0002`
+fixes its even-header and slot-rotation protocol): with `PIMAX_ROOMMAP_FRAMES=1` every visual frame
+is copied to a shared-memory ring at `$XDG_RUNTIME_DIR/p3c-cam.frames` (8 slots, 4 cameras, 640x480
+grey, host timestamp). It does not touch the SLAM path. `PIMAX_ROOMMAP_FRAMES` defaults to the
+`PIMAX_ROOMMAP` setting.
 
 The CLI reads a ring snapshot with `shm:<path>`:
 
@@ -159,8 +209,8 @@ The CLI reads a ring snapshot with `shm:<path>`:
 p3c-roommap build --frames shm:$XDG_RUNTIME_DIR/p3c-cam.frames ...
 ```
 
-For longer recordings, run the command repeatedly and merge maps, or extend the reader to poll the
-ring for N seconds.
+For a live map, use `live-build` instead; it polls the ring continuously and adds keyframes until
+its `--seconds` window ends.
 
 ### L2 — calibration (DONE)
 
@@ -169,8 +219,9 @@ virtual pinhole views.
 
 ### L3 — tracking input (DONE for offline)
 
-`tracking.rs` reads `time, px, py, pz, qx, qy, qz, qw` from a CSV. For live use, read the raw SLAM
-pose ring (same layout as omarchyvr's `pimax-anchor.head`).
+`tracking.rs` reads a tracker CSV such as `time_ns, px, py, pz, qx, qy, qz, qw` (several Basalt/EuRoC
+heading variants and quaternion orders are accepted). Live commands pair camera frames with the
+head poses in `$XDG_RUNTIME_DIR/pimax-anchor.head` through the head-ring reader instead.
 
 ### L4 — room map algorithms (DONE)
 
@@ -178,53 +229,67 @@ Ported and tested.
 
 ### L5 — Monado hooks
 
-**STAGE bounds (included).** `patches/monado/0103-ipc-STAGE-bounds-from-the-Pimax-room-setup.patch`
-answers `xrGetReferenceSpaceBoundsRect(STAGE)` from `$XDG_RUNTIME_DIR/pimax-stage-bounds`. It applies
-cleanly on ultradev/monado (`git apply --check`). Write the file with:
+**STAGE bounds (included).** The pinned `pimax_p3c` Monado fork answers
+`xrGetReferenceSpaceBoundsRect(STAGE)` from `$XDG_RUNTIME_DIR/pimax-stage-bounds`
+(`PIMAX_STAGE_BOUNDS_FILE` overrides the path). Write the file with:
 
 ```sh
 p3c-roommap stage-bounds --width 2.0 --depth 2.5
 ```
 
-**Anchor offset (implemented).** `patches/monado/0104-...` adds
-`src/xrt/drivers/pimax_p3c/src/device/anchor.rs` and calls it from `pimax_get_tracked_pose`:
+**Anchor offset (implemented).** `src/xrt/drivers/pimax_p3c/src/device/anchor.rs` in the pinned
+Monado fork is called for head, controller and gaze poses (local `monado/0002` adds orientation
+validity and ring-sequence fixes):
 
-- `PIMAX_ANCHOR=1` deletes the old offset at start (a fresh SLAM world makes it wrong), then re-reads
+- `PIMAX_ANCHOR` defaults to the `PIMAX_ROOMMAP` setting. It deletes the old offset and cached
+  `calibration.json` at start (a fresh SLAM world makes them stale), then re-reads
   `$XDG_RUNTIME_DIR/pimax-anchor.offset` every 250 ms when it changes and applies
-  `app_from_slam = offset * slam` to the head pose (pid must match the driver process).
+  `app_from_slam = offset * slam` to head, controller and gaze poses (pid must match the driver
+  process). `PIMAX_ANCHOR_FILE` and `PIMAX_ANCHOR_HEAD_FILE` override the two paths.
 - It publishes the raw head poses before the offset to `$XDG_RUNTIME_DIR/pimax-anchor.head`
-  (16-byte header + 128 x 40-byte slots, layout kept in sync with `omarchyvr-anchor`).
+  (16-byte header + 128 x 40-byte slots, layout kept in sync with `omarchyvr-anchor`). Slot flags
+  use bit 0 for position validity and bit 1 for orientation validity; room mapping requires both.
 
-It compiles with the p3c driver (`cargo rustc --features=pimax_p3c`). Patch `0106` applies the
-same offset to controller poses, so they stay consistent with the head; gaze is head-relative.
+It compiles with the p3c driver (`cargo rustc --features=pimax_p3c`). The same offset is applied to
+controller poses, so they stay consistent with the head; gaze is head-relative.
 
 ### L6 — integration (DONE)
 
-`patches/envision/0037-...` adds a start hook: after the XR service is up, Envision runs
-`p3c-roommap live-apply --map ... --calib ... --apply` if these profile environment variables are
-set. `patches/envision/0038-...` adds the first-run fallback: if the map does not exist yet, it runs
-`p3c-roommap live-build --out ... --seconds 60` first, then applies. So the first session only needs
-the user to look around the room for a minute; no separate recording. If the environment variables
-are not set, the hook is silent.
+Envision's `pimax` fork includes the start hook (local `envision/0010`–`0011` add the manual
+Environment controls). It is enabled by default after the XR service starts; `PIMAX_ROOMMAP=0`
+disables the room-map hook, `PIMAX_ANCHOR=0` or `PIMAX_ROOMMAP_FRAMES=0` disables an individual
+part, and `PIMAX_ROOMMAP_BUILD=0` skips the first-run build. Without overrides, Envision resolves
+the binary, map directory and calibration file automatically:
 
-- `PIMAX_ROOMMAP_BIN` — path to the `p3c-roommap` binary.
-- `PIMAX_ROOMMAP_MAP` — saved map directory.
-- `PIMAX_ROOMMAP_CALIB` — calibration JSON.
+- `PIMAX_ROOMMAP_BIN` — path to the `p3c-roommap` binary; default: `~/.local/bin/p3c-roommap` if
+  present, otherwise `p3c-roommap` from `PATH` (the distribution package installs `/usr/bin/p3c-roommap`).
+- `PIMAX_ROOMMAP_MAP` — saved map directory; default:
+  `${XDG_DATA_HOME:-~/.local/share}/pimax-roommap/room`.
+- `PIMAX_ROOMMAP_CALIB` — calibration JSON; default:
+  `$XDG_RUNTIME_DIR/pimax-p3c/calibration.json`, which Monado writes atomically when SLAM starts.
 
-The hook waits up to 60 s for `pimax-anchor.head`, gives the first frames 2 s, then applies the
-offset. When the map directory has `room-setup.toml`, the same call also applies the saved floor,
-centre and forward and refreshes the STAGE bounds. It is silent when the variables are unset.
+The automatic hook reads the selected profile's effective environment (profile overrides global
+preferences); the manual **Environment** buttons and map summary currently read global preferences
+only.
 
-It keeps retrying `live-apply` for up to 5 minutes while `monado-service` runs: at service start
-the headset is usually not worn yet, so early attempts see the desk and fail; once you put it on
-and look around the room, the next attempt succeeds.
+The hook waits up to 120 s (`PIMAX_ROOMMAP_WAIT`) for `pimax-anchor.head` to name a live
+`monado-service`, then waits up to 5 s for `calibration.json`. If the map is missing or has fewer
+than `PIMAX_ROOMMAP_MIN_POINTS` points (default 100), it runs
+`p3c-roommap live-build --out MAP --calib CALIB --seconds 60 --min-points N` unless
+`PIMAX_ROOMMAP_BUILD=0`. It then keeps retrying
+`p3c-roommap live-apply --map MAP --calib CALIB --apply` every 2 s while `monado-service` runs,
+with a 300 s budget from hook start. At service start the headset is often not worn yet, so early
+attempts see the desk and fail; once you put it on and look around the room, a later attempt
+succeeds. When the map directory has `room-setup.toml`, the same call also applies the saved floor,
+centre and forward and refreshes the STAGE bounds.
 
 ## Diagnosing the hook
 
-Every Play rewrites the hook's own log file (outside Envision's log rotation):
+Every Play rewrites the hook's own log file (outside Envision's log rotation) at
+`$XDG_RUNTIME_DIR/p3c-roommap-hook.log` (normally `/run/user/<uid>/p3c-roommap-hook.log`):
 
 ```bash
-cat /run/user/1000/p3c-roommap-hook.log
+cat "$XDG_RUNTIME_DIR/p3c-roommap-hook.log"
 ```
 
 Each line carries `+N.NNs` relative time, so the file holds the complete last run. Read it in
@@ -232,13 +297,15 @@ order:
 
 1. Missing or empty → the hook was never called (Play did not reach `start_xrservice`, or the
    installed Envision has no hook).
-2. `FAIL: disabled; ...` → the three `PIMAX_ROOMMAP_*` paths were not all present.
-3. `calib.exists=false` / `bin.exists=false` → wrong path.
+2. `skipped: no Pimax USB headset detected`, `disabled by configuration`, or `disabled; p3c-roommap binary not found` / `FAIL: configured PIMAX_ROOMMAP_BIN not found: ...` → the headset was not visible at start, `PIMAX_ROOMMAP`/`PIMAX_ANCHOR`/`PIMAX_ROOMMAP_FRAMES` disabled the hook, or the binary path is wrong.
+3. The `bin=... map=... calib=... calib.exists=... bin.exists=...` line or
+   `FAIL: calibration file missing: ...` → wrong path or calibration was not written before the
+   5 s wait expired.
 4. `FAIL: no live monado-service in the head ring after 120 s (last pid N)` → Monado never
    started, writes its rings elsewhere (different `XDG_RUNTIME_DIR`), or never got
    `PIMAX_ANCHOR=1`.
 5. `head ring pid N` followed by a different pid → Monado restarted; the last live pid wins.
-6. Only `attempt ...` plus `FAIL: attempt N exit=... stderr=...` → frames, PnP or consistency
+6. Only `attempt ...` plus `FAIL: attempt N exit=... stdout=... stderr=...` → frames, PnP or consistency
    below threshold; read the `reloc:` counters in stderr.
 7. `OK: live: ...` but the world is not aligned → the offset was written, the problem is on
    Monado's side (pid/path).

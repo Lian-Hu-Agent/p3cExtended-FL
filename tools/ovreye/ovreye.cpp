@@ -3,25 +3,42 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <string>
 #include <unistd.h>
+static std::string json_escape(const std::string &s) {
+	std::string out;
+	for (unsigned char c : s) {
+		if (c == '"' || c == '\\') { out.push_back('\\'); out.push_back((char)c); }
+		else if (c < 0x20) { char buf[8]; snprintf(buf, sizeof buf, "\\u%04x", c); out += buf; }
+		else out.push_back((char)c);
+	}
+	return out;
+}
 int main(int argc, char **argv) {
 	const char *type = argc > 1 ? argv[1] : "pose";
 	int secs = argc > 2 ? atoi(argv[2]) : 15;
+	if (secs <= 0 || secs > 3600) { fprintf(stderr, "seconds must be in 1..3600\n"); return 2; }
 	vr::EVRInitError err;
 	vr::VR_Init(&err, vr::VRApplication_Overlay);
 	if (err != vr::VRInitError_None) { printf("VR_Init: %s\n", vr::VR_GetVRInitErrorAsEnglishDescription(err)); return 1; }
-	char dir[512]; getcwd(dir, sizeof dir);
+	std::error_code ec;
+	const std::string dir = std::filesystem::current_path(ec).string();
+	if (ec || dir.empty()) { fprintf(stderr, "cannot determine current directory: %s\n", ec.message().c_str()); return 1; }
 	std::string man = std::string(dir) + "/actions.json";
 	FILE *f = fopen(man.c_str(), "w");
-	fprintf(f, "{\"actions\":[{\"name\":\"/actions/main/in/Eyes\",\"type\":\"%s\",\"requirement\":\"optional\"}],"
-	           "\"action_sets\":[{\"name\":\"/actions/main\",\"usage\":\"leftright\"}],\"default_bindings\":[{\"controller_type\":\"monado_hmd\",\"binding_url\":\"%s\"}]}", type, (std::string(dir)+"/bindings.json").c_str());
-	fclose(f);
+	if (f == NULL) { perror(man.c_str()); return 1; }
+	if (fprintf(f, "{\"actions\":[{\"name\":\"/actions/main/in/Eyes\",\"type\":\"%s\",\"requirement\":\"optional\"}],"
+	           "\"action_sets\":[{\"name\":\"/actions/main\",\"usage\":\"leftright\"}],\"default_bindings\":[{\"controller_type\":\"monado_hmd\",\"binding_url\":\"%s\"}]}", json_escape(type).c_str(), json_escape(dir+"/bindings.json").c_str()) < 0 || fclose(f) != 0) {
+		fprintf(stderr, "failed writing %s\n", man.c_str()); return 1;
+	}
 	std::string bind = std::string(dir) + "/bindings.json";
 	f = fopen(bind.c_str(), "w");
 	const char *bpath = argc > 3 ? argv[3] : "/user/head/eyetracking";
-	fprintf(f, "{\"controller_type\":\"monado_hmd\",\"description\":\"eyes\",\"name\":\"eyes\",\"bindings\":{\"/actions/main\":{\"eyetracking\":[{\"path\":\"%s\",\"output\":\"/actions/main/in/Eyes\"}]}}}", bpath);
-	fclose(f);
+	if (f == NULL) { perror(bind.c_str()); return 1; }
+	if (fprintf(f, "{\"controller_type\":\"monado_hmd\",\"description\":\"eyes\",\"name\":\"eyes\",\"bindings\":{\"/actions/main\":{\"eyetracking\":[{\"path\":\"%s\",\"output\":\"/actions/main/in/Eyes\"}]}}}", json_escape(bpath).c_str()) < 0 || fclose(f) != 0) {
+		fprintf(stderr, "failed writing %s\n", bind.c_str()); return 1;
+	}
 	printf("HMD: %d devices; supports eye tracking prop=%d\n", vr::VRSystem()->IsTrackedDeviceConnected(0),
 	       vr::VRSystem()->GetBoolTrackedDeviceProperty(0, (vr::ETrackedDeviceProperty)3069 /*unused*/));
 	vr::EVRInputError e = vr::VRInput()->SetActionManifestPath(man.c_str());

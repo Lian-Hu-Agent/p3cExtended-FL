@@ -1,0 +1,81 @@
+constellation: expire an orientation fallback that lost its optical anchor
+
+The 2026-12-16 12:56 session (p3c-extended 137, which includes 0025) still loses device 0 for 112.25 s (77840.414 to 77952.667 s in the log). 0025 did not drop the fallback because IMU samples kept arriving, yet its last accepted optical anchor was over 100 s old. With the fused prior gone, that stale anchor remained the only gyro reference and vetoed candidates with the 60 deg all-solve limit for the whole interval (for example "Refused solve #8192 ... 139 deg from the IMU prediction (limit 60 deg) ... optical 127 deg, gyro 18 deg" at 77940.714); no accepted rescue appeared. Meanwhile the 0025 "Orientation fallback invalidated" warning never fired, confirming the stream itself was continuous.
+
+Bound the fallback's age since its last accepted optical anchor with CONSTELLATION_ORIENTATION_FALLBACK_MAX_AGE_MS (default 15000 ms; 0 disables the bound). Continuous IMU samples still propagate the attitude but no longer keep an ancient optical anchor authoritative: after the bound the optical re-acquisition path can take over, and the next accepted optical solve refreshes the anchor. A 5 s or 10 s bound changed existing replays and introduced an additional IMU-inconsistent acceptance, so the conservative 15 s default was chosen; at 15 s all 14 deterministic replays are byte-identical to 0025. Add a regression with continuous samples showing the fallback remains usable just below the default and expires just above it, then recovers after a new optical anchor. Chain recovery passes 14 cases / 114 assertions; the new assertion fails against the 0025 fusion. Real-headset A/B and a matching capture remain pending.
+diff --git a/src/xrt/tracking/constellation/optimizer/sensor_fusion.cpp b/src/xrt/tracking/constellation/optimizer/sensor_fusion.cpp
+index bd88d6924b0acbfb658dd92d5bb605c168964f5a..034835eaa1943ef3d24ece2d40cbdc595d0a9de2 100644
+--- a/src/xrt/tracking/constellation/optimizer/sensor_fusion.cpp
++++ b/src/xrt/tracking/constellation/optimizer/sensor_fusion.cpp
+@@ -43,6 +43,11 @@ DEBUG_GET_ONCE_BOOL_OPTION(sensor_fusion_enable_rerun, "T_CONSTELLATION_SENSOR_F
+ // The orientation fallback integrates every IMU sample it can see. A silence longer than this means samples were
+ // missed (controller sleep, USB/host stall), so any rotation during it is unmeasured and the kept attitude is stale.
+ DEBUG_GET_ONCE_NUM_OPTION(sensor_fusion_fallback_gap_ms, "CONSTELLATION_ORIENTATION_FALLBACK_GAP_MS", 250)
++// The fallback is anchored to the last accepted optical pose. Continuous IMU samples keep its timestamp fresh even
++// while the anchor itself ages, so a long idle/occluded controller can leave it arbitrarily far from the current
++// optical pose. Stop using an old anchor as a veto so the optical re-acquisition path can take over; an accepted
++// solve re-anchors it immediately. Set to 0 to disable the age bound.
++DEBUG_GET_ONCE_NUM_OPTION(sensor_fusion_fallback_max_age_ms, "CONSTELLATION_ORIENTATION_FALLBACK_MAX_AGE_MS", 15000)
+ #ifdef XRT_FEATURE_RERUN
+ DEBUG_GET_ONCE_BOOL_OPTION(sensor_fusion_rerun_spawn, "T_CONSTELLATION_SENSOR_FUSION_RERUN_SPAWN", true)
+ #endif // XRT_FEATURE_RERUN
+@@ -4023,6 +4028,24 @@ SensorFusion::getOrientationFallback(timepoint_ns requested_time_ns, xrt_quat *o
+ 		// current sample. Let the optical re-acquisition proceed without a stale gyro veto.
+ 		return false;
+ 	}
++	const int64_t max_age_ms = debug_get_num_option_sensor_fusion_fallback_max_age_ms();
++	if (max_age_ms > 0 && fallback.anchor_timestamp_ns > 0 &&
++	    requested_time_ns > fallback.anchor_timestamp_ns &&
++	    requested_time_ns - fallback.anchor_timestamp_ns > max_age_ms * U_TIME_1MS_IN_NS) {
++		// Samples kept arriving, but no accepted optical pose refreshed the anchor for too long. The integrated
++		// attitude may have drifted or missed a rotation while the controller was idle, so it must not keep vetoing
++		// optical re-acquisition indefinitely.
++		static std::atomic<int64_t> expired_anchor_logged[8];
++		const size_t slot = std::min<size_t>((size_t)device.id, 7);
++		if (expired_anchor_logged[slot].exchange(fallback.anchor_timestamp_ns, std::memory_order_relaxed) !=
++		    fallback.anchor_timestamp_ns) {
++			SF_WARN(this,
++			        "Orientation fallback expired %.0f ms after its last optical anchor on device %d at %" PRIi64,
++			        time_ns_to_s(requested_time_ns - fallback.anchor_timestamp_ns) * 1e3, (int)device.id,
++			        requested_time_ns);
++		}
++		return false;
++	}
+ 
+ 	Eigen::Quaterniond Q_world_device = fallback.Qcv_world_device;
+ 	if (requested_time_ns > fallback.timestamp_ns) {
+diff --git a/tests/tests_constellation_recovery.cpp b/tests/tests_constellation_recovery.cpp
+index 5386bedf2765aba542c83c4e996495befbaa330a..2542d109c3b02673339016fbd6696a598b0a153d 100644
+--- a/tests/tests_constellation_recovery.cpp
++++ b/tests/tests_constellation_recovery.cpp
+@@ -820,6 +820,30 @@ TEST_CASE("Orientation fallback is dropped across an unmeasured IMU gap",
+ 	CHECK_FALSE(fixture.device->sensor_fusion->getOrientationFallback(sample.timestamp_ns, &orientation));
+ }
+ 
++TEST_CASE("Orientation fallback expires when no optical pose re-anchors it",
++          "[constellation][recovery][orientation-fallback]")
++{
++	setenv("CONSTELLATION_ORIENTATION_FALLBACK_GAP_MS", "250", 1);
++	Fixture fixture;
++	const xrt_pose anchor = rotated_z(126.0f);
++	fixture.device->sensor_fusion->setOrientationFallback(anchor, kBaseNs);
++
++	// Continuous IMU samples keep the fallback timestamp fresh, but must not extend an old optical anchor.
++	for (int i = 1; i <= 74; i++) {
++		push_imu(fixture, kBaseNs + i * 200 * kMs);
++	}
++	xrt_quat orientation{};
++	CHECK(fixture.device->sensor_fusion->getOrientationFallback(kBaseNs + 14800 * kMs, &orientation));
++	for (int i = 75; i <= 76; i++) {
++		push_imu(fixture, kBaseNs + i * 200 * kMs);
++	}
++	CHECK_FALSE(fixture.device->sensor_fusion->getOrientationFallback(kBaseNs + 15200 * kMs, &orientation));
++
++	// A newly accepted optical pose refreshes the anchor and makes the fallback usable again.
++	fixture.device->sensor_fusion->setOrientationFallback(rotated_z(20.0f), kBaseNs + 15300 * kMs);
++	REQUIRE(fixture.device->sensor_fusion->getOrientationFallback(kBaseNs + 15300 * kMs, &orientation));
++}
++
+ TEST_CASE("Rescue near the other controller accepts a fallback-corroborated candidate",
+           "[constellation][recovery][rescue][steal][orientation-fallback]")
+ {

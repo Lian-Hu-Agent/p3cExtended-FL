@@ -1,0 +1,42 @@
+diff --git a/src/xrt/drivers/pimax_p3c/src/device/constellation/blobs.rs b/src/xrt/drivers/pimax_p3c/src/device/constellation/blobs.rs
+index 8c39c9539db4b6975bc57ae518079e78fca50b85..09d71d9ae261e04c4aa23204c0550e8af6119d12 100644
+--- a/src/xrt/drivers/pimax_p3c/src/device/constellation/blobs.rs
++++ b/src/xrt/drivers/pimax_p3c/src/device/constellation/blobs.rs
+@@ -16,6 +16,7 @@ pub const RAW_PEAK_THRESHOLD_ENV: &str = "CONSTELLATION_RAW_PEAK_THRESHOLD";
+ /// `BLOB_REQUIRED_THRESHOLD` matches `LedObjectPoseEstimator.dll`'s 140 (0x8C) gate so dim
+ /// background clutter doesn't flood correspondence search while real LEDs keep full centroiding.
+ const PIXEL_THRESHOLD: u8 = 0x50;
++const DEFAULT_RAW_PEAK_FALLBACK: bool = true;
+ // Best zero-removal point in the 2026-12-09 same-frame 40..120 threshold sweep.
+ // This is deliberately separate from the ordinary blob threshold above.
+ const DEFAULT_RAW_PEAK_THRESHOLD: u8 = 75;
+@@ -57,7 +58,7 @@ pub fn create_blobwatch(
+     camera: &t_constellation_tracker_camera,
+     camera_origin: *mut t_constellation_tracker_tracking_source,
+ ) -> *mut xrt_frame_sink {
+-    let recovery = option_bool(RAW_PEAK_FALLBACK_ENV, false);
++    let recovery = option_bool(RAW_PEAK_FALLBACK_ENV, DEFAULT_RAW_PEAK_FALLBACK);
+     let requested_recovery_threshold =
+         option_num(RAW_PEAK_THRESHOLD_ENV, DEFAULT_RAW_PEAK_THRESHOLD as i64);
+     let recovery_threshold = raw_peak_threshold(requested_recovery_threshold);
+@@ -102,6 +103,7 @@ mod tests {
+ 
+     #[test]
+     fn raw_peak_threshold_is_bounded_and_preserves_the_default() {
++        assert!(DEFAULT_RAW_PEAK_FALLBACK);
+         assert_eq!(PIXEL_THRESHOLD, 80);
+         assert_eq!(DEFAULT_RAW_PEAK_THRESHOLD, 75);
+         assert_eq!(raw_peak_threshold(i64::MIN), DEFAULT_RAW_PEAK_THRESHOLD);
+diff --git a/src/xrt/tracking/constellation/correspondence_search.c b/src/xrt/tracking/constellation/correspondence_search.c
+index 5233d0c03fd43b16f1bf711f1087875b372064e0..64f631d13c6d6aeb6260b5012f4420107c8d4b24 100644
+--- a/src/xrt/tracking/constellation/correspondence_search.c
++++ b/src/xrt/tracking/constellation/correspondence_search.c
+@@ -82,7 +82,7 @@
+ #define DUMP_TIMING 0
+ #define CHECK_ALL_PROJECTIONS 0
+ 
+-DEBUG_GET_ONCE_BOOL_OPTION(constellation_p3p_cache, "CONSTELLATION_P3P_CACHE", false)
++DEBUG_GET_ONCE_BOOL_OPTION(constellation_p3p_cache, "CONSTELLATION_P3P_CACHE", true)
+ 
+ #if DUMP_BLOBS
+ #define CS_DUMP_BLOBS(cs, ...) CS_DEBUG(cs, __VA_ARGS__)

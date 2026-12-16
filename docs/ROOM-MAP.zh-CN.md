@@ -19,52 +19,44 @@ Basalt（`pimax_p3c` 用的 VIO）每次启动都会新建一个世界坐标系�
 
 ## 前置条件
 
-- 已安装带 roommap 的包（`p3c-extended 2026.12.03-1` 或更新），`/usr/bin/p3c-roommap` 存在。
-- Monado 的 `pimax_p3c` 带 `PIMAX_ANCHOR` 和 `PIMAX_ROOMMAP_FRAMES`（本包的 Monado 已包含）。
-- Envision 带 `PIMAX` 房间钩子（本包的 Envision 已包含）。
-- 一份 Crystal Light 的标定 JSON（`calib.json`）。
+- 已安装带 roommap 的包（`p3c-extended`，`/usr/bin/p3c-roommap`）或通过 `scripts/install.sh` 安装（`~/.local/bin/p3c-roommap`）。
+- Monado 的 `pimax_p3c` 带 `PIMAX_ANCHOR` 和 `PIMAX_ROOMMAP_FRAMES`（本仓库锁定的 Monado fork 已包含，本地修复见 `patches/local/monado/0002`）。
+- Envision 带房间地图钩子（本仓库锁定的 Envision fork 已包含；手动按钮和显式尺寸由本地 `envision/0010`–`0011` 提供）。
+- 不需要手动准备标定文件：Monado 启动 SLAM 后会写出 `$XDG_RUNTIME_DIR/pimax-p3c/calibration.json`；也可以用 `--calib` 指定其他 JSON（格式见 `ROOM-MAP.md` 的 “Calibration JSON”，也接受 Basalt 的 `intrinsics` + `T_imu_cam`）。
 
 检查二进制：
 
 ```bash
-p3c-roommap --help 2>&1 | head
-strings /usr/bin/monado-service | grep -E 'PIMAX_ANCHOR|PIMAX_ROOMMAP_FRAMES'
+p3c-roommap 2>&1 | head          # 不带参数时打印用法
+strings "$(command -v monado-service)" | grep -E 'PIMAX_ANCHOR|PIMAX_ROOMMAP_FRAMES'
 ```
 
 ## 配置
 
-在 Envision 的 profile 环境变量里加：
+默认不需要设置任何环境变量：
 
-```bash
-PIMAX_ANCHOR=1
-PIMAX_ROOMMAP_FRAMES=1
-PIMAX_ROOMMAP_BIN=/usr/bin/p3c-roommap
-PIMAX_ROOMMAP_MAP=~/.local/share/p3c/room
-PIMAX_ROOMMAP_CALIB=~/.config/p3c/calib.json
-```
+- `PIMAX_ROOMMAP` 默认开启（`1`）；设为 `0` 关闭房间地图、anchor、帧环和 Envision 钩子。
+- `PIMAX_ANCHOR` 和 `PIMAX_ROOMMAP_FRAMES` 默认跟随 `PIMAX_ROOMMAP`；各自设为 `0` 可单独关闭 anchor 偏移或相机帧环。
+- `PIMAX_ROOMMAP_BIN`：默认先找 `~/.local/bin/p3c-roommap`，否则在 `PATH` 中找 `p3c-roommap`（发行包安装在 `/usr/bin/p3c-roommap`）。
+- `PIMAX_ROOMMAP_MAP`：默认 `${XDG_DATA_HOME:-~/.local/share}/pimax-roommap/room`；目录内有 `map.bin`、`room.json` 和后续的 `room-setup.toml`。
+- `PIMAX_ROOMMAP_CALIB`：默认 `$XDG_RUNTIME_DIR/pimax-p3c/calibration.json`；Monado 启动时自动写出。
+- `PIMAX_ROOMMAP_BUILD`：默认 `1`；设为 `0` 可禁止无地图时自动运行 60 秒建图。
+- `PIMAX_ROOMMAP_MIN_POINTS`：默认 `100`；低于该点数的地图会被视为需要重建。
 
-说明：
-
-- `PIMAX_ANCHOR=1`：Monado 读 offset 文件，并写 head pose ring。
-- `PIMAX_ROOMMAP_FRAMES=1`：Monado 把 4 路相机帧写进共享内存环。
-- `PIMAX_ROOMMAP_BIN`：`p3c-roommap` 的路径。
-- `PIMAX_ROOMMAP_MAP`：地图目录（里面会有 `map.bin` 和 `room.json`）。
-- `PIMAX_ROOMMAP_CALIB`：标定 JSON。
-
-> 标定 JSON 的格式见 `ROOM-MAP.md` 的 “Calibration JSON”。也接受 Basalt 的 `calibration.json`（`intrinsics` + `T_imu_cam`）。
+需要覆盖路径时，在 Envision 的环境变量里写**绝对路径**（这些值不会做 shell 展开，`~` 不会变成主目录）。例如使用包安装时通常无需设置 `PIMAX_ROOMMAP_BIN`，因为 `PATH` 已能找到 `/usr/bin/p3c-roommap`。自动钩子读取所选 profile 的有效环境（profile 覆盖全局偏好）；Environment 页的手动按钮和地图摘要目前只读取全局偏好。
 
 ## 第一次使用：自动建图
 
 1. 戴上头显，按 Envision 的 **Play** 或 **Work**。
-2. Monado 启动后，Envision 发现 `PIMAX_ROOMMAP_MAP/map.bin` 不存在。
-3. 它会自动运行 `p3c-roommap live-build --seconds 60`。
+2. Monado 启动后，Envision 等待 head ring 出现活着的 `monado-service`，再等标定文件写出（最多 5 秒）。
+3. 如果默认地图目录的 `map.bin` 不存在（或点数低于 `PIMAX_ROOMMAP_MIN_POINTS`），且 `PIMAX_ROOMMAP_BUILD` 未设为 `0`，它会自动运行 `p3c-roommap live-build --out <地图目录> --calib <标定> --seconds 60 --min-points 100`。
 4. 在这 60 秒里：
    - 慢慢转头，看四周的墙、家具、天花板、地板。
    - 慢慢走动，让 4 个相机都看到有纹理的表面。
    - 不要只站着转，也不要跑太快。
 5. 60 秒后地图保存，然后自动 `live-apply` 应用偏移。
 
-之后每次启动只做 `live-apply`，几秒内完成。
+之后每次启动只做 `live-apply`，通常几秒内完成。
 
 ## 手动建图（可选）
 
@@ -73,8 +65,8 @@ PIMAX_ROOMMAP_CALIB=~/.config/p3c/calib.json
 ```bash
 # 从头显实时建图（Monado 正在跑）
 p3c-roommap live-build \
-  --out ~/.local/share/p3c/room \
-  --calib ~/.config/p3c/calib.json \
+  --out ~/.local/share/pimax-roommap/room \
+  --calib "$XDG_RUNTIME_DIR/pimax-p3c/calibration.json" \
   --seconds 60
 
 # 或从离线帧序列 + tracking.csv
@@ -104,31 +96,31 @@ time_ns,px,py,pz,qx,qy,qz,qw
 
 直接按 Play/Work。Envision 会在 Monado 起来后：
 
-1. 等 `pimax-anchor.head` 出现（最多 60 秒）。
-2. 等 2 秒让帧环有数据。
-3. 运行 `p3c-roommap live-apply --apply`。
-4. 写 `$XDG_RUNTIME_DIR/pimax-anchor.offset`，Monado 应用。
+1. 等 `pimax-anchor.head` 的 pid 属于活着的 `monado-service`（默认最多 120 秒，`PIMAX_ROOMMAP_WAIT` 可改）。
+2. 等 `calibration.json` 出现（最多 5 秒）。
+3. 需要时先自动建图；随后每 2 秒重试 `p3c-roommap live-apply --map ... --calib ... --apply`（从钩子启动起总计 300 秒预算）。
+4. 成功时写 `$XDG_RUNTIME_DIR/pimax-anchor.offset`，Monado 应用到头部、手柄和 gaze。
 
-钩子会在 Monado 运行期间持续重试 `live-apply`，最多 5 分钟：服务刚起来时通常还没戴头显，
+钩子会在 Monado 运行期间持续重试 `live-apply`，最多 5 分钟预算：服务刚起来时通常还没戴头显，
 前几次只能看到桌面/天花板，失败是正常的；戴上头显、看向房间后，下一次尝试就会成功。
 
 ## 排查钩子
 
-钩子每次按 Play 都会重写自己的日志文件（不在 Envision 的日志轮转里）：
+钩子每次按 Play 都会重写自己的日志文件（不在 Envision 的日志轮转里）：`$XDG_RUNTIME_DIR/p3c-roommap-hook.log`（通常是 `/run/user/<uid>/p3c-roommap-hook.log`）。
 
 ```bash
-cat /run/user/1000/p3c-roommap-hook.log
+cat "$XDG_RUNTIME_DIR/p3c-roommap-hook.log"
 ```
 
 每行带 `+N.NNs` 相对时间，最后一次运行完整留痕。按顺序看：
 
 1. 文件不存在或为空 → 钩子没被调用（Play 没走到 `start_xrservice`，或装的 Envision 没有钩子）。
-2. `FAIL: disabled; ...` → 三个 `PIMAX_ROOMMAP_*` 没同时拿到。
-3. `calib.exists=false` / `bin.exists=false` → 路径不对。
+2. `skipped: no Pimax USB headset detected`、`disabled by configuration`，或 `disabled; p3c-roommap binary not found` / `FAIL: configured PIMAX_ROOMMAP_BIN not found: ...` → 启动时没有识别到头显、`PIMAX_ROOMMAP`/`PIMAX_ANCHOR`/`PIMAX_ROOMMAP_FRAMES` 关闭了钩子，或二进制路径不对。
+3. 看 `bin=... map=... calib=... calib.exists=... bin.exists=...` 一行，或 `FAIL: calibration file missing: ...` → 路径不对，或 5 秒内标定文件未写出。
 4. `FAIL: no live monado-service in the head ring after 120 s (last pid N)` → Monado 没起、没写
    ring（`XDG_RUNTIME_DIR` 不同），或没拿到 `PIMAX_ANCHOR=1`。
 5. `head ring pid N` 出现后又变成别的 pid → Monado 重启过；以最后一行活着的 pid 为准。
-6. 只有 `attempt ...` + `FAIL: attempt N exit=... stderr=...` → 帧/PnP/一致性不达标，
+6. 只有 `attempt ...` + `FAIL: attempt N exit=... stdout=... stderr=...` → 帧/PnP/一致性不达标，
    看 stderr 里的 `reloc:` 统计。
 7. `OK: live: ...` 但世界没对齐 → offset 已写，问题在 Monado 侧读取（pid/路径）。
 
@@ -145,8 +137,8 @@ ring 文件比进程活得久：按 Play 之后文件里还是上一次会话的
 
 ```bash
 p3c-roommap live-apply \
-  --map ~/.local/share/p3c/room \
-  --calib ~/.config/p3c/calib.json \
+  --map ~/.local/share/pimax-roommap/room \
+  --calib "$XDG_RUNTIME_DIR/pimax-p3c/calibration.json" \
   --apply
 ```
 
@@ -156,27 +148,56 @@ p3c-roommap live-apply \
 存到 `room/room-setup.toml`：
 
 ```bash
-# Monado 运行中，且开了 PIMAX_ANCHOR=1 和 PIMAX_ROOMMAP_FRAMES=1。
+# Monado 运行中，且 PIMAX_ROOMMAP 未关闭（PIMAX_ANCHOR/PIMAX_ROOMMAP_FRAMES 默认跟随它）。
 # 站在游玩区中间，看向希望游戏朝的方向。
-p3c-roommap setup capture --map ~/.local/share/p3c/room \
-  --calib ~/.config/p3c/calibration.json --apply
+p3c-roommap setup capture --map ~/.local/share/pimax-roommap/room \
+  --calib "$XDG_RUNTIME_DIR/pimax-p3c/calibration.json" --apply
 ```
 
 - 用实时帧环连续采集并重定位，采集 `--seconds` 秒（默认 20），期间慢慢环顾房间；
   至少 `--min-frames` 帧（默认 3）一致
 - 识别成功后站到游玩区中间别动；等 `--stand-seconds` 秒（默认 5）后读当前头部位置作为
   游玩区中心（x/z），头部朝向作为 forward（yaw）
-- 地板取地图点里最低的、支撑足够的水平层（低于头 0.4–2.1 m）；`--floor Y` 可覆盖
-- 游玩区取中心周围地图点推断出的自由矩形（每边从 0.4 m 开始、每次 5 cm、最多 2.5 m，
-  碰到墙/家具停止）；`--width`/`--depth` 可覆盖
+- 地板取地图点里最低的、支撑足够的水平层（低于头 0.7–2.2 m，且水平面积至少 0.7 m²）；`--floor Y` 可覆盖。
+  `setup capture` 会打印选中的层（支撑点数、长宽）、被跳过的更高层，以及由此得到的头顶高度——
+  拿它和你的真实身高对一下，地板的误差就正好是这个差值。不想重新采集的话：
+  `--floor <旧地板> - (<你的身高> - <打印的头顶高度>)`。
+- 游玩区取中心周围持续存在的地图几何推断出的自由矩形（每边从 0.4 m 开始、每次 5 cm、最多 2.5 m，
+  碰到墙/家具停止）。初始中心要求一个 7.5 cm 空间单元至少有 12 个关键帧观测，四侧扩展则
+  分别接受至少 6 个关键帧；散射的三角化伪点会被过滤。评估区域最多 4 个未确认单元仍按
+  障碍拒绝，以保护孤立物体。
+  `--width`/`--depth` 可覆盖推断
 - `--apply` 写 `$XDG_RUNTIME_DIR/pimax-anchor.offset`
   （`setup_from_room * floor_shift * room_from_slam`）和 `$XDG_RUNTIME_DIR/pimax-stage-bounds`
+
+VR 运行时也可在 **Envision → 环境 → 房间与追踪** 中点击 **设置中心** 执行同样的采集，或点击
+**手动重定位** 执行 `live-apply --apply`。两者都会使用配置的 `PIMAX_ROOMMAP_BIN`、
+`PIMAX_ROOMMAP_MAP` 和 `PIMAX_ROOMMAP_CALIB`，在后台运行，并在 GUI 中显示进度和最终结果。
+**设置中心** 旁还提供可选的 **游玩区宽度/深度**：两者为 `0` 时自动检测；如果已知几何使自动
+安全推断失败，请测量实际无遮挡区域并同时填写两个值（0.3–50 米），等价于显式传入
+`--width W --depth D`。
+
+如果自动推断报 `known obstacle lies inside the minimum 0.8 x 0.8 m play area`，说明初始矩形内
+存在持续观测到的几何，或评估区域只有最多 4 个未确认单元而为保护孤立物体予以保留。桌面等
+低于头部、但占据身体活动空间的表面也会计入。使用同一二进制和地图重复采集仍会检查相同几何。请先核对
+输出的头顶高度，再移动实际中心位置，或填写实测无遮挡区域的尺寸。如果当前安装的 Envision
+没有这两个尺寸输入框，可在 VR 运行时直接执行：
+
+```bash
+p3c-roommap setup capture \
+  --map ~/.local/share/pimax-roommap/room \
+  --calib "$XDG_RUNTIME_DIR/pimax-p3c/calibration.json" \
+  --width W --depth D --apply
+```
+
+把 `W` 和 `D` 换成实测区域的**完整**宽度和深度（米），不是中心到边缘的距离。显式尺寸会跳过
+基于地图的空闲区域推断，表示由你确认该区域无遮挡；重定位、地板检测和静止检查仍会执行。
 
 查看或删除：
 
 ```bash
-p3c-roommap setup show --map ~/.local/share/p3c/room
-p3c-roommap setup clear --map ~/.local/share/p3c/room
+p3c-roommap setup show --map ~/.local/share/pimax-roommap/room
+p3c-roommap setup clear --map ~/.local/share/pimax-roommap/room
 ```
 
 `live-apply` 会自动读取 `room-setup.toml`，所以每次 Play/Work 都会恢复同一套地板、中心和朝向，
@@ -188,15 +209,15 @@ p3c-roommap setup clear --map ~/.local/share/p3c/room
 ## 查看和导出
 
 ```bash
-p3c-roommap info ~/.local/share/p3c/room
-p3c-roommap export ~/.local/share/p3c/room room.json
+p3c-roommap info ~/.local/share/pimax-roommap/room
+p3c-roommap export ~/.local/share/pimax-roommap/room room.json
 ```
 
 `info` 会显示设备、相机、会话数、关键帧数、点数、锚点数。
 
 ## 安全区（STAGE bounds）
 
-Monado 的 `PIMAX_STAGE_BOUNDS` 补丁会让 `xrGetReferenceSpaceBoundsRect(STAGE)` 返回游玩区尺寸。写文件：
+锁定的 `pimax_p3c` Monado fork 会让 `xrGetReferenceSpaceBoundsRect(STAGE)` 返回游玩区尺寸（路径可用 `PIMAX_STAGE_BOUNDS_FILE` 覆盖）。写文件：
 
 ```bash
 p3c-roommap stage-bounds --width 2.0 --depth 2.5
@@ -210,13 +231,13 @@ SteamVR 或 OpenXR 应用就能拿到边界。宽度/深度是游玩区的物理
 
 ### `no frames captured`
 
-- `PIMAX_ROOMMAP_FRAMES=1` 没设，或 Monado 没重启。
+- `PIMAX_ROOMMAP` 被关闭，或 `PIMAX_ROOMMAP_FRAMES=0`，或 Monado 没重启。
 - 检查 `$XDG_RUNTIME_DIR/p3c-cam.frames` 是否存在。
 - 头显是否真的在出图（SLAM 是否启动）。
 
 ### `no head samples`
 
-- `PIMAX_ANCHOR=1` 没设。
+- `PIMAX_ROOMMAP` 被关闭，或 `PIMAX_ANCHOR=0`，或 Monado 没重启。
 - 检查 `$XDG_RUNTIME_DIR/pimax-anchor.head`。
 
 ### `relocalization failed on every frame`
@@ -226,7 +247,7 @@ SteamVR 或 OpenXR 应用就能拿到边界。宽度/深度是游玩区的物理
 - 删除地图重扫：
 
 ```bash
-rm -rf ~/.local/share/p3c/room
+rm -rf ~/.local/share/pimax-roommap/room
 ```
 
 ### 偏移不对 / 窗口位置偏
@@ -242,24 +263,26 @@ rm -rf ~/.local/share/p3c/room
 ### 安全区不生效
 
 - `pimax-stage-bounds` 文件里的 pid 必须是当前 Monado 进程的 pid。
-- Monado 必须包含 `PIMAX_STAGE_BOUNDS` 补丁（本包的 Monado 已包含）。
+- 使用本仓库锁定或更新后的 Monado（`PIMAX_STAGE_BOUNDS` 已包含）。
 
 ### 手柄偏移
 
-- `PIMAX_ANCHOR` 的 room offset 现在也应用到手柄位姿（补丁 `0106`）；如果手柄仍和头显错位，
-  说明安装的 Monado 还是旧版，需要重新构建整个包。
-- 只应用了 `live-apply`、没有重编 Monado 时，旧 Monado 只偏移头显，手柄会留在 SLAM 原始帧。
+- 当前 Monado 会把 `PIMAX_ANCHOR` 的 room offset 同时应用到头部、手柄和 gaze；如果手柄仍和头显错位，说明安装的 Monado 还是旧版，需要重新构建或安装更新后的包。
+- 只应用了 `live-apply`、没有重编 Monado 时，旧 Monado 可能只偏移头显，手柄会留在 SLAM 原始帧。
 
 ## 数据位置
 
 | 内容 | 路径 |
 |---|---|
-| 地图 | `~/.local/share/p3c/room/map.bin` |
-| 地图摘要 | `~/.local/share/p3c/room/room.json` |
+| 地图 | `${XDG_DATA_HOME:-~/.local/share}/pimax-roommap/room/map.bin` |
+| 地图摘要 | `${XDG_DATA_HOME:-~/.local/share}/pimax-roommap/room/room.json` |
+| 房间设置 | `${XDG_DATA_HOME:-~/.local/share}/pimax-roommap/room/room-setup.toml` |
 | 相机帧环 | `$XDG_RUNTIME_DIR/p3c-cam.frames` |
+| 标定 JSON | `$XDG_RUNTIME_DIR/pimax-p3c/calibration.json` |
 | Head pose ring | `$XDG_RUNTIME_DIR/pimax-anchor.head` |
 | 偏移 | `$XDG_RUNTIME_DIR/pimax-anchor.offset` |
 | 安全区尺寸 | `$XDG_RUNTIME_DIR/pimax-stage-bounds` |
+| 钩子日志 | `$XDG_RUNTIME_DIR/p3c-roommap-hook.log` |
 
 `$XDG_RUNTIME_DIR` 通常是 `/run/user/<uid>`，重启后清空，所以偏移/环不需要手动清理。
 
@@ -268,4 +291,4 @@ rm -rf ~/.local/share/p3c/room
 - 一张地图对应一个房间。多房间需要多个地图目录（目前不自动切换）。
 - 房间家具大改、光线剧变后，建议重扫。
 - 建图需要 4 个相机和 IMU 都正常；SLAM 没起来时 roommap 没有输入。
-- 这是实验性功能；遇到问题先看 Envision 的日志和 `journalctl --user -b`。
+- 房间地图默认启用；遇到问题先看 Envision 的日志、钩子日志和 `journalctl --user -b`。

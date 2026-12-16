@@ -1,10 +1,5 @@
-//! `p3c-roommap live-apply`: relocalize from the live frame ring (`PIMAX_ROOMMAP_FRAMES=1`) and
-//! the raw head-pose ring (`PIMAX_ANCHOR=1`), then write the offset for Monado.
-//!
-//! The rings are polled continuously for a few seconds, so the decision uses many frames instead
-//! of one 8-slot snapshot. When the map directory has a `room-setup.toml` (from
-//! `p3c-roommap setup capture`), the offset also puts the play-area centre on the floor with -Z
-//! forward, and the play area is written to Monado's `pimax-stage-bounds` file.
+//! `p3c-roommap live-apply`: relocalize from fresh, stable, same-pid frame and head-ring
+//! snapshots, then transactionally publish the offset and any configured stage bounds.
 
 use crate::applycmd;
 use crate::boundscmd;
@@ -13,66 +8,46 @@ use crate::frames;
 use crate::geom::{self, Pose};
 use crate::headring;
 use crate::map::{self, RelocParams, RoomMap};
-use crate::orb::{Image, OrbParams};
-use crate::quat::{mat_of, qyaw, quat_of};
+use crate::orb::OrbParams;
+use crate::quat::{mat_of, quat_of, qyaw};
+use crate::runtime;
 use crate::setup::{self, RoomSetup};
 use crate::stereo::{self, Rig};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// Live arguments.
 pub struct Args {
-    /// Saved map.
     pub map: PathBuf,
-    /// Calibration JSON.
     pub calib: PathBuf,
-    /// Frame ring (default `$XDG_RUNTIME_DIR/p3c-cam.frames`).
     pub frames: Option<PathBuf>,
-    /// Head ring (default `$XDG_RUNTIME_DIR/pimax-anchor.head`).
     pub ring: Option<PathBuf>,
-    /// Write the offset (otherwise print it).
     pub apply: bool,
-    /// Seconds to keep collecting frames (default 6).
     pub seconds: f64,
-    /// Consistent frames needed (default 3).
     pub min_frames: usize,
-    /// Monado pid (default: the writer of the head ring).
     pub pid: Option<u32>,
 }
 
 /// One live relocalization: `room_from_slam` plus what the fix was made from.
+#[derive(Debug)]
 pub struct LiveFix {
-    /// Pure map alignment (no room setup, no floor shift).
     pub room_from_slam: Pose,
-    /// Frames that matched the map.
     pub used: usize,
-    /// Unique frames seen in the ring.
     pub total: usize,
-    /// Frames that agreed with the final fix.
     pub consistent: usize,
-    /// Mean PnP inliers over the consistent frames.
     pub mean_inliers: f64,
-    /// Seconds spent collecting.
     pub seconds: f64,
-    /// Head ring path and samples, for a setup capture.
     pub ring_path: PathBuf,
-    /// Sorted head samples.
     pub ring: Vec<headring::Sample>,
+    /// Same Monado generation in both rings, including the final snapshot used by the fix.
+    pub pid: u32,
+    pub head_sequence: u32,
+    pub frame_sequence: u32,
 }
 
-fn runtime_dir() -> PathBuf {
-    std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/tmp"))
-}
-
-fn ring_pid(path: &Path) -> Option<u32> {
-    let b = std::fs::read(path).ok()?;
-    if b.len() < 16 {
-        return None;
-    }
-    Some(u32::from_le_bytes(b[12..16].try_into().ok()?))
+fn runtime_dir() -> Result<PathBuf, String> {
+    runtime::dir()
 }
 
 fn mean_yaw(v: &[f64]) -> f64 {
@@ -82,12 +57,12 @@ fn mean_yaw(v: &[f64]) -> f64 {
 }
 
 fn median(v: &mut [f64]) -> f64 {
-    v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    v.sort_by(f64::total_cmp);
     v[v.len() / 2]
 }
 
 fn yaw_diff(a: f64, b: f64) -> f64 {
-    let d = (a - b).abs();
+    let d = (a - b).abs().rem_euclid(std::f64::consts::TAU);
     d.min(std::f64::consts::TAU - d)
 }
 
@@ -98,12 +73,16 @@ fn consistent_fix(
     ts: &[[f64; 3]],
     min_keep: usize,
 ) -> Option<(f64, [f64; 3], Vec<usize>)> {
-    if yaws.len() < min_keep {
+    if yaws.len() != ts.len()
+        || yaws.len() < min_keep
+        || min_keep == 0
+        || !yaws.iter().all(|v| v.is_finite())
+        || !ts.iter().flatten().all(|v| v.is_finite())
+    {
         return None;
     }
-    // Pick the yaw cluster with the most frames that also agree in translation. A plain mean
-    // would let one bad frame pull the centre and reject the good ones.
     let mut best: Option<(usize, Vec<usize>)> = None;
+    let mut tied = false;
     for &yc in yaws {
         let near: Vec<usize> = (0..yaws.len())
             .filter(|&i| yaw_diff(yaws[i], yc).to_degrees() < 10.0)
@@ -111,17 +90,34 @@ fn consistent_fix(
         if near.len() < min_keep {
             continue;
         }
-        let tx = median(&mut near.iter().map(|&i| ts[i][0]).collect::<Vec<_>>());
-        let ty = median(&mut near.iter().map(|&i| ts[i][1]).collect::<Vec<_>>());
-        let tz = median(&mut near.iter().map(|&i| ts[i][2]).collect::<Vec<_>>());
-        let center = [tx, ty, tz];
-        let keep: Vec<usize> = near
-            .into_iter()
-            .filter(|&i| geom::norm(geom::sub(ts[i], center)) < 0.5)
-            .collect();
-        if keep.len() >= min_keep && best.as_ref().is_none_or(|b| keep.len() > b.0) {
-            best = Some((keep.len(), keep));
+        // Do not let a median of the whole yaw-near set choose one side of an equal spatial split.
+        for &center_index in &near {
+            let keep: Vec<usize> = near
+                .iter()
+                .copied()
+                .filter(|&i| geom::norm(geom::sub(ts[i], ts[center_index])) < 0.5)
+                .collect();
+            if keep.len() < min_keep {
+                continue;
+            }
+            match best.as_ref() {
+                None => {
+                    best = Some((keep.len(), keep));
+                    tied = false;
+                }
+                Some((best_len, current)) if keep.len() > *best_len => {
+                    best = Some((keep.len(), keep));
+                    tied = false;
+                }
+                Some((best_len, current)) if keep.len() == *best_len && keep != *current => {
+                    tied = true;
+                }
+                _ => {}
+            }
         }
+    }
+    if tied {
+        return None;
     }
     let (_, keep) = best?;
     let yaw = mean_yaw(&keep.iter().map(|&i| yaws[i]).collect::<Vec<_>>());
@@ -131,8 +127,13 @@ fn consistent_fix(
     Some((yaw, [tx, ty, tz], keep))
 }
 
-/// Relocalize against `map` from the current frame and head rings, polling them for up to
-/// `seconds`. Stops early once `min_frames` consistent frames span at least 0.5 s.
+#[derive(Clone, Copy)]
+struct Baseline {
+    pid: u32,
+    max_frame: u64,
+}
+
+/// Relocalize against `map`, using only frames and head samples newer than an initial snapshot.
 pub fn relocalize_live(
     map: &RoomMap,
     rig: &Rig,
@@ -141,9 +142,32 @@ pub fn relocalize_live(
     seconds: f64,
     min_frames: usize,
 ) -> Result<LiveFix, String> {
+    relocalize_live_for_pid(map, rig, frames_path, ring_path, seconds, min_frames, None)
+}
+
+/// Variant which additionally pins collection to an explicitly requested Monado pid.
+pub fn relocalize_live_for_pid(
+    map: &RoomMap,
+    rig: &Rig,
+    frames_path: &Path,
+    ring_path: &Path,
+    seconds: f64,
+    min_frames: usize,
+    target_pid: Option<u32>,
+) -> Result<LiveFix, String> {
+    if !seconds.is_finite() || !(0.0..=3600.0).contains(&seconds) {
+        return Err("live capture seconds must be finite and in 0..=3600".into());
+    }
+    if min_frames == 0 || target_pid == Some(0) {
+        return Err("min_frames and pid must be non-zero".into());
+    }
+    map.validate_rig(rig)?;
     let op = OrbParams::default();
     let rp = RelocParams::default();
-    let mut seen = HashSet::new();
+    let mut pending = BTreeMap::<u64, frames::Frame>::new();
+    let mut completed = HashSet::<u64>::new();
+    let mut baseline: Option<Baseline> = None;
+    let mut previous: Option<(u32, i64, u32)> = None; // head seq, head timestamp, frame seq
     let mut yaws = Vec::new();
     let mut ts: Vec<[f64; 3]> = Vec::new();
     let mut times: Vec<i64> = Vec::new();
@@ -152,35 +176,124 @@ pub fn relocalize_live(
     let mut used = 0usize;
     let t0 = Instant::now();
     let mut last_err = String::new();
-    let mut ring: Vec<headring::Sample> = Vec::new();
+
     loop {
-        match headring::load(ring_path) {
-            Ok(r) if !r.is_empty() => ring = r,
-            Ok(_) => last_err = format!("{}: no head samples", ring_path.display()),
-            Err(e) => last_err = e,
-        }
-        match frames::load_shm(frames_path, rig.cams.len()) {
-            Ok(frames) => {
-                for frame in &frames {
-                    if !seen.insert(frame.index) {
+        // Never retain the previous iteration's samples after a failed read.
+        let head = match headring::load_snapshot(ring_path) {
+            Ok(s) => s,
+            Err(e) => {
+                last_err = e;
+                if t0.elapsed().as_secs_f64() >= seconds {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+                continue;
+            }
+        };
+        let frame_snapshot = match frames::load_shm_snapshot(frames_path, rig.cams.len()) {
+            Ok(s) => s,
+            Err(e) => {
+                last_err = e;
+                if t0.elapsed().as_secs_f64() >= seconds {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+                continue;
+            }
+        };
+        if head.pid != frame_snapshot.pid {
+            last_err = format!("frame pid {} != head pid {}", frame_snapshot.pid, head.pid);
+            if baseline.is_some() {
+                return Err(format!("live Monado generation changed: {last_err}"));
+            }
+        } else if target_pid.is_some_and(|pid| pid != head.pid) {
+            return Err(format!(
+                "live rings belong to pid {}, not requested pid {}",
+                head.pid,
+                target_pid.unwrap()
+            ));
+        } else {
+            let pid = head.pid;
+            let max_frame = frame_snapshot
+                .frames
+                .iter()
+                .map(|f| f.index)
+                .max()
+                .unwrap_or(0);
+            let max_head_ts = head.samples.last().map(|s| s.ts_ns).unwrap_or(0);
+            let base = match baseline {
+                Some(b) => {
+                    if b.pid != pid {
+                        return Err(format!(
+                            "Monado restarted during capture (pid {} -> {pid}); discarding fix",
+                            b.pid
+                        ));
+                    }
+                    b
+                }
+                None => {
+                    baseline = Some(Baseline { pid, max_frame });
+                    previous = Some((head.sequence, max_head_ts, frame_snapshot.sequence));
+                    if t0.elapsed().as_secs_f64() >= seconds {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                    continue;
+                }
+            };
+
+            let (previous_head_seq, previous_head_ts, previous_frame_seq) =
+                previous.expect("baseline initializes sequence cursors");
+            let head_advanced =
+                head.sequence != previous_head_seq && max_head_ts > previous_head_ts;
+            let frames_advanced = frame_snapshot.sequence != previous_frame_seq;
+            if frames_advanced {
+                let current: HashSet<u64> = frame_snapshot.frames.iter().map(|f| f.index).collect();
+                let evicted: Vec<u64> = pending
+                    .keys()
+                    .filter(|index| !current.contains(*index))
+                    .copied()
+                    .collect();
+                for index in evicted {
+                    pending.remove(&index);
+                    completed.remove(&index);
+                }
+                for frame in &frame_snapshot.frames {
+                    if frame.index <= base.max_frame
+                        || completed.contains(&frame.index)
+                        || pending.contains_key(&frame.index)
+                    {
                         continue;
                     }
                     total += 1;
-                    let Some(ft) = frame.ts_ns else { continue };
-                    let Some(sample) = headring::nearest(&ring, ft, 20_000_000) else {
+                    pending.insert(frame.index, frame.clone());
+                }
+                previous = Some((previous_head_seq, previous_head_ts, frame_snapshot.sequence));
+            }
+            // Frames which arrived before their head sample stay pending and are retried whenever
+            // the head writer advances.  A stalled head writer never consumes new camera frames.
+            if head_advanced {
+                previous = Some((head.sequence, max_head_ts, frame_snapshot.sequence));
+                let indices: Vec<u64> = pending.keys().copied().collect();
+                for index in indices {
+                    let frame = pending.get(&index).expect("pending key");
+                    let Some(ft) = frame.ts_ns else {
+                        completed.insert(index);
+                        pending.remove(&index);
                         continue;
                     };
-                    if !sample.valid {
+                    let Some(sample) = headring::nearest(&head.samples, ft, 20_000_000) else {
+                        // The matching head sample may arrive in the next snapshot.  Keep the frame
+                        // pending instead of permanently marking it seen.
+                        continue;
+                    };
+                    if !sample.valid || !sample.position_valid || !sample.orientation_valid {
                         continue;
                     }
-                    let imgs: Vec<Image> = frame
-                        .images
-                        .iter()
-                        .filter_map(|g| Image::new(g.w, g.h, &g.data))
-                        .collect();
-                    if imgs.len() != rig.cams.len() {
-                        continue;
-                    }
+                    let imgs = match calib::frame_images(rig, &frame.images) {
+                        Ok(v) => v,
+                        Err(e) => return Err(format!("frame {index}: {e}")),
+                    };
                     let feats: Vec<_> = rig
                         .cams
                         .iter()
@@ -189,38 +302,52 @@ pub fn relocalize_live(
                         .collect();
                     let kps: Vec<usize> = feats.iter().map(|f| f.kps.len()).collect();
                     let r_tilt = map::tilt_of(quat_of(&sample.pose.r));
-                    match map.relocalize(&feats, rig, &r_tilt, None, &rp) {
+                    let result = map.relocalize(&feats, rig, &r_tilt, None, &rp);
+                    match result {
                         Some(r) => {
                             let (yaw, t) = map::room_from_slam(&r, &sample.pose);
                             eprintln!(
                                 "frame {}: kps {:?} -> ok, inliers {}",
                                 frame.index, kps, r.inliers
                             );
-                            yaws.push(yaw);
-                            ts.push(t);
-                            times.push(ft);
-                            inliers.push(r.inliers as f64);
-                            used += 1;
+                            if yaw.is_finite() && t.iter().all(|v| v.is_finite()) {
+                                yaws.push(yaw);
+                                ts.push(t);
+                                times.push(ft);
+                                inliers.push(r.inliers as f64);
+                                used += 1;
+                            }
                         }
-                        None => {
-                            eprintln!("frame {}: kps {:?} -> no reloc", frame.index, kps);
-                        }
+                        None => eprintln!("frame {}: kps {:?} -> no reloc", frame.index, kps),
+                    }
+                    // PnP/image processing was completed.  Only lack of a valid head match retries.
+                    completed.insert(index);
+                    pending.remove(&index);
+                }
+
+                if let Some((_, _, keep)) = consistent_fix(&yaws, &ts, min_frames) {
+                    let span = keep
+                        .iter()
+                        .map(|&i| times[i])
+                        .max()
+                        .unwrap_or(0)
+                        .saturating_sub(keep.iter().map(|&i| times[i]).min().unwrap_or(0));
+                    if span >= 500_000_000 {
+                        return finish(
+                            yaws,
+                            ts,
+                            times,
+                            inliers,
+                            ring_path,
+                            head,
+                            frame_snapshot.sequence,
+                            total,
+                            used,
+                            t0,
+                            min_frames,
+                        );
                     }
                 }
-            }
-            Err(e) => last_err = e,
-        }
-        if let Some((_, _, keep)) = consistent_fix(&yaws, &ts, min_frames) {
-            let span = keep
-                .iter()
-                .map(|&i| times[i])
-                .max()
-                .unwrap_or(0)
-                .saturating_sub(keep.iter().map(|&i| times[i]).min().unwrap_or(0));
-            if span >= 500_000_000 {
-                return finish(
-                    yaws, ts, inliers, ring_path, ring, total, used, t0, min_frames,
-                );
             }
         }
         if t0.elapsed().as_secs_f64() >= seconds {
@@ -230,12 +357,28 @@ pub fn relocalize_live(
     }
     if total == 0 {
         return Err(format!(
-            "no frames captured in {:.1} s ({last_err})",
-            seconds
+            "no fresh same-pid frames captured in {seconds:.1} s ({last_err})"
         ));
     }
+    // Use one final stable snapshot; a read failure must not fall back to older samples.
+    let head = headring::load_snapshot(ring_path)?;
+    let fs = frames::load_shm_snapshot(frames_path, rig.cams.len())?;
+    let base = baseline.ok_or("no same-pid live baseline was captured")?;
+    if head.pid != base.pid || fs.pid != base.pid {
+        return Err("Monado pid changed before the fix was finalized".into());
+    }
     finish(
-        yaws, ts, inliers, ring_path, ring, total, used, t0, min_frames,
+        yaws,
+        ts,
+        times,
+        inliers,
+        ring_path,
+        head,
+        fs.sequence,
+        total,
+        used,
+        t0,
+        min_frames,
     )
 }
 
@@ -243,9 +386,11 @@ pub fn relocalize_live(
 fn finish(
     yaws: Vec<f64>,
     ts: Vec<[f64; 3]>,
+    times: Vec<i64>,
     inliers: Vec<f64>,
     ring_path: &Path,
-    ring: Vec<headring::Sample>,
+    head: headring::Snapshot,
+    frame_sequence: u32,
     total: usize,
     used: usize,
     t0: Instant,
@@ -253,7 +398,7 @@ fn finish(
 ) -> Result<LiveFix, String> {
     if used == 0 {
         return Err(format!(
-            "relocalization failed on every frame ({total} frames in {:.1} s)",
+            "relocalization failed on every frame ({total} fresh frames in {:.1} s)",
             t0.elapsed().as_secs_f64()
         ));
     }
@@ -265,24 +410,42 @@ fn finish(
             min_frames
         ));
     };
-    let mean_inliers =
-        keep.iter().map(|&i| inliers[i]).sum::<f64>() / keep.len().max(1) as f64;
+    if times.len() != yaws.len() {
+        return Err("internal live timestamp/result length mismatch".into());
+    }
+    let span = keep
+        .iter()
+        .map(|&i| times[i])
+        .max()
+        .unwrap_or(0)
+        .saturating_sub(keep.iter().map(|&i| times[i]).min().unwrap_or(0));
+    if span < 500_000_000 {
+        return Err(format!(
+            "consistent live frames span only {:.3} s; need at least 0.500 s",
+            span as f64 / 1e9
+        ));
+    }
+    let pose = Pose {
+        r: mat_of(qyaw(yaw)),
+        t,
+    };
+    applycmd::validate_pose(&pose)?;
+    let mean_inliers = keep.iter().map(|&i| inliers[i]).sum::<f64>() / keep.len().max(1) as f64;
     Ok(LiveFix {
-        room_from_slam: Pose {
-            r: mat_of(qyaw(yaw)),
-            t,
-        },
+        room_from_slam: pose,
         used,
         total,
         consistent: keep.len(),
         mean_inliers,
         seconds: t0.elapsed().as_secs_f64(),
         ring_path: ring_path.to_path_buf(),
-        ring,
+        ring: head.samples,
+        pid: head.pid,
+        head_sequence: head.sequence,
+        frame_sequence,
     })
 }
 
-/// Count the largest consistent subset (for the error message).
 fn consistent_count(yaws: &[f64], ts: &[[f64; 3]], min_keep: usize) -> usize {
     consistent_fix(yaws, ts, min_keep)
         .map(|(_, _, k)| k.len())
@@ -291,57 +454,62 @@ fn consistent_count(yaws: &[f64], ts: &[[f64; 3]], min_keep: usize) -> usize {
 
 /// Run live relocalization.
 pub fn run(a: &Args) -> Result<(), String> {
+    if a.pid == Some(0) {
+        return Err("pid must be non-zero".into());
+    }
     let rig = calib::load(&a.calib)?;
     let map = RoomMap::load(&a.map)?;
-    let frames_path = a
-        .frames
-        .clone()
-        .unwrap_or_else(|| runtime_dir().join("p3c-cam.frames"));
-    let ring_path = a
-        .ring
-        .clone()
-        .unwrap_or_else(|| runtime_dir().join("pimax-anchor.head"));
-    let fix = relocalize_live(
+    map.validate_rig(&rig)?;
+    let frames_path = match &a.frames {
+        Some(p) => p.clone(),
+        None => runtime_dir()?.join("p3c-cam.frames"),
+    };
+    let ring_path = match &a.ring {
+        Some(p) => p.clone(),
+        None => runtime_dir()?.join("pimax-anchor.head"),
+    };
+    let fix = relocalize_live_for_pid(
         &map,
         &rig,
         &frames_path,
         &ring_path,
         a.seconds,
         a.min_frames.max(3),
+        a.pid,
     )?;
-    let setup = match RoomSetup::load(&a.map) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("room map: ignoring {e}");
-            None
-        }
-    };
+    // A present but malformed setup is fatal, never equivalent to no setup.
+    let setup = RoomSetup::load(&a.map)?;
+    if let Some(s) = &setup {
+        s.validate()?;
+    }
     let final_pose = setup::final_offset(
         &fix.room_from_slam,
         setup.as_ref().map(|s| s.floor_y),
         setup.as_ref(),
     );
-    let yaw = crate::map::yaw_of_mat(&final_pose.r);
-    let pid = a.pid.or_else(|| ring_pid(&ring_path)).unwrap_or(0);
+    applycmd::validate_pose(&final_pose)?;
+    let yaw = map::yaw_of_mat(&final_pose.r);
+    let pid = a.pid.unwrap_or(fix.pid);
+    if pid == 0 || pid != fix.pid {
+        return Err("Monado pid changed or was not captured".into());
+    }
     if let Some(s) = &setup {
         eprintln!("room map: {}", s.describe());
     }
     if a.apply {
-        if pid == 0 {
-            return Err("no Monado pid: pass --pid or start Monado with PIMAX_ANCHOR=1".into());
+        let head = headring::load_snapshot(&ring_path)?;
+        let frame_snapshot = frames::load_shm_snapshot(&frames_path, rig.cams.len())?;
+        if head.pid != pid || frame_snapshot.pid != pid {
+            return Err("Monado generation changed before commit; nothing was written".into());
         }
-        let p = applycmd::write_offset(&final_pose, pid)?;
+        let offset_path = applycmd::offset_path()?;
+        let offset = applycmd::offset_text(&final_pose, pid).into_bytes();
         if let Some(s) = &setup {
-            if s.play_area.iter().all(|v| *v >= 0.3) {
-                if let Err(e) = boundscmd::run(&boundscmd::Args {
-                    width: s.play_area[0],
-                    depth: s.play_area[1],
-                    pid: Some(pid),
-                    file: None,
-                }) {
-                    eprintln!("room map: stage bounds not written: {e}");
-                }
-            }
+            let bounds_path = boundscmd::output_path(None)?;
+            let bounds = boundscmd::bounds_text(s.play_area[0], s.play_area[1], pid)?.into_bytes();
+            runtime::atomic_commit(&[(offset_path.clone(), offset), (bounds_path, bounds)])?;
+        } else {
+            runtime::atomic_write(&offset_path, offset)?;
         }
         println!(
             "live: {}/{} frames, {} consistent, mean inliers {:.1}, yaw {:.2} deg, t [{:.3}, {:.3}, {:.3}] -> {}",
@@ -353,7 +521,7 @@ pub fn run(a: &Args) -> Result<(), String> {
             final_pose.t[0],
             final_pose.t[1],
             final_pose.t[2],
-            p.display()
+            offset_path.display()
         );
     } else {
         print!("{}", applycmd::offset_text(&final_pose, pid));
@@ -393,9 +561,75 @@ mod tests {
     }
 
     #[test]
-    fn consistent_fix_needs_enough_frames() {
+    fn consistent_fix_rejects_equal_translation_clusters() {
+        let yaws = [0.1; 6];
+        let ts = [
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [10.0, 0.0, 0.0],
+        ];
+        assert!(consistent_fix(&yaws, &ts, 3).is_none());
+    }
+
+    #[test]
+    fn consistent_fix_needs_enough_frames_and_finite_values() {
         let yaws = [0.10, 0.11];
         let ts = [[0.0, 0.0, 0.0], [0.01, 0.0, 0.01]];
         assert!(consistent_fix(&yaws, &ts, 3).is_none());
+        assert!(consistent_fix(&[f64::NAN, 0.0], &ts, 1).is_none());
+    }
+
+    #[test]
+    fn finish_rejects_short_consistent_burst_even_on_timeout_path() {
+        let head = headring::Snapshot {
+            pid: 1,
+            sequence: 2,
+            samples: Vec::new(),
+        };
+        let result = finish(
+            vec![0.1; 3],
+            vec![[0.0; 3]; 3],
+            vec![0, 100_000_000, 200_000_000],
+            vec![20.0; 3],
+            Path::new("head"),
+            head.clone(),
+            2,
+            3,
+            3,
+            Instant::now(),
+            3,
+        );
+        assert!(result.unwrap_err().contains("span"));
+        let accepted = finish(
+            vec![0.1; 3],
+            vec![[0.0; 3]; 3],
+            vec![0, 250_000_000, 500_000_000],
+            vec![20.0; 3],
+            Path::new("head"),
+            head,
+            2,
+            3,
+            3,
+            Instant::now(),
+            3,
+        );
+        assert!(accepted.is_ok());
+    }
+
+    #[test]
+    fn non_finite_duration_is_rejected_before_loop() {
+        let map = RoomMap::default();
+        let rig = calib::parse(&format!(
+            "{{\"cams\":[{}]}}",
+            r#"{"id":0,"width":8,"height":8,"fx":4.0,"fy":4.0,"cx":4.0,"cy":4.0,"k":[0,0,0,0],"body_from_cam":{"t":[0,0,0],"q":[0,0,0,1]}}"#
+        ))
+        .unwrap();
+        assert!(relocalize_live(&map, &rig, Path::new("x"), Path::new("y"), f64::NAN, 3).is_err());
+        assert!(
+            relocalize_live(&map, &rig, Path::new("x"), Path::new("y"), f64::INFINITY, 3).is_err()
+        );
     }
 }

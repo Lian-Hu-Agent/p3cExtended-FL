@@ -4,5 +4,7 @@
 #
 # `TAG+="uaccess"` lets the seated desktop user open the device without being
 # added to a group; GROUP="input" additionally keeps it usable from services.
-SUBSYSTEM=="hidraw", ATTRS{idVendor}=="34a4", MODE="0660", GROUP="input", TAG+="uaccess"
-SUBSYSTEM=="usb",    ATTRS{idVendor}=="34a4", MODE="0660", GROUP="input", TAG+="uaccess"
+# Also queue the uaccess builtin here: 73-seat-late.rules only queues it for tags present when it
+# runs, and a 99-*.rules file is processed afterwards.
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="34a4", MODE="0660", GROUP="input", TAG+="uaccess", RUN{builtin}+="uaccess"
+SUBSYSTEM=="usb",    ATTRS{idVendor}=="34a4", MODE="0660", GROUP="input", TAG+="uaccess", RUN{builtin}+="uaccess"

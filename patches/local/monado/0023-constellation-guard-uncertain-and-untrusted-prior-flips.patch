@@ -1,0 +1,192 @@
+constellation: keep the gyro fallback guard for uncertain and untrusted fused priors
+
+The 2026-12-15 13:53 dogfight log still shows 14 s, 28 s and 70 s controller losses after 0022. Timeout-inflated fused priors (sigma 14-25 deg) skipped the gyro veto, so confirmed flips of 108-173 deg were accepted (device 1 13cm/173deg sigma25 at 76042.887 s; device 0 29cm/108deg sigma16 at 75700.733 s) and poisoned last_known_pose/fusion. The later 15:38 log then lost the left controller for 45.6 s (ts 413.09 to 458.70): a prior-lost escape reset the fusion at 413.05 and 40 ms later a confirmed 178 deg / 27 cm flip at sigma 7 deg / IMU residual -1 was accepted because the prior existed and was confident, but prior_untrusted skipped both gyro vetoes while the no-prior ceiling only covered a missing prior. A second 176 deg flip at ts 488.16 shows the same bypass.
+
+When a fused prior exists but is not trusted (rotation sigma above JUMP_IMU_MAX_SIGMA_DEG, or reset/escape/rejection-streak untrusted), use the orientation-only fallback as an all-solve veto reference with a 90 degree flip guard (CONSTELLATION_JUMP_NO_PRIOR_MAX_DEG) instead of disabling the veto, without the redundant always-true inner condition. Keep the legacy <=90 degree timeout recovery, the prior-less timeout gate and the stricter confirmed-jump residual trust rules. Add regressions for timeout-inflated and untrusted confident priors rejecting a fallback-disagreeing 120 degree flip and accepting a fallback-consistent 80 degree turn. The timeout path was replay-identical to 0022; the untrusted-confident fix changes 12 of 14 replays by rejecting previously accepted fallback-disagreeing flips.
+
+Verified: chain recovery 9 cases / 93 assertions.
+diff --git a/src/xrt/tracking/constellation/t_constellation_tracker.cpp b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
+index 2daf96bb84e0a1d2db34b8bafdc48a77146d80f4..858ceeaf4972d239b70223c852e04d41f1ba006b 100644
+--- a/src/xrt/tracking/constellation/t_constellation_tracker.cpp
++++ b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
+@@ -3584,38 +3584,52 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+ 	const int64_t max_sigma = debug_get_num_option_constellation_jump_imu_max_sigma_deg();
+ 	const bool prior_confident = max_sigma <= 0 || prior_rot_sigma_deg <= (float)max_sigma;
+ 	/*
+-	 * When the fused prior has expired, the orientation-only fallback continues from the last accepted pose through
+-	 * the gyro, so it serves as the same kind of reference while the fusion window has no prior yet. Without it a
+-	 * fusion reset plus a hand turned more than JUMP_NO_PRIOR_MAX_DEG left the device locked out of every honest
+-	 * re-acquisition (2026-12-15 session: 43.8 s of continuous refused confirmed jumps until the hand came back
+-	 * inside 90 deg of the stale last pose).
++	 * The gyro reference: the fused prior while it is trusted; when the fused prior is timeout-inflated
++	 * (!prior_confident) or marked untrusted (reset/escape), the orientation-only fallback guards against
++	 * > JUMP_NO_PRIOR_MAX_DEG flips. The 2026-12-15 13:53 log still accepted 108-173 deg confirmed flips at
++	 * sigma 14-25 deg though the gyro showed only a few degrees of rotation; the 15:38 log accepted a 178 deg
++	 * flip at sigma 7 deg right after a prior-lost reset. A prior-less recovery still uses the fallback only after
++	 * a gap of at least the prior-lost timeout, so brief resets and fast re-acquisitions keep their old behavior.
+ 	 */
+ 	std::optional<xrt_quat> imu_reference_orientation;
++	bool uncertain_prior_fallback = false;
++	if (Txr_world_device_prior.has_value() && prior_confident && !prior_untrusted) {
++		imu_reference_orientation = Txr_world_device_prior->orientation;
++	} else if (imu_fallback_orientation.has_value() && self_last.has_value()) {
++		if (Txr_world_device_prior.has_value()) {
++			// Uncertain/untrusted fused prior: the independent gyro fallback stays armed for the all-solve veto,
++			// with the wider JUMP_NO_PRIOR_MAX_DEG ceiling so a legitimate <=90 deg timeout recovery still works.
++			imu_reference_orientation = imu_fallback_orientation;
++			uncertain_prior_fallback = true;
++		} else {
++			const int64_t fallback_min_gap_ns =
++			    debug_get_num_option_constellation_prior_lost_timeout_ms() * U_TIME_1MS_IN_NS;
++			if (fallback_min_gap_ns > 0 &&
++			    sample.timestamp_ns - self_last->timestamp_ns >= fallback_min_gap_ns) {
++				imu_reference_orientation = imu_fallback_orientation;
++			}
++		}
++	}
++	// The stricter confirmed-jump residual veto keeps its original trust rules: a timeout-inflated or untrusted
++	// fused prior still stands down, while a prior-less fallback keeps corroborating large re-acquisitions.
++	std::optional<xrt_quat> confirmed_reference_orientation;
+ 	if (Txr_world_device_prior.has_value()) {
+-		if (!prior_untrusted) {
+-			imu_reference_orientation = Txr_world_device_prior->orientation;
++		if (prior_confident && !prior_untrusted) {
++			confirmed_reference_orientation = Txr_world_device_prior->orientation;
+ 		}
+ 	} else {
+-		/*
+-		 * The fallback is an IMU attitude anchored to the last accepted pose, not the reset fusion's prior, so an
+-		 * untrusted/expired fusion prior does not invalidate it. Only lean on it after the dropout has lasted at
+-		 * least the prior-lost timeout: brief resets and fast re-acquisitions keep their existing behaviour, while a
+-		 * long occlusion (the 2026-12-15 dogfight log lost the left hand for 43.8 s) gets a gyro reference that
+-		 * survives the reset.
+-		 */
+-		const int64_t fallback_min_gap_ns =
+-		    debug_get_num_option_constellation_prior_lost_timeout_ms() * U_TIME_1MS_IN_NS;
+-		if (imu_fallback_orientation.has_value() && self_last.has_value() && fallback_min_gap_ns > 0 &&
+-		    sample.timestamp_ns - self_last->timestamp_ns >= fallback_min_gap_ns) {
+-			imu_reference_orientation = imu_fallback_orientation;
+-		}
++		confirmed_reference_orientation = imu_reference_orientation;
+ 	}
+-	if (imu_deg > 0 && prior_confident && imu_reference_orientation.has_value()) {
++	const int64_t imu_veto_deg =
++	    uncertain_prior_fallback
++	        ? std::max<int64_t>(imu_deg, debug_get_num_option_constellation_jump_no_prior_max_deg())
++	        : imu_deg;
++	if (imu_veto_deg > 0 && imu_reference_orientation.has_value()) {
+ 		const int64_t gap_ns = self_last.has_value() ? sample.timestamp_ns - self_last->timestamp_ns : 0;
+ 		if (imu_window_s <= 0 || (gap_ns > 0 && gap_ns <= imu_window_s * U_TIME_1S_IN_NS)) {
+ 			const float imu_moved_deg =
+ 			    quat_angle_deg(*imu_reference_orientation, Txr_world_device.orientation);
+-			if (imu_moved_deg > (float)imu_deg) {
++			if (imu_moved_deg > (float)imu_veto_deg) {
+ 				static std::atomic<uint64_t> imu_refused[8];
+ 				const size_t imu_slot = std::min<size_t>((size_t)device->id, 7);
+ 				const uint64_t n = ++imu_refused[imu_slot];
+@@ -3626,7 +3640,7 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+ 					        " deg); the exposures agree with each other but not with the gyro"
+ 					        " (since the last fix: optical %.0f deg, gyro %.0f deg); tilt %.0f deg "
+ 					        "from the prior at ts %" PRIi64,
+-					        n, (int)device->id, imu_moved_deg, imu_deg,
++					        n, (int)device->id, imu_moved_deg, imu_veto_deg,
+ 					        self_last.has_value()
+ 					            ? quat_angle_deg(self_last->Txr_world_device.orientation,
+ 						                     Txr_world_device.orientation)
+@@ -3824,12 +3838,12 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+ 	 * uncertain or reset prior cannot contradict the independent exposures that have already agreed with each other.
+ 	 */
+ 	float imu_residual_deg = -1.0f;
+-	if (gyro_agree_deg > 0 && prior_confident && self_last.has_value() && imu_reference_orientation.has_value()) {
++	if (gyro_agree_deg > 0 && self_last.has_value() && confirmed_reference_orientation.has_value()) {
+ 		const float optical_deg =
+ 		    quat_angle_deg(self_last->Txr_world_device.orientation, Txr_world_device.orientation);
+ 		const float gyro_deg =
+-		    quat_angle_deg(self_last->Txr_world_device.orientation, *imu_reference_orientation);
+-		imu_residual_deg = quat_angle_deg(*imu_reference_orientation, Txr_world_device.orientation);
++		    quat_angle_deg(self_last->Txr_world_device.orientation, *confirmed_reference_orientation);
++		imu_residual_deg = quat_angle_deg(*confirmed_reference_orientation, Txr_world_device.orientation);
+ 		if (imu_residual_deg > (float)gyro_agree_deg) {
+ 			static std::atomic<uint64_t> gyro_refused[8];
+ 			const uint64_t k = ++gyro_refused[slot];
+@@ -4097,8 +4111,7 @@ prior_gate_accepts(ConstellationTracker *tracker,
+ 	// the device (and become a keyframe). This also runs for an in-gate solve, where only the head distance can
+ 	// trigger it.
+ 	std::optional<xrt_quat> imu_fallback_orientation;
+-	if (!device_state.Txr_world_device_prior.has_value() && device->sensor_fusion != nullptr &&
+-	    debug_get_bool_option_constellation_orientation_fallback()) {
++	if (device->sensor_fusion != nullptr && debug_get_bool_option_constellation_orientation_fallback()) {
+ 		xrt_quat fallback_orientation;
+ 		if (device->sensor_fusion->getOrientationFallback(sample.timestamp_ns, &fallback_orientation)) {
+ 			imu_fallback_orientation = fallback_orientation;
+diff --git a/tests/tests_constellation_recovery.cpp b/tests/tests_constellation_recovery.cpp
+index 5633c6cdb3e0c3c9b731879a855225b6eea3523c..9bc7f05fcf4d054b06ef65cbfbad572111d6dbbf 100644
+--- a/tests/tests_constellation_recovery.cpp
++++ b/tests/tests_constellation_recovery.cpp
+@@ -672,3 +672,66 @@ TEST_CASE("Orientation fallback corroborates a large no-prior re-acquisition",
+ 		CHECK(jump);
+ 	}
+ }
++
++TEST_CASE("Orientation fallback vetoes flips when the fused prior is uncertain or untrusted",
++          "[constellation][recovery][orientation-fallback]")
++{
++	setenv("CONSTELLATION_JUMP_IMU_MAX_SIGMA_DEG", "10", 1);
++	setenv("CONSTELLATION_JUMP_IMU_DEG", "60", 1);
++	setenv("CONSTELLATION_JUMP_GYRO_AGREE_DEG", "30", 1);
++
++	auto run = [](Fixture &fixture, const xrt_pose &prior, float prior_sigma_deg, bool prior_untrusted,
++	              const xrt_pose &candidate, const std::optional<xrt_quat> &fallback) {
++		CameraSample sample{};
++		sample.timestamp_ns = kBaseNs;
++		bool recovery_rejected = false;
++		bool jump_candidate = false;
++		const bool accepted = jump_confirmation_accepts(
++		    &fixture.tracker, sample, fixture.device, candidate, prior, prior_sigma_deg, std::nullopt, 6, false,
++		    prior_untrusted, &recovery_rejected, &jump_candidate, fallback);
++		return std::tuple<bool, bool, bool>{accepted, recovery_rejected, jump_candidate};
++	};
++
++	const xrt_pose prior = rotated_z(120.0f);
++	const xrt_pose candidate = rotated_z(120.0f);
++	const xrt_quat identity_orientation{0.0f, 0.0f, 0.0f, 1.0f};
++	const std::optional<xrt_quat> fallback = identity_orientation;
++
++	SECTION("timeout-inflated covariance cannot wave a fallback-disagreeing flip through")
++	{
++		Fixture fixture;
++		const auto [accepted, rejected, jump] = run(fixture, prior, 20.0f, false, candidate, fallback);
++		CHECK_FALSE(accepted);
++		CHECK(rejected);
++		CHECK(jump);
++	}
++
++	SECTION("an untrusted and inflated fused prior still cannot disable the fallback veto")
++	{
++		Fixture fixture;
++		const auto [accepted, rejected, jump] = run(fixture, prior, 20.0f, true, candidate, fallback);
++		CHECK_FALSE(accepted);
++		CHECK(rejected);
++		CHECK(jump);
++	}
++
++	SECTION("an untrusted confident fused prior cannot disable the fallback veto")
++	{
++		Fixture fixture;
++		const auto [accepted, rejected, jump] = run(fixture, prior, 7.0f, true, candidate, fallback);
++		CHECK_FALSE(accepted);
++		CHECK(rejected);
++		CHECK(jump);
++	}
++
++	SECTION("an untrusted confident prior still allows a fallback-consistent turn below the flip ceiling")
++	{
++		Fixture fixture;
++		const xrt_pose below_ceiling = rotated_z(80.0f);
++		const auto [accepted, rejected, jump] =
++		    run(fixture, below_ceiling, 7.0f, true, below_ceiling, fallback);
++		CHECK(accepted);
++		CHECK_FALSE(rejected);
++		CHECK(jump);
++	}
++}

@@ -1,0 +1,63 @@
+From b5a22d5dada6b21d49eee21a615322c06d2104fc Mon Sep 17 00:00:00 2001
+From: Lian-Hu-Agent <318825373+Lian-Hu-Agent@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 03:28:34 +0800
+Subject: [PATCH 5/7] ui: add P3P cache toggle to lab
+
+---
+ src/ui/pimax_common.rs |  1 +
+ src/ui/pimax_pages.rs  | 16 ++++++++++++++++
+ 2 files changed, 17 insertions(+)
+
+diff --git a/src/ui/pimax_common.rs b/src/ui/pimax_common.rs
+index 20ac3a9b04869ea527bd0cb73300752a6cd81e39..73f5afb78799a931d4900ea015aca89a0b62fc34 100644
+--- a/src/ui/pimax_common.rs
++++ b/src/ui/pimax_common.rs
+@@ -630,6 +630,7 @@ pub fn stale_hint() -> String {
+ /// Environment variables the Pimax pages own. The generic Environment Variables list must not offer a second
+ /// editor for them: two editors for one value is how a leftover experiment silently cancels a GUI setting.
+ pub const MANAGED_KEYS: &[&str] = &[
++    "CONSTELLATION_P3P_CACHE",
+     "CONSTELLATION_TRACKER_PROFILE",
+     "PIMAX_AUDIO_INPUT",
+     "PIMAX_AUDIO_OUTPUT",
+diff --git a/src/ui/pimax_pages.rs b/src/ui/pimax_pages.rs
+index 5e844f3226d21f19aa960d284084f90bf95d7e45..6c4af89c520630345526e2c4801b3592c77219ff 100644
+--- a/src/ui/pimax_pages.rs
++++ b/src/ui/pimax_pages.rs
+@@ -63,6 +63,7 @@ const LAB_OPTION_KEYS: &[&str] = &[
+     "CONSTELLATION_DEEP_SEARCH_DELAY_MS",
+     "CONSTELLATION_DEEP_SEARCH_MIN_FAILS",
+     "CONSTELLATION_DROPOUT_TRACE",
++    "CONSTELLATION_P3P_CACHE",
+ ];
+ 
+ type LabCallbacks = Rc<RefCell<Vec<Box<dyn Fn()>>>>;
+@@ -2310,6 +2311,16 @@ impl SimpleComponent for EnvironmentPage {
+             language.clone(),
+             callbacks.clone(),
+         ));
++        lab.add_row(&lab_bool(
++            &ctx,
++            "CONSTELLATION_P3P_CACHE",
++            "P3P result cache",
++            "P3P 结果缓存",
++            "Reuse the exact P3P result when consecutive quadruples share their first three LED/blob pairs; ~20% faster, output unchanged; restart Monado",
++            "连续四元组共享前三个 LED/blob 对时复用精确 P3P 结果；约快 20%，输出不变；重启 Monado 生效",
++            language.clone(),
++            callbacks.clone(),
++        ));
+         content.append(&lab);
+ 
+         spawn_poll(sender.input_sender(), || EnvironmentMsg::Poll);
+@@ -2746,6 +2757,11 @@ mod lab_tests {
+         assert_eq!(DEEP_SEARCH_MIN_FAILS_DEFAULT, 1.0);
+     }
+ 
++    #[test]
++    fn p3p_cache_is_in_experimental_options() {
++        assert!(LAB_OPTION_KEYS.contains(&"CONSTELLATION_P3P_CACHE"));
++    }
++
+     #[test]
+     fn chinese_disclaimer_is_exact_and_development_focused() {
+         assert_eq!(

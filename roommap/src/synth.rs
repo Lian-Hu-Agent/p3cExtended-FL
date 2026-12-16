@@ -7,6 +7,21 @@
 use crate::geom::{self, Pose, Vec3};
 use crate::kb4::Kb4;
 
+const MAX_SYNTH_PIXELS: usize = 4 * 1024 * 1024;
+
+fn synthetic_area(w: usize, h: usize) -> Result<usize, String> {
+    if w == 0 || h == 0 {
+        return Err("synthetic image dimensions must be non-zero".into());
+    }
+    let area = w.checked_mul(h).ok_or("synthetic image area overflow")?;
+    if area > MAX_SYNTH_PIXELS {
+        return Err(format!(
+            "synthetic image has {area} pixels, limit is {MAX_SYNTH_PIXELS}"
+        ));
+    }
+    Ok(area)
+}
+
 /// Unit camera rays of 2x2 sub-pixel samples per pixel (KB4 unprojection done once). Averaging the samples
 /// stands in for optics and pixel integration (single samples alias sharp edges differently in every view).
 #[derive(Clone, Debug)]
@@ -21,9 +36,18 @@ pub struct RayTable {
 
 impl RayTable {
     /// Build for one camera.
+    ///
+    /// This compatibility wrapper panics for invalid dimensions. Use [`RayTable::try_new`] for
+    /// caller-supplied camera models.
     pub fn new(intr: &Kb4) -> RayTable {
+        Self::try_new(intr).expect("invalid synthetic camera dimensions")
+    }
+
+    /// Build a ray table with checked, bounded dimensions.
+    pub fn try_new(intr: &Kb4) -> Result<RayTable, String> {
         let (w, h) = (intr.width as usize, intr.height as usize);
-        let mut rays = Vec::with_capacity(w * h);
+        let area = synthetic_area(w, h)?;
+        let mut rays = Vec::with_capacity(area);
         for y in 0..h {
             for x in 0..w {
                 let mut r = [[0f32; 3]; 4];
@@ -39,7 +63,7 @@ impl RayTable {
                 rays.push(r);
             }
         }
-        RayTable { w, h, rays }
+        Ok(RayTable { w, h, rays })
     }
 }
 
@@ -222,8 +246,28 @@ impl Room {
     }
 
     /// Render with a precomputed ray table (fast for many frames of one camera).
+    ///
+    /// This compatibility wrapper panics if the public fields were manually made inconsistent.
+    /// Use [`Room::try_render_rays`] to handle that error.
     pub fn render_rays(&self, rays: &RayTable, room_from_cam: &Pose) -> Vec<u8> {
-        let mut img = vec![0u8; rays.w * rays.h];
+        self.try_render_rays(rays, room_from_cam)
+            .expect("invalid synthetic ray table")
+    }
+
+    /// Render only when the ray table has exactly one four-ray entry per pixel.
+    pub fn try_render_rays(
+        &self,
+        rays: &RayTable,
+        room_from_cam: &Pose,
+    ) -> Result<Vec<u8>, String> {
+        let area = synthetic_area(rays.w, rays.h)?;
+        if rays.rays.len() != area {
+            return Err(format!(
+                "ray table has {} entries, expected {area}",
+                rays.rays.len()
+            ));
+        }
+        let mut img = vec![0u8; area];
         for (i, r4) in rays.rays.iter().enumerate() {
             let (mut sum, mut n) = (0.0, 0);
             for r in r4 {
@@ -243,12 +287,62 @@ impl Room {
                 img[i] = (sum / n as f64).round() as u8;
             }
         }
-        img
+        Ok(img)
     }
 
     /// Distance along a camera ray (for checking triangulation).
     pub fn depth(&self, room_from_cam: &Pose, ray_cam: Vec3) -> Option<f64> {
         let d = geom::normalize(geom::mat_vec(&room_from_cam.r, ray_cam));
         self.trace(room_from_cam.t, d).map(|(t, _)| t)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ray_table_dimensions_are_checked_and_bounded() {
+        let huge = Kb4::new(
+            u32::MAX,
+            u32::MAX,
+            250.0,
+            250.0,
+            0.0,
+            0.0,
+            [0.0; 4],
+            Vec::new(),
+        );
+        assert!(RayTable::try_new(&huge).is_err());
+        let zero = Kb4::new(0, 1, 250.0, 250.0, 0.0, 0.0, [0.0; 4], Vec::new());
+        assert!(RayTable::try_new(&zero).is_err());
+    }
+
+    #[test]
+    fn rendering_requires_exact_ray_count() {
+        let room = Room::default();
+        for rays in [
+            RayTable {
+                w: 1,
+                h: 1,
+                rays: Vec::new(),
+            },
+            RayTable {
+                w: 1,
+                h: 1,
+                rays: vec![[[0.0; 3]; 4]; 2],
+            },
+        ] {
+            assert!(room.try_render_rays(&rays, &Pose::IDENTITY).is_err());
+        }
+        let valid = RayTable {
+            w: 1,
+            h: 1,
+            rays: vec![[[0.0; 3]; 4]],
+        };
+        assert_eq!(
+            room.try_render_rays(&valid, &Pose::IDENTITY).unwrap(),
+            vec![0]
+        );
     }
 }

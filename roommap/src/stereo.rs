@@ -1,9 +1,9 @@
 //! Camera rig from the factory calibration, per-camera ORB features with bearings, and stereo triangulation of
 //! the lower tracking pair (11 cm baseline) into 3D points in the IMU (body) frame.
 
-use crate::orb::{self, Descriptor, Image, Keypoint, OrbParams};
 use crate::geom::{self, Pose, Vec3};
 use crate::kb4::Kb4;
+use crate::orb::{self, Descriptor, Image, Keypoint, OrbParams};
 
 /// A virtual pinhole view of a fisheye camera: features are extracted on the undistorted image, so a point looks
 /// alike wherever it falls in the fisheye. The tracking pair diverges by 54 deg (cam 0 looks 31 deg left and is
@@ -88,6 +88,9 @@ impl Pinhole {
 
     /// Is the pinhole pixel covered by the fisheye?
     pub fn covered(&self, x: f32, y: f32) -> bool {
+        if !x.is_finite() || !y.is_finite() {
+            return false;
+        }
         let (xi, yi) = (x.round() as isize, y.round() as isize);
         xi >= 0
             && yi >= 0
@@ -96,12 +99,33 @@ impl Pinhole {
             && self.lut[yi as usize * self.w + xi as usize].0.is_finite()
     }
 
-    /// Unit bearing (physical camera frame) of a pinhole pixel.
+    /// Unit bearing (physical camera frame) of a pinhole pixel. Invalid coordinates or intrinsics produce a
+    /// non-finite vector; feature extraction and triangulation reject that vector through `checked_bearing`.
     pub fn bearing(&self, x: f64, y: f64) -> Vec3 {
-        geom::normalize(geom::mat_vec(
+        self.checked_bearing(x, y).unwrap_or([f64::NAN; 3])
+    }
+
+    fn checked_bearing(&self, x: f64, y: f64) -> Option<Vec3> {
+        if !x.is_finite()
+            || !y.is_finite()
+            || !self.f.is_finite()
+            || self.f <= 0.0
+            || !self.cx.is_finite()
+            || !self.cy.is_finite()
+            || !self.cam_from_virt.iter().flatten().all(|v| v.is_finite())
+        {
+            return None;
+        }
+        let ray = geom::mat_vec(
             &self.cam_from_virt,
             [(x - self.cx) / self.f, (y - self.cy) / self.f, 1.0],
-        ))
+        );
+        let n = geom::norm(ray);
+        if !finite3(ray) || !n.is_finite() || n <= 1e-12 {
+            return None;
+        }
+        let bearing = geom::scale(ray, 1.0 / n);
+        finite3(bearing).then_some(bearing)
     }
 }
 
@@ -218,9 +242,12 @@ pub fn features_with(img: &Image, cam: &RigCam, p: &OrbParams, low: Option<LowLi
         ..Default::default()
     };
     for (k, d) in raw {
+        let Some(bearing) = ph.checked_bearing(k.x as f64, k.y as f64) else {
+            continue;
+        };
         f.kps.push(k);
         f.desc.push(d);
-        f.bearings.push(ph.bearing(k.x as f64, k.y as f64));
+        f.bearings.push(bearing);
     }
     f.img = und;
     f
@@ -241,7 +268,12 @@ pub struct LowLight {
 }
 
 /// The default: only dark frames (p99 < 100) are stretched, up to 6x, p99 to 200.
-pub const LOW_LIGHT: LowLight = LowLight { p99_below: 100, target: 200, max_gain: 6.0, denoise: true };
+pub const LOW_LIGHT: LowLight = LowLight {
+    p99_below: 100,
+    target: 200,
+    max_gain: 6.0,
+    denoise: true,
+};
 
 /// Night / dim room: the tracking cameras sit at their auto-exposure ceiling (exposure 4108, gain 215) and the image
 /// mean falls to ~8/255; FAST's absolute thresholds (20, retry 7) then find almost no real corners and the stereo
@@ -278,7 +310,9 @@ pub fn low_light_stretch(img: &mut [u8], w: usize, p: LowLight) -> f32 {
     if p.denoise && w >= 3 && img.len() >= 3 * w {
         box3(img, w, g);
     } else {
-        let lut: Vec<u8> = (0..256).map(|v| (v as f32 * g).round().min(255.0) as u8).collect();
+        let lut: Vec<u8> = (0..256)
+            .map(|v| (v as f32 * g).round().min(255.0) as u8)
+            .collect();
         for v in img.iter_mut() {
             *v = lut[*v as usize];
         }
@@ -311,8 +345,11 @@ fn box3(img: &mut [u8], w: usize, g: f32) {
 }
 
 fn sample(img: &[u8], w: usize, x: f64, y: f64) -> Option<f64> {
-    let h = img.len() / w.max(1);
-    if x < 0.0 || y < 0.0 || x >= (w - 1) as f64 || y >= (h - 1) as f64 {
+    if w < 2 || !x.is_finite() || !y.is_finite() {
+        return None;
+    }
+    let h = img.len() / w;
+    if h < 2 || x < 0.0 || y < 0.0 || x >= (w - 1) as f64 || y >= (h - 1) as f64 {
         return None;
     }
     let (x0, y0) = (x as usize, y as usize);
@@ -328,6 +365,9 @@ fn sample(img: &[u8], w: usize, x: f64, y: f64) -> Option<f64> {
 /// None if the best NCC is below 0.8 or at the search border.
 pub fn refine_x(fa: &Features, fb: &Features, xa: f64, ya: f64, xb: f64, yb: f64) -> Option<f64> {
     const R: i32 = 4;
+    if ![xa, ya, xb, yb].iter().all(|v| v.is_finite()) {
+        return None;
+    }
     let mut pa = Vec::with_capacity(81);
     for dy in -R..=R {
         for dx in -R..=R {
@@ -358,13 +398,17 @@ pub fn refine_x(fa: &Features, fb: &Features, xa: f64, ya: f64, xb: f64, yb: f64
         scores.push(if vb < 1e-6 {
             -1.0
         } else {
-            cov / (va * vb).sqrt()
+            let ncc = cov / (va * vb).sqrt();
+            if !ncc.is_finite() {
+                return None;
+            }
+            ncc
         });
     }
     let (bi, &best) = scores
         .iter()
         .enumerate()
-        .max_by(|a, b| a.1.partial_cmp(b.1).unwrap())?;
+        .max_by(|a, b| a.1.total_cmp(b.1))?;
     if best < 0.8 || bi == 0 || bi == scores.len() - 1 {
         return None;
     }
@@ -375,7 +419,8 @@ pub fn refine_x(fa: &Features, fb: &Features, xa: f64, ya: f64, xb: f64, yb: f64
     } else {
         0.0
     };
-    Some(xb + ((bi as f64 - 8.0) + frac.clamp(-0.5, 0.5)) * 0.25)
+    let refined = xb + ((bi as f64 - 8.0) + frac.clamp(-0.5, 0.5)) * 0.25;
+    refined.is_finite().then_some(refined)
 }
 
 /// Stereo parameters.
@@ -425,14 +470,26 @@ pub struct StereoPoint {
 
 /// Closest points of two rays `oa + s da`, `ob + u db`: (s, u).
 fn ray_params(oa: Vec3, da: Vec3, ob: Vec3, db: Vec3) -> Option<(f64, f64)> {
+    if ![oa, da, ob, db].iter().all(|v| finite3(*v)) {
+        return None;
+    }
     let w = geom::sub(oa, ob);
     let (a, b, c) = (geom::dot(da, da), geom::dot(da, db), geom::dot(db, db));
     let (d, e) = (geom::dot(da, w), geom::dot(db, w));
     let den = a * c - b * b;
-    if den.abs() < 1e-12 {
+    if ![a, b, c, d, e, den].iter().all(|v| v.is_finite())
+        || a <= 1e-24
+        || c <= 1e-24
+        || den <= 1e-12
+    {
         return None;
     }
-    Some(((b * e - c * d) / den, (a * e - b * d) / den))
+    let params = ((b * e - c * d) / den, (a * e - b * d) / den);
+    (params.0.is_finite() && params.1.is_finite()).then_some(params)
+}
+
+fn finite3(v: Vec3) -> bool {
+    v.iter().all(|x| x.is_finite())
 }
 
 /// Triangulate matches between camera `a` and camera `b` of the rig.
@@ -443,7 +500,24 @@ pub fn triangulate(
     b: &RigCam,
     p: &StereoParams,
 ) -> Vec<StereoPoint> {
+    if fa.kps.len() != fa.desc.len()
+        || fa.bearings.len() != fa.desc.len()
+        || fb.kps.len() != fb.desc.len()
+        || fb.bearings.len() != fb.desc.len()
+        || !p.epi_deg.is_finite()
+        || !p.tri_deg.is_finite()
+        || !p.min_depth.is_finite()
+        || !p.max_depth.is_finite()
+        || !p.ratio.is_finite()
+        || p.min_depth < 0.0
+        || p.max_depth < p.min_depth
+    {
+        return Vec::new();
+    }
     let (oa, ob) = (a.body_from_cam.t, b.body_from_cam.t);
+    if !finite3(oa) || !finite3(ob) {
+        return Vec::new();
+    }
     let da: Vec<Vec3> = fa
         .bearings
         .iter()
@@ -461,7 +535,9 @@ pub fn triangulate(
         .collect();
     let sin_epi = p.epi_deg.to_radians().sin();
     let allow = |i: usize, j: usize| {
-        geom::dot(normals[i], db[j]).abs() < sin_epi && geom::dot(da[i], db[j]) > 0.3
+        let epi = geom::dot(normals[i], db[j]);
+        let forward = geom::dot(da[i], db[j]);
+        epi.is_finite() && forward.is_finite() && epi.abs() < sin_epi && forward > 0.3
     };
     let m = orb::match_gated(&fa.desc, &fb.desc, p.max_dist, p.ratio, &allow);
     let cos_tri = p.tri_deg.to_radians().cos();
@@ -472,23 +548,31 @@ pub fn triangulate(
         let Some(xb) = refine_x(fa, fb, ka.x as f64, ka.y as f64, kb.x as f64, kb.y as f64) else {
             continue;
         };
-        let dbj = geom::mat_vec(&b.body_from_cam.r, b.pinhole.bearing(xb, kb.y as f64));
+        let Some(bearing_b) = b.pinhole.checked_bearing(xb, kb.y as f64) else {
+            continue;
+        };
+        let dbj = geom::mat_vec(&b.body_from_cam.r, bearing_b);
         let Some((s, u)) = ray_params(oa, da[i], ob, dbj) else {
             continue;
         };
-        if s < p.min_depth || s > p.max_depth || u <= 0.0 {
+        if s <= 0.0 || s < p.min_depth || s > p.max_depth || u <= 0.0 {
             continue;
         }
-        let x = geom::scale(
-            geom::add(
-                geom::add(oa, geom::scale(da[i], s)),
-                geom::add(ob, geom::scale(dbj, u)),
-            ),
-            0.5,
-        );
-        let ra = geom::normalize(geom::sub(x, oa));
-        let rb = geom::normalize(geom::sub(x, ob));
-        if geom::dot(ra, da[i]) < cos_tri || geom::dot(rb, dbj) < cos_tri {
+        let pa = geom::add(oa, geom::scale(da[i], s));
+        let pb = geom::add(ob, geom::scale(dbj, u));
+        let x = geom::scale(geom::add(pa, pb), 0.5);
+        if !finite3(pa) || !finite3(pb) || !finite3(x) {
+            continue;
+        }
+        let (va, vb) = (geom::sub(x, oa), geom::sub(x, ob));
+        let (na, nb) = (geom::norm(va), geom::norm(vb));
+        if !na.is_finite() || !nb.is_finite() || na <= 1e-12 || nb <= 1e-12 {
+            continue;
+        }
+        let ra = geom::scale(va, 1.0 / na);
+        let rb = geom::scale(vb, 1.0 / nb);
+        let (res_a, res_b) = (geom::dot(ra, da[i]), geom::dot(rb, dbj));
+        if !res_a.is_finite() || !res_b.is_finite() || res_a < cos_tri || res_b < cos_tri {
             continue;
         }
         out.push(StereoPoint {
@@ -499,4 +583,116 @@ pub fn triangulate(
         });
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn keypoint() -> Keypoint {
+        Keypoint {
+            x: 32.0,
+            y: 32.0,
+            level: 0,
+            angle: 0.0,
+            response: 0.0,
+        }
+    }
+
+    fn camera(id: usize, intr: &Kb4, body_from_cam: Pose) -> RigCam {
+        RigCam {
+            id,
+            intr: intr.clone(),
+            body_from_cam,
+            pinhole: Pinhole::new(intr, geom::IDENTITY),
+        }
+    }
+
+    fn stereo_fixture() -> (Features, Features, RigCam, RigCam) {
+        let intr = Kb4::new(65, 65, 100.0, 100.0, 32.0, 32.0, [0.0; 4], vec![]);
+        let a = camera(0, &intr, Pose::IDENTITY);
+        let b = camera(
+            1,
+            &intr,
+            Pose {
+                r: geom::rodrigues([0.0, -0.5f64.atan(), 0.0]),
+                t: [1.0, 0.0, 0.0],
+            },
+        );
+        let img: Vec<u8> = (0..65 * 65)
+            .map(|i| {
+                let (x, y) = (i % 65, i / 65);
+                let (dx, dy) = (x - 32, y - 32);
+                ((17 * dx * dx + 31 * dy * dy) % 256) as u8
+            })
+            .collect();
+        let feature = |cam: &RigCam| Features {
+            kps: vec![keypoint()],
+            desc: vec![[0; 32]],
+            bearings: vec![cam.pinhole.bearing(32.0, 32.0)],
+            img: img.clone(),
+            w: 65,
+        };
+        (feature(&a), feature(&b), a, b)
+    }
+
+    #[test]
+    fn subpixel_refinement_has_a_known_answer_and_rejects_nonfinite_input() {
+        let (fa, fb, _, _) = stereo_fixture();
+        let x = refine_x(&fa, &fb, 32.0, 32.0, 32.0, 32.0).unwrap();
+        assert!((x - 32.0).abs() < 1e-12, "refined x {x}");
+        for (xa, ya, xb, yb) in [
+            (f64::NAN, 32.0, 32.0, 32.0),
+            (32.0, f64::INFINITY, 32.0, 32.0),
+            (32.0, 32.0, f64::NAN, 32.0),
+            (32.0, 32.0, 32.0, f64::NEG_INFINITY),
+        ] {
+            assert!(refine_x(&fa, &fb, xa, ya, xb, yb).is_none());
+        }
+    }
+
+    #[test]
+    fn triangulation_recovers_a_known_finite_point() {
+        let (fa, fb, a, b) = stereo_fixture();
+        let out = triangulate(&fa, &fb, &a, &b, &StereoParams::default());
+        assert_eq!(out.len(), 1);
+        let p = out[0];
+        assert!((p.depth - 2.0).abs() < 1e-9, "depth {}", p.depth);
+        assert!(geom::norm(geom::sub(p.p_body, [0.0, 0.0, 2.0])) < 1e-9);
+        assert!(finite3(p.p_body) && p.depth.is_finite());
+    }
+
+    #[test]
+    fn triangulation_rejects_nonfinite_rays_and_parameters() {
+        let (fa, fb, a, b) = stereo_fixture();
+        let mut bad_fa = fa.clone();
+        bad_fa.bearings[0] = [f64::NAN, 0.0, 1.0];
+        assert!(triangulate(&bad_fa, &fb, &a, &b, &StereoParams::default()).is_empty());
+
+        for bad_f in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut bad_b = b.clone();
+            bad_b.pinhole.f = bad_f;
+            assert!(triangulate(&fa, &fb, &a, &bad_b, &StereoParams::default()).is_empty());
+        }
+
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let params = StereoParams {
+                min_depth: bad,
+                ..StereoParams::default()
+            };
+            assert!(triangulate(&fa, &fb, &a, &b, &params).is_empty());
+            let params = StereoParams {
+                tri_deg: bad,
+                ..StereoParams::default()
+            };
+            assert!(triangulate(&fa, &fb, &a, &b, &params).is_empty());
+        }
+        assert!(ray_params(
+            [0.0; 3],
+            [f64::NAN, 0.0, 1.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0]
+        )
+        .is_none());
+    }
 }

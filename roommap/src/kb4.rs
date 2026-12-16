@@ -7,6 +7,7 @@
 //! that hypothesis against real images).
 
 use crate::geom::Vec3;
+use std::f64::consts::FRAC_PI_2;
 
 /// Intrinsics of one fisheye camera. Build with [`Kb4::new`] so that the angle limit is computed.
 #[derive(Clone, Debug, PartialEq)]
@@ -118,53 +119,88 @@ impl Kb4 {
     }
 
     /// Project a 3D point (camera frame) to pixels. `None` for the origin, points behind or angles beyond
-    /// [`Kb4::theta_limit`]. The result can lie outside the image; callers check bounds.
+    /// [`Kb4::theta_limit`]. The model is front-only: the horizon (`z == 0`) and everything behind it are rejected,
+    /// and the angular limit is clipped to 90 degrees even when the radial polynomial remains monotonic beyond it.
+    /// The result can lie outside the image; callers check bounds.
     pub fn project(&self, p: Vec3) -> Option<(f64, f64)> {
-        let r = (p[0] * p[0] + p[1] * p[1]).sqrt();
-        if r < 1e-12 {
-            return (p[2] > 0.0).then_some((self.cx, self.cy));
+        if !self.valid_intrinsics() || !p.iter().all(|v| v.is_finite()) || p[2] <= 0.0 {
+            return None;
+        }
+        let r = p[0].hypot(p[1]);
+        if r == 0.0 {
+            return Some((self.cx, self.cy));
         }
         let theta = r.atan2(p[2]);
-        if theta > self.theta_limit {
+        if !theta.is_finite() || theta > self.front_theta_limit() {
             return None;
         }
         let td = self.theta_d(theta);
-        Some((
+        let uv = (
             self.fx * td * p[0] / r + self.cx,
             self.fy * td * p[1] / r + self.cy,
-        ))
+        );
+        (uv.0.is_finite() && uv.1.is_finite()).then_some(uv)
     }
 
-    /// Unit ray through pixel (u, v) (Newton iteration on theta_d). `None` outside the model's valid disc.
+    fn valid_intrinsics(&self) -> bool {
+        self.fx.is_finite()
+            && self.fy.is_finite()
+            && self.fx > 0.0
+            && self.fy > 0.0
+            && self.cx.is_finite()
+            && self.cy.is_finite()
+            && self.theta_limit.is_finite()
+            && self.theta_limit > 0.0
+            && self.coeffs().all(|k| k.is_finite())
+    }
+
+    fn front_theta_limit(&self) -> f64 {
+        self.theta_limit.min(FRAC_PI_2)
+    }
+
+    /// Unit forward ray through pixel (u, v) (Newton iteration on theta_d). `None` for non-finite input or outside
+    /// the front-only model's valid disc.
     pub fn unproject(&self, u: f64, v: f64) -> Option<Vec3> {
+        if !self.valid_intrinsics() || !u.is_finite() || !v.is_finite() {
+            return None;
+        }
         let mx = (u - self.cx) / self.fx;
         let my = (v - self.cy) / self.fy;
-        let td = (mx * mx + my * my).sqrt();
+        let td = mx.hypot(my);
+        if !td.is_finite() {
+            return None;
+        }
         if td < 1e-12 {
             return Some([0.0, 0.0, 1.0]);
         }
-        let tmax = self.theta_limit;
-        if td > self.theta_d(tmax) {
+        let tmax = self.front_theta_limit();
+        let max_td = self.theta_d(tmax);
+        if !max_td.is_finite() || max_td <= 0.0 || td - max_td > 1e-12 * max_td.abs().max(1.0) {
             return None;
         }
         let mut th = td.min(tmax);
         for _ in 0..50 {
             let f = self.theta_d(th) - td;
             let d = self.dtheta_d(th);
-            if d.abs() < 1e-12 {
-                break;
+            if !f.is_finite() || !d.is_finite() || d.abs() < 1e-12 {
+                return None;
             }
             let step = f / d;
+            if !step.is_finite() {
+                return None;
+            }
             th = (th - step).clamp(0.0, tmax);
             if step.abs() < 1e-13 {
                 break;
             }
         }
-        if (self.theta_d(th) - td).abs() > 1e-7 {
+        let residual = self.theta_d(th) - td;
+        if !residual.is_finite() || residual.abs() > 1e-7 {
             return None;
         }
         let s = th.sin() / td;
-        Some([mx * s, my * s, th.cos()])
+        let ray = [mx * s, my * s, th.cos()];
+        (ray.iter().all(|v| v.is_finite()) && ray[2] > 0.0).then_some(ray)
     }
 
     /// Incidence angle of a pixel's ray in degrees.
@@ -239,6 +275,52 @@ mod tests {
         let c = cam0();
         assert!(c.project([0.0, 0.0, -1.0]).is_none());
         assert!(c.project([1.0, 0.0, -1.0]).is_none());
+        assert!(c.project([100.0, 0.0, -1.0]).is_none());
+        assert!(c.project([1.0, 0.0, 0.0]).is_none());
         assert_eq!(c.project([0.0, 0.0, 1.0]), Some((c.cx, c.cy)));
+    }
+
+    #[test]
+    fn unproject_is_front_only_too() {
+        let c = Kb4::new(640, 480, 200.0, 200.0, 320.0, 240.0, [0.0; 4], vec![]);
+        assert!(c.theta_limit > FRAC_PI_2);
+        let beyond_horizon = 95f64.to_radians();
+        let u = c.cx + c.fx * c.theta_d(beyond_horizon);
+        assert!(c.unproject(u, c.cy).is_none());
+        let horizon = c.unproject(c.cx + c.fx * FRAC_PI_2, c.cy).unwrap();
+        assert!(horizon[2] > 0.0);
+        assert!(c.project(horizon).is_some());
+    }
+
+    #[test]
+    fn non_finite_inputs_and_models_are_rejected() {
+        let c = cam0();
+        for p in [
+            [f64::NAN, 0.0, 1.0],
+            [0.0, f64::NAN, 1.0],
+            [0.0, 0.0, f64::NAN],
+            [f64::INFINITY, 0.0, 1.0],
+            [0.0, f64::NEG_INFINITY, 1.0],
+            [0.0, 0.0, f64::INFINITY],
+        ] {
+            assert!(c.project(p).is_none(), "project accepted {p:?}");
+        }
+        for (u, v) in [
+            (f64::NAN, c.cy),
+            (c.cx, f64::NAN),
+            (f64::INFINITY, c.cy),
+            (c.cx, f64::NEG_INFINITY),
+        ] {
+            assert!(c.unproject(u, v).is_none());
+            assert!(c.angle_of_pixel_deg(u, v).is_none());
+        }
+        let mut bad = c.clone();
+        bad.fx = f64::NAN;
+        assert!(bad.project([0.0, 0.0, 1.0]).is_none());
+        assert!(bad.unproject(bad.cx, bad.cy).is_none());
+        let mut bad = c;
+        bad.k[2] = f64::INFINITY;
+        assert!(bad.project([1.0, 0.0, 1.0]).is_none());
+        assert!(bad.unproject(bad.cx + 10.0, bad.cy).is_none());
     }
 }

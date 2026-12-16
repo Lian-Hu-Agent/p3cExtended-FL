@@ -1,0 +1,138 @@
+diff --git a/include/basalt/optical_flow/multiscale_frame_to_frame_optical_flow.h b/include/basalt/optical_flow/multiscale_frame_to_frame_optical_flow.h
+index 90c1427..22522a5 100644
+--- a/include/basalt/optical_flow/multiscale_frame_to_frame_optical_flow.h
++++ b/include/basalt/optical_flow/multiscale_frame_to_frame_optical_flow.h
+@@ -144,12 +144,17 @@ class MultiscaleFrameToFrameOpticalFlow final : public OpticalFlowTyped<Scalar,
+     if (input_imu_queue.empty()) return pim;
+ 
+     auto pop_imu = [&](ImuData<double>::Ptr& data) -> bool {
+-      input_imu_queue.pop(data);  // Blocking pop
+-      if (data == nullptr) return false;
++      ImuData<double>::Ptr sample;
++      input_imu_queue.pop(sample);  // Blocking pop
++      if (sample == nullptr) return false;
+ 
+       // Calibrate sample
+-      Vector3 a = calib.calib_accel_bias.getCalibrated(data->accel.cast<Scalar>());
+-      Vector3 g = calib.calib_gyro_bias.getCalibrated(data->gyro.cast<Scalar>());
++      int64_t t = sample->t_ns;
++      Vector3 a = calib.calib_accel_bias.getCalibrated(sample->accel.cast<Scalar>());
++      Vector3 g = calib.calib_gyro_bias.getCalibrated(sample->gyro.cast<Scalar>());
++
++      data = std::make_shared<ImuData<double>>();
++      data->t_ns = t;
+       data->accel = a.template cast<double>();
+       data->gyro = g.template cast<double>();
+       return true;
+diff --git a/include/basalt/optical_flow/patch_optical_flow.h b/include/basalt/optical_flow/patch_optical_flow.h
+index b442449..9ee6de5 100644
+--- a/include/basalt/optical_flow/patch_optical_flow.h
++++ b/include/basalt/optical_flow/patch_optical_flow.h
+@@ -144,12 +144,17 @@ class PatchOpticalFlow final : public OpticalFlowTyped<Scalar, Pattern> {
+     if (input_imu_queue.empty()) return pim;
+ 
+     auto pop_imu = [&](ImuData<double>::Ptr& data) -> bool {
+-      input_imu_queue.pop(data);  // Blocking pop
+-      if (data == nullptr) return false;
++      ImuData<double>::Ptr sample;
++      input_imu_queue.pop(sample);  // Blocking pop
++      if (sample == nullptr) return false;
+ 
+       // Calibrate sample
+-      Vector3 a = calib.calib_accel_bias.getCalibrated(data->accel.cast<Scalar>());
+-      Vector3 g = calib.calib_gyro_bias.getCalibrated(data->gyro.cast<Scalar>());
++      int64_t t = sample->t_ns;
++      Vector3 a = calib.calib_accel_bias.getCalibrated(sample->accel.cast<Scalar>());
++      Vector3 g = calib.calib_gyro_bias.getCalibrated(sample->gyro.cast<Scalar>());
++
++      data = std::make_shared<ImuData<double>>();
++      data->t_ns = t;
+       data->accel = a.template cast<double>();
+       data->gyro = g.template cast<double>();
+       return true;
+diff --git a/test/CMakeLists.txt b/test/CMakeLists.txt
+index eda6cf4..90f6dee 100644
+--- a/test/CMakeLists.txt
++++ b/test/CMakeLists.txt
+@@ -22,6 +22,9 @@ target_link_libraries(test_linearization gtest gtest_main basalt_internal)
+ add_executable(test_patch src/test_patch.cpp)
+ target_link_libraries(test_patch gtest gtest_main basalt_internal)
+ 
++add_executable(test_optical_flow_imu src/test_optical_flow_imu.cpp)
++target_link_libraries(test_optical_flow_imu gtest gtest_main basalt_internal)
++
+ enable_testing()
+ 
+ include(GoogleTest)
+@@ -32,3 +35,4 @@ gtest_add_tests(TARGET test_nfr AUTO)
+ gtest_add_tests(TARGET test_qr AUTO)
+ gtest_add_tests(TARGET test_linearization AUTO)
+ gtest_add_tests(TARGET test_patch AUTO)
++gtest_add_tests(TARGET test_optical_flow_imu AUTO)
+diff --git a/test/src/test_optical_flow_imu.cpp b/test/src/test_optical_flow_imu.cpp
+new file mode 100644
+index 0000000..8a4ae54
+--- /dev/null
++++ b/test/src/test_optical_flow_imu.cpp
+@@ -0,0 +1,61 @@
++#include <basalt/optical_flow/frame_to_frame_optical_flow.h>
++#include <basalt/optical_flow/multiscale_frame_to_frame_optical_flow.h>
++#include <basalt/optical_flow/patch_optical_flow.h>
++
++#include <gtest/gtest.h>
++
++namespace {
++
++template <typename Flow>
++void expect_frontend_preserves_shared_imu() {
++  basalt::VioConfig config;
++  basalt::Calibration<double> calib;
++  calib.resolution.emplace_back(640, 480);
++  calib.calib_accel_bias.getParam().template head<3>() = Eigen::Vector3d(0.1, -0.2, 0.3);
++  calib.calib_gyro_bias.getParam().template head<3>() = Eigen::Vector3d(0.01, -0.02, 0.03);
++
++  Flow flow(config, calib);
++  flow.processing_thread = std::make_shared<std::thread>([] {});
++  flow.t_ns = 1'000'000;
++
++  auto first = std::make_shared<basalt::ImuData<double>>();
++  first->t_ns = 1'500'000;
++  first->accel = Eigen::Vector3d(0.0, 0.0, 9.80665);
++  first->gyro = Eigen::Vector3d::Zero();
++
++  auto future = std::make_shared<basalt::ImuData<double>>();
++  future->t_ns = 2'500'000;
++  future->accel = Eigen::Vector3d(1.0, 2.0, 3.0);
++  future->gyro = Eigen::Vector3d(0.1, 0.2, 0.3);
++
++  const auto first_accel = first->accel;
++  const auto first_gyro = first->gyro;
++  const auto future_accel = future->accel;
++  const auto future_gyro = future->gyro;
++  flow.input_imu_queue.push(first);
++  flow.input_imu_queue.push(future);
++
++  const auto measurement = flow.processImu(2'000'000);
++
++  EXPECT_EQ(measurement.get_dt_ns(), 1'000'000);
++  EXPECT_EQ(first->t_ns, 1'500'000);
++  EXPECT_TRUE(first->accel.isApprox(first_accel));
++  EXPECT_TRUE(first->gyro.isApprox(first_gyro));
++  EXPECT_EQ(future->t_ns, 2'500'000);
++  EXPECT_TRUE(future->accel.isApprox(future_accel));
++  EXPECT_TRUE(future->gyro.isApprox(future_gyro));
++}
++
++TEST(OpticalFlowImu, PatchPreservesSharedSamples) {
++  expect_frontend_preserves_shared_imu<basalt::PatchOpticalFlow<float, basalt::Pattern52>>();
++}
++
++TEST(OpticalFlowImu, MultiscalePreservesSharedSamples) {
++  expect_frontend_preserves_shared_imu<basalt::MultiscaleFrameToFrameOpticalFlow<float, basalt::Pattern52>>();
++}
++
++TEST(OpticalFlowImu, FrameToFramePreservesSharedSamples) {
++  expect_frontend_preserves_shared_imu<basalt::FrameToFrameOpticalFlow<float, basalt::Pattern52>>();
++}
++
++}  // namespace

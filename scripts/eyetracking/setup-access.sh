@@ -16,11 +16,15 @@ detect_bus() {
     echo 1
 }
 BUS=${1:-${USBMON_BUS:-$(detect_bus)}}
+case $BUS in
+    ''|*[!0-9]*) echo "invalid usbmon bus: $BUS" >&2; exit 2 ;;
+esac
 install -m644 "$PIMAX_REPO/config/99-tobii-eyechip.rules" /etc/udev/rules.d/99-tobii-eyechip.rules
 udevadm control --reload
 udevadm trigger --subsystem-match=usb --attr-match=idVendor=2104
 modprobe usbmon
 for i in 1 2 3 4 5 6 7 8 9 10; do [ -e "/dev/usbmon$BUS" ] && break; sleep 0.3; done
+[ -e "/dev/usbmon$BUS" ] || { echo "/dev/usbmon$BUS did not appear" >&2; exit 1; }
 setfacl -m "u:$U:r" "/dev/usbmon$BUS"
 getfacl -p "/dev/usbmon$BUS" | grep "user:$U"
 ls -l /dev/bus/usb/*/$(printf '%03d' "$(cat /sys/bus/usb/devices/$(grep -l 0220 /sys/bus/usb/devices/*/idProduct | head -1 | xargs dirname | xargs basename)/devnum)") 2>/dev/null || true

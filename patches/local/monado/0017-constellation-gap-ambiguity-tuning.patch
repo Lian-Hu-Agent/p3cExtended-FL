@@ -1,0 +1,53 @@
+constellation: widen gap ambiguity default
+
+Raise CONSTELLATION_MATCH_GAP_AMBIGUITY_PERCENT from 2 to 5 and synchronize
+the existing startup option audit. Keep MAX_REPROJ=7, GAP_TOL=25,
+CROSS_CAMERA_MAX_CM=15, CROSS_CAMERA_MAX_DEG=30, and MARGIN=2 unchanged.
+
+M13 exhaustively replayed 729 grid cells and revalidated 18 candidates in
+three scenarios (54 runs). The selected single-value candidate adds 3 high,
+266 natural, and 85 raw-peak accepted rows. Natural left/right total gaps
+fall by 0.319806390/0.079951600 seconds; raw-peak right total gaps fall by
+0.719565702 seconds and its >=200 ms gaps fall by 2. IMU-inconsistent
+candidates do not increase in any scenario.
+
+Preserve the quality costs: natural normal position RMS/p95 increase by
+0.001184083/0.015090000 mm and rotation RMS/p95 by
+0.002460774/0.005232500 degrees. Raw-peak normal position RMS improves by
+0.000330632 mm and rotation RMS/p95 by 0.001075134/0.010172000 degrees;
+its 96 masked-sample position and rotation RMS/p95 are unchanged. All 12
+high strict-quality samples are unchanged.
+
+Preserve the jump-candidate tradeoffs as candidates rather than truth:
+high right >10 cm/>20 deg counts rise by 1/2; natural left rises by 1/1 and
+right by 0/1; raw-peak left rises by 5/9 and right by 15/21. The larger-
+coverage tol15 candidates were rejected because raw-peak right IMU-
+inconsistent candidates rise from 4 to 6, with left total gaps also rising
+by 0.199879580 seconds.
+
+Evidence is deterministic replay from the 0016 recordings. The optical
+reference is not independent motion capture, the natural/holdout session
+has participated in repeated selection, and no real-headset A/B was done.
+---
+diff --git a/src/xrt/tracking/constellation/t_constellation_tracker.cpp b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
+index e36918ab7b5d72a7c5796573001b2328f763682d..4c7614e5b1dda509b2c7c96218b8d51bfbfdb16f 100644
+--- a/src/xrt/tracking/constellation/t_constellation_tracker.cpp
++++ b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
+@@ -236,7 +236,7 @@ DEBUG_GET_ONCE_BOOL_OPTION(constellation_multicam_joint_sparse, "CONSTELLATION_M
+ DEBUG_GET_ONCE_NUM_OPTION(constellation_multicam_joint_sparse_max_blobs, "CONSTELLATION_MULTICAM_JOINT_SPARSE_MAX_BLOBS", 4)
+ DEBUG_GET_ONCE_NUM_OPTION(constellation_max_reproj_px, "CONSTELLATION_MAX_REPROJ_PX", 7)
+ DEBUG_GET_ONCE_NUM_OPTION(constellation_match_gap_tol_percent, "CONSTELLATION_MATCH_GAP_TOL_PERCENT", 25)
+-DEBUG_GET_ONCE_NUM_OPTION(constellation_match_gap_ambiguity_percent, "CONSTELLATION_MATCH_GAP_AMBIGUITY_PERCENT", 2)
++DEBUG_GET_ONCE_NUM_OPTION(constellation_match_gap_ambiguity_percent, "CONSTELLATION_MATCH_GAP_AMBIGUITY_PERCENT", 5)
+ DEBUG_GET_ONCE_BOOL_OPTION(constellation_gap_imu_select, "CONSTELLATION_GAP_IMU_SELECT", false)
+ DEBUG_GET_ONCE_NUM_OPTION(constellation_cross_camera_gate, "CONSTELLATION_CROSS_CAMERA_GATE", 1)
+ DEBUG_GET_ONCE_NUM_OPTION(constellation_cross_camera_max_cm, "CONSTELLATION_CROSS_CAMERA_MAX_CM", 15)
+@@ -6091,7 +6091,7 @@ log_option_overrides()
+ 	    {"CONSTELLATION_PRIOR_GATE_DEG", 40},       {"CONSTELLATION_PRIOR_GATE_CM", 40},
+ 	    {"CONSTELLATION_PRIOR_GATE_TILT_DEG", 30},  {"CONSTELLATION_HEAD_MAX_CM", 130},
+ 	    {"CONSTELLATION_MAX_REPROJ_PX", 7},         {"CONSTELLATION_MATCH_GAP_TOL_PERCENT", 25},
+-	    {"CONSTELLATION_MATCH_GAP_AMBIGUITY_PERCENT", 2},
++	    {"CONSTELLATION_MATCH_GAP_AMBIGUITY_PERCENT", 5},
+ 	    {"CONSTELLATION_CROSS_CAMERA_GATE", 1},     {"CONSTELLATION_CROSS_CAMERA_MAX_CM", 15},
+ 	    {"CONSTELLATION_CROSS_CAMERA_MAX_DEG", 30}, {"CONSTELLATION_CROSS_CAMERA_MARGIN_PX", 2},
+ 	    {"CONSTELLATION_CROSS_MODEL_MARGIN_PX", 2}, {"CONSTELLATION_RESCUE_SEARCH", 1},

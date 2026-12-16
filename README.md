@@ -1,8 +1,14 @@
+**这个仓库是上游补丁，必须有上游才能构建！！！**
+
+**Forword:**
+
+**Hello! Please go and say a big thank you to everyone who is involded in Monado, Ultradevs Basalt and Envision. Without their groundwork slopviber like me couldnt do things like these. The second their Work is at the same feature list as this the "Fork" will be closed.**
+
 # p3cExtended (`v0.3.2`)
 
 Native Linux (Wayland) OpenXR stack for **Pimax Crystal Super** and **Dream Air** headsets — no proprietary runtime required.
 
-Built on [Monado](https://monado.freedesktop.org/) (`pimax_p3c`), [Basalt](https://gitlab.freedesktop.org/ultradev/basalt) (4-camera SLAM), and a customized [Envision](https://gitlab.com/gabmus/envision) UI. Upstream sources are pinned in [`sources.lock`](sources.lock). **Status: experimental** (verified end-to-end on **Crystal Super** and **Dream Air SE**; Crystal Light and other Dream Air models share the driver).
+Built on [Monado](https://monado.freedesktop.org/) (`pimax_p3c`), [Basalt](https://gitlab.freedesktop.org/ultradev/basalt) (4-camera SLAM), and a customized [Envision](https://gitlab.com/gabmus/envision) UI. The Monado, Basalt, Envision and pimax-configs checkouts are pinned by commit in [`sources.lock`](sources.lock) (the optional kernel, WayVR and xrizer versions listed there are reference-only), and the local fix series is applied on top. **Status: experimental** (verified end-to-end on **Crystal Super** and **Dream Air SE**; Crystal Light and other Dream Air models share the driver).
 
 ![Envision with the Pimax pages: home screen](docs/screenshots/envision-home.png)
 
@@ -34,7 +40,7 @@ Built on [Monado](https://monado.freedesktop.org/) (`pimax_p3c`), [Basalt](https
 See **[setup/README.md](setup/README.md)** for GPU patches (required on NVIDIA) and full instructions:
 
 ```sh
-git clone https://github.com/DByte308/p3cExtended-Dev-Build.git && cd p3cExtended-Dev-Build
+git clone https://github.com/Lian-Hu-Agent/p3cExtended-FL.git && cd p3cExtended-FL
 scripts/install.sh --check        # check dependencies, change nothing
 scripts/install.sh --udev --system
 ```
@@ -90,13 +96,13 @@ We provide an optional **experimental** helper (`tools/p3c-fix-heads`, **off by 
 | Path | Contents |
 |---|---|
 | [`setup/`](setup/README.md) | End-user installation and first-launch guide |
-| `patches/` | NVIDIA stereo DKMS patch (`patches/nvidia/`), Linux kernel EDID quirk (`patches/kernel/`), and upstream tracking reference patches |
+| `patches/` | Local patch series applied by the installer (`patches/local/`), NVIDIA stereo DKMS patch (`patches/nvidia/`), Linux kernel EDID quirk (`patches/kernel/`), and upstream tracking reference patches |
 | `roommap/` | Pure-Rust ORB/PnP visual room mapping & relocalization CLI (`p3c-roommap`) |
 | `scripts/`, `config/`, `tools/` | Installer, session/test scripts, WirePlumber/udev/env configs, OpenXR utilities (`xrpassthrough`, `xrcalib`, `xrfovea`, `xrosc`) |
 | `docs/` | Detailed feature, configuration, dev-status, room-map, roadmap, and licence docs |
 
 ## Thanks
-- Huge thanks to **[Lian-Hu-Agent](https://github.com/Lian-Hu-Agent/p3cExtended-roommap)** (building on **[omarchyvr](https://github.com/laughtt/omarchyvr)**) for contributing the room mapping & relocalization pipeline (`roommap/`, `monado/0103–0107`, `envision/0037–0045`) and the controller jump-confirmation & damped dead-reckoning improvements (`monado/0108–0111`).
+- Huge thanks to **[Lian-Hu-Agent](https://github.com/Lian-Hu-Agent/p3cExtended-FL)** (building on **[omarchyvr](https://github.com/laughtt/omarchyvr)**) for contributing the room mapping & relocalization pipeline (`roommap/`) and the controller jump-confirmation & damped dead-reckoning improvements.
 
 ## Licences
 Each component keeps its own licence (see [`docs/LICENSING.md`](docs/LICENSING.md) and [`sources.lock`](sources.lock)): Monado BSL-1.0, Basalt BSD-3-Clause, Envision AGPL-3.0 (including our patches), kernel patch GPL-2.0, NVIDIA patch MIT/GPL-2.0. No vendor firmware, SDK, or proprietary software is included.

@@ -6,6 +6,7 @@
 #include <openxr/openxr_platform.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -42,11 +43,15 @@ int main(void)
 	const char *want[] = {"XR_MND_headless", "XR_VARJO_quad_views", "XR_KHR_convert_timespec_time"};
 	const char *ext[3];
 	uint32_t ext_count = 0, avail_n = 0;
-	xrEnumerateInstanceExtensionProperties(NULL, 0, &avail_n, NULL);
-	XrExtensionProperties avail[256];
-	if (avail_n > 256) avail_n = 256;
-	for (uint32_t i = 0; i < avail_n; i++) avail[i] = (XrExtensionProperties){XR_TYPE_EXTENSION_PROPERTIES};
-	xrEnumerateInstanceExtensionProperties(NULL, avail_n, &avail_n, avail);
+	if (XR_FAILED(xrEnumerateInstanceExtensionProperties(NULL, 0, &avail_n, NULL))) return printf("extension query failed\n"), 1;
+	const uint32_t capacity = avail_n;
+	XrExtensionProperties *avail = calloc(capacity ? capacity : 1, sizeof(*avail));
+	if (avail == NULL) return printf("out of memory\n"), 1;
+	for (uint32_t i = 0; i < capacity; i++) avail[i] = (XrExtensionProperties){XR_TYPE_EXTENSION_PROPERTIES};
+	if (XR_FAILED(xrEnumerateInstanceExtensionProperties(NULL, capacity, &avail_n, avail)) || avail_n > capacity) {
+		free(avail);
+		return printf("extension enumeration changed size\n"), 1;
+	}
 	for (uint32_t w = 0; w < 3; w++)
 		for (uint32_t i = 0; i < avail_n; i++)
 			if (strcmp(avail[i].extensionName, want[w]) == 0) {
@@ -55,6 +60,7 @@ int main(void)
 			}
 	ici.enabledExtensionCount = ext_count;
 	ici.enabledExtensionNames = ext;
+	free(avail);
 	XrInstance inst;
 	if (XR_FAILED(xrCreateInstance(&ici, &inst))) return printf("no instance\n"), 1;
 	XrSystemGetInfo gi = {XR_TYPE_SYSTEM_GET_INFO, NULL, XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY};

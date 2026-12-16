@@ -10,7 +10,10 @@ Most settings live in **Envision** (saved to `~/.config/envision/envision.json`)
 | `PIMAX_REFRESH_HZ` | Refresh rate (`72`, `90`, or `120` Hz where listed in headset EDID) | Headset default (`90`) |
 | `XRT_COMPOSITOR_SCALE_PERCENTAGE` | Render scale (`100` = panel native resolution; `140` is very heavy) | `140` (Envision upstream) |
 | `XRT_SMART_SMOOTHING` | Half-rate ATW reprojection pacer (`off`, `auto` with hysteresis, `force`) | `off` |
-| `XRT_SMART_SMOOTHING_FLOW` | *(Heavily experimental / currently buggy)* Optical-flow motion extrapolation on repeated frames (`1`/`0` or `0.0`–`1.0`; can cause wavy/stretched UI and pulsing) — **Applies live** | `0` (off) |
+| `XRT_SMART_SMOOTHING_FLOW` | *(Heavily experimental)* Stage 2 optical-flow motion extrapolation on repeated frames (`1`/`0` or `0.0`–`1.0`) — **Applies live** | `0` (off) |
+| `XRT_SMART_SMOOTHING_FLOW_BACKEND` | Optical-flow backend for Stage 2: `auto` (NVIDIA hardware OFA when supported, then compute), `compute`, or `nv_ofa` — **Applies live** | `auto` |
+| `XRT_SMART_SMOOTHING_FLOW_FB_CHECK` | Enable forward-backward consistency and edge gating for Stage 2 optical flow, falling back to ATW on cockpits/HUDs; explicit `0`/`false`/`no`/`off` disables — **Applies live** | `1` (on) |
+| `PIMAX_AUTO_COMPACT_HEADS` | Experimental: before starting VR, run `p3c-fix-heads` to compact active NVIDIA DRM heads onto adjacent heads for `2Heads1OR`; off by default | `0` |
 | `PIMAX_FOV_PERCENT` | Rendered field of view (`50`–`100`, uses `triangles-custom-fov` hidden-area mask when `< 100`) | `100` |
 | `PIMAX_FOV_H_PERCENT`, `PIMAX_FOV_V_PERCENT` | Override horizontal / vertical FOV independently (`50`–`100`, falls back to `PIMAX_FOV_PERCENT`) | Unset |
 | `XRT_COMPOSITOR_SHARPNESS` | Contrast-adaptive luma sharpening in compositor (`0.00`–`1.00`) — **Applies live** | `0.00` |
@@ -21,6 +24,7 @@ Most settings live in **Envision** (saved to `~/.config/envision/envision.json`)
 | `XRT_COMPOSITOR_SATURATION` | Compositor colour saturation (`0.00`–`2.00`) — **Applies live** | `1.00` |
 | `XRT_COMPOSITOR_COLOR_R`, `_G`, `_B` | Linear RGB white-balance channel gains (`0.50`–`1.50`) — **Applies live** | `1.00` |
 | `PIMAX_HIDDEN_AREA` | `XR_KHR_visibility_mask` corner cutouts from `render.hidden_area` (`1` = on, `0` = off) | `1` |
+| `PIMAX_HIDDEN_AREA_SCALE` | Scale factor for hidden-area corner cutouts (`0.0`–`1.5`); restart Monado | `1.0` |
 | `PIMAX_DISPLAY_CONFIG` | Custom display/distortion JSON filename under `displays/` or full file path | Model default |
 | `PIMAX_DISTORTION_ZOOM` | Lens magnification scale factor (`0.85`–`1.15`) | `1.00` |
 | `PIMAX_CA_SCALE` | Chromatic aberration correction strength (`0.0`–`2.0`) | `1.00` |
@@ -40,9 +44,13 @@ Do **not** set `XRT_COMPOSITOR_DESIRED_MODE`.
 | `PIMAX_IPD_MM` | Motorized lens spacing (`58.0`–`72.0` mm, or **Auto-IPD** in Envision) — **Applies live** | Unset (hardware stays put) |
 | `PIMAX_IPD_OFFSET_MM` | Render-only IPD offset (`-5.0` to `+5.0` mm, adjusts world scale) — **Applies live** | `0` |
 | `PIMAX_EYE_TRACKING` | Enable Tobii VR4 / XR5 eye tracking (`1` / `0`) | `1` |
-| `PIMAX_EYE_CALIB` | 6-parameter affine gaze calibration (`ay,by,cy,ap,bp,cp` written by `pimax-et-calibrate`) — **Applies live** | Unset |
+| `PIMAX_EYE_SOURCE` | Tobii gaze source: `auto` uses fresh combined gaze with per-eye fallback, `combined` uses only the combined stream, `eyes` uses only the binocular per-eye mean (can reduce stream-switch jumps on XR5) | `auto` |
+| `PIMAX_EYE_CALIB` | Gaze calibration coefficients written by `pimax-et-calibrate` / `fit_calib.py`: 6-parameter affine (`ay,by,cy,ap,bp,cp`) or 12-term quadratic — **Applies live** | Unset |
 | `PIMAX_EYE_FLIP` | Mirror raw gaze axes (`x`, `y`, `xy`, or unset) — **Applies live** | None |
 | `PIMAX_FOVEATION` | Enable gaze-steered quad views / `XR_VARJO_foveated_rendering` (`1` / `0`) | `1` |
+| `P3C_VRS` | Experimental gaze-steered Vulkan VRS implicit layer for non-quad-view games (`1` enables `VK_LAYER_P3C_vrs` before starting VR) | `0` (off) |
+| `P3C_VRS_INNER`, `P3C_VRS_MID` | Full-rate sharp zone and 2x2 mid-ring radii around gaze in NDC units (`0.15`–`0.60` / `0.35`–`0.90`) — **Applies live** | `0.30` / `0.55` |
+| `P3C_VRS_3D_ONLY`, `P3C_VRS_MAX_2X2` | Skip VRS on passes without depth (keep 2D UI sharp); cap the outer ring at 2x2 instead of 4x4 — **Applies live** | `1` / `0` |
 | `XRT_FOVEATION_INSET_DEG` | High-detail gaze inset width in degrees (`20`–`80`) | `25` |
 | `XRT_FOVEATION_INSET_DENSITY_PERCENT` | Resolution inside the sharp gaze area (`50`–`200`%) | `100` |
 | `XRT_FOVEATION_CONTEXT_PERCENT` | Resolution outside the sharp gaze area (`25`–`100`%) | `40` |
@@ -59,7 +67,9 @@ Do **not** set `XRT_COMPOSITOR_DESIRED_MODE`.
 | `PIMAX_ROOMMAP_FRAMES` | Override shared-memory camera frame ring (`1` / `0`) | Follows `PIMAX_ROOMMAP` (`1`) |
 | `PIMAX_ROOMMAP_BUILD` | Set `0` to skip automatic 60 s room-map build when no valid map exists | `1` |
 | `PIMAX_ROOMMAP_MIN_POINTS` | Minimum triangulated 3D points required to save/keep a room map | `100` |
-| `PIMAX_ROOMMAP_BIN`, `_MAP`, `_CALIB` | Override `p3c-roommap` binary, map directory, or `calibration.json` path | Auto-resolved |
+| `PIMAX_ROOMMAP_WAIT` | Seconds the Envision hook waits for a live `monado-service` pid in the head ring | `120` |
+| `PIMAX_ROOMMAP_BIN`, `_MAP`, `_CALIB` | Override `p3c-roommap` binary, map directory, or `calibration.json` path | Auto-resolved: `~/.local/bin/p3c-roommap` or `PATH`; `${XDG_DATA_HOME:-~/.local/share}/pimax-roommap/room`; `$XDG_RUNTIME_DIR/pimax-p3c/calibration.json` |
+| `PIMAX_ROOMMAP_WIDTH`, `_DEPTH` | Envision Set center explicit play-area size; both must be set together, or both `0` for automatic detection. Passed as `--width` / `--depth` | `0` (automatic) |
 | `PIMAX_SLAM` | Inside-out Basalt SLAM (`1` / `0`; auto-disabled with Lighthouse faceplate) | `1` |
 | `PIMAX_CAMERA_HZ` | Tracking camera sensor rate (`60` = 30 Hz SLAM + 30 Hz controller IR, `50` = 25 Hz each for 50 Hz mains anti-flicker) | `60` |
 | `PIMAX_LIGHTHOUSE` | Enable SteamVR Watchman tracking when a Lighthouse faceplate is attached (`1` / `0`) | `1` |
@@ -70,9 +80,59 @@ Do **not** set `XRT_COMPOSITOR_DESIRED_MODE`.
 | Variable | Meaning | Default |
 |---|---|---|
 | `PIMAX_CONSTELLATION` | Inside-out LED controller tracking (`1` / `0`) | `1` |
-| `CONSTELLATION_TRACKER_PROFILE` | Controller tracker mode (`pimax` = Pimax Extended tuning, `upstream` / `stock` / `beyley` = unmodified upstream Beyley constellation) | `pimax` |
+| `CONSTELLATION_RAW_PEAK_FALLBACK` | Retry ordinary-search failures with secondary raw IR peaks (`1` / `0`; explicit `0` disables) | `1` |
+| `CONSTELLATION_RAW_PEAK_THRESHOLD` | Secondary raw-peak grey level when fallback is enabled; ordinary blobs remain at threshold 80 | `75` |
+| `CONSTELLATION_P3P_CACHE` | Reuse exact P3P results when consecutive quadruples share their first three LED/blob pairs; about 20% faster with unchanged output (`0` disables) | `1` |
+| `PIMAX_CTRL_IMU_CALIBRATED` | Measured per-hand gyro bias/affine calibration; explicit `1` enables it in either tracker profile, `0` selects raw gyro; clock auto-calibration stays on. In Envision **Environment → Lab**, which displays the selected profile's default and writes `0`/`1` explicitly | `1` for Pimax Extended; `0` for `upstream`/`stock`/`beyley` when unset |
+| `PIMAX_CTRL_IMU_OFFSET_MS` | Optional fixed controller IMU-to-camera offset override (`-50`–`50` ms); unset uses the model seed and per-hand online auto-lock | Unset / automatic |
+| `PIMAX_BTN_LEFT_PI`, `PIMAX_BTN_RIGHT_PI`, `PIMAX_BTN_LEFT_MENU`, `PIMAX_BTN_RIGHT_MENU` | Custom controller button actions: `none`, `screenshot`, `screenshot_double_tap`, `passthrough`, `passthrough_double_tap`, `panel_sleep`, `auto_ipd`, `mute_mic`, `mute_mic_double_tap` — **Applies live**. Right Pi defaults to `screenshot_double_tap`; the others default to `none`. Remapping Menu may break games that use it for pause | `none` except right Pi |
+| `PIMAX_MIC_SOURCE` | PulseAudio/PipeWire source toggled by the `mute_mic` controller action | `@DEFAULT_SOURCE@` |
+| `CONSTELLATION_TRACKER_PROFILE` | Controller tracker mode (`pimax` = Pimax Extended tuning, `upstream` / `stock` / `beyley` = upstream Beyley constellation defaults; case and surrounding whitespace are ignored) | `pimax` |
+| `CONSTELLATION_TEMPORAL_HYPOTHESES` | Bounded IMU-carried optical candidate retries (`1` / `0`) | `1` |
+| `CONSTELLATION_FEW_POINT_PRIOR` | Covariance-gated 3–4 LED prior matches (`1` / `0`; `0` = legacy ratio-only behavior) | `1` |
+| `CONSTELLATION_DEEP_SEARCH_DELAY_MS` | Delay before deep search after shallow failures | `0 ms` |
+| `CONSTELLATION_DEEP_SEARCH_MIN_FAILS` | Shallow failures before deep search | `1` |
+| `CONSTELLATION_PRIOR_LOST_TIMEOUT_MS` | Optical-fix gap after which per-frame gate-sigma inflation starts; Lab range `0`–`5000 ms`, `0` disables inflation | `1000 ms` |
+| `CONSTELLATION_ORIENTATION_FALLBACK` | Internal long-gap recovery: keep a gyro-only orientation fallback across fusion resets and use it to corroborate prior-less re-acquisition after the prior-lost timeout; explicit `0` disables it and restores the old path | `1` |
+| `CONSTELLATION_ORIENTATION_FALLBACK_GAP_MS` | Maximum IMU silence or query age before the orientation fallback is discarded as stale (`0` disables the bound); longer gaps leave recovery to the optical path | `250 ms` |
+| `CONSTELLATION_ORIENTATION_FALLBACK_MAX_AGE_MS` | Maximum time since the orientation fallback's last accepted optical anchor before it is discarded as stale (`0` disables the bound); continuous IMU samples no longer keep an older anchor authoritative | `15000 ms` |
+| `CONSTELLATION_RESCUE_MIN_FINAL_BLOBS` | Minimum finally reassociated LEDs for independent rescue; ordinary optical paths are unchanged | `6` |
+| `CONSTELLATION_MULTICAM_MAX_REPROJ_PX` | Ordinary same-exposure cross-camera seed RMS limit | `9 px` |
+| `CONSTELLATION_MULTICAM_JOINT_MAX_REPROJ_PX` | Per-view RMS limit after joint same-exposure refinement | `6 px` |
+| `CONSTELLATION_MULTICAM_JOINT_SPARSE_MAX_BLOBS` | Per-view sparse candidate limit for joint recovery without an accepted full pose | `4` |
+| `CONSTELLATION_PRIOR_GATE_DEG` / `_CM` | Base prior-gate angle/distance; covariance-scaled bounds remain `50° / 45 cm` | `40° / 40 cm` |
+| `CONSTELLATION_MATCH_GAP_AMBIGUITY_PERCENT` | Reject a gap lock when the second-best run is within this margin; `0` = best run wins, `2` = pre-0017 default | `5` |
+| `CONSTELLATION_ADAPTIVE_COAST` | Capture coast damping once per stale interval: `0.05 s` below `0.1 m/s`, otherwise the configured `CONSTELLATION_DEAD_RECKON_DAMP_S`; `0` restores fixed damping | `1` |
+| `CONSTELLATION_DEAD_RECKON_DAMP_S` | Base/moving-hand coast time constant; optical-fix hold remains `CONSTELLATION_MAX_DEAD_RECKON_S=0.20 s` | `0.20 s` |
+| `CONSTELLATION_DEAD_RECKON_MIN_CM` / `_MAX_CM` | Speed-adaptive coast distance bounds; `_MAX_CM=0` disables the clamp | `5 / 15 cm` |
 | `PIMAX_STICK_DEADZONE` | Thumbstick center dead zone (`0`–`50`%) — **Applies live** | `0` |
+| `PIMAX_CTRL_SMOOTHING` | Velocity-adaptive One-Euro smoothing of controller output poses (`0` disables) | `1` |
 | `PIMAX_HAPTIC_INTENSITY` | Controller vibration gain (`0.0` = muted, `1.0` = stock, up to `1.5` = 150%) — **Applies live** | `1.0` |
 | `PIMAX_VOLUME_KEYS` | Use headset volume buttons for system audio volume (`1` / `0`) — **Applies live** | `1` |
 | `PIMAX_AUDIO_OUTPUT`, `PIMAX_AUDIO_INPUT` | Auto-switch default audio sink/source while VR is running (`headset` or device name) | Unset |
 | `PIMAX_LENS_SEP_MM` | Override optical distortion lens-centre spacing (`60.0`–`76.0` mm; Crystal Super measured `68.81`) | Headset default |
+
+The tracking variables above are read by the service, so restart Monado after
+changing them. In the Lab, selecting `200` ms / `2` failures saves those explicit
+values; they are not treated as unset sentinels. The measured left/right sample
+intervals remain in use even when the stock/upstream profile disables fixed gyro
+calibration by default.
+
+The reset button in the Lab header restores all 21 Lab rows to their displayed
+defaults and saves the resulting global values. Each switch and numeric option
+uses its own default, including enabled-by-default tracking options and the
+profile-aware controller IMU calibration default.
+
+Timeout inflation is gradual: only after the gap is strictly greater than the
+configured timeout does the driver add `+30°/s` rotation and `+50 cm/s` position
+to the per-frame gate sigmas. The IMU vetoes stand down when rotation sigma
+exceeds `CONSTELLATION_JUMP_IMU_MAX_SIGMA_DEG` (default `10°`). This does not
+modify Ceres covariance or immediately discard the prior at the timeout boundary.
+
+Effective environment precedence is **selected profile > global preferences/Lab >
+inherited session**. Existing managed values in a custom profile remain visible
+and can be kept or deleted; Envision does not silently remove them. Adding or
+editing managed keys in the generic profile editor is blocked. To manage a value
+from the global Pimax pages/Lab, first delete the profile override, then change
+the global value. Every Lab key is automatically included in managed-key handling
+and start-up auditing. These were fixes to existing controls, not new Lab items.

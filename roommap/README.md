@@ -25,7 +25,7 @@ cargo test --release
 ```
 
 The end-to-end test (`tests/pipeline.rs`) synthesizes a room through the KB4 model, builds a map,
-relocalizes the same trajectory and checks the offset is identity.
+then relocalizes a separate trajectory and checks recovery of a known non-identity offset.
 
 ## Usage
 
@@ -40,6 +40,11 @@ cargo run --release -- relocalize --frames frames2 --tracking tracking2.csv \
 
 # Write the Monado offset file
 cargo run --release -- apply --result offset.toml
+
+# Upgrade a pre-fingerprint map without recapturing it.
+# Only run this when the headset and calibration have NOT changed.
+# Keeps keyframes/points/room-setup.toml and writes map.bin.legacy as backup.
+cargo run --release -- migrate --map room/ --calib calib.json
 
 # Inspect
 cargo run --release -- info room/

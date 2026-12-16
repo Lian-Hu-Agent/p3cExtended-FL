@@ -3,9 +3,10 @@
 #
 #   scripts/install.sh [--check] [--no-basalt] [--no-envision] [--udev] [--system]
 #
-# default        check build deps, clone/fetch the pinned fork commits (sources.lock) into PIMAX_SRC, build and install
-#                Basalt + Monado + Envision + tools into PIMAX_PREFIX (Envision into PIMAX_PREFIX/opt/envision-pimax),
-#                copy headset configs, the WirePlumber rule and the environment.d file.
+# default        check build deps, clone/fetch the pinned fork commits (sources.lock) into PIMAX_SRC, apply the local
+#                patch series on a managed `local-patches` branch, and build/install Basalt + Monado + Envision +
+#                tools into PIMAX_PREFIX (Envision into PIMAX_PREFIX/opt/envision-pimax), copy headset configs, the
+#                WirePlumber rule and the environment.d file.
 # --check        only report missing build dependencies and exit (0 = nothing missing, 1 = something missing)
 # --no-basalt    skip Basalt SLAM (for Lighthouse / SteamVR tracking users; also honors PIMAX_NO_BASALT=1)
 # --no-envision  skip Envision
@@ -13,7 +14,8 @@
 # --system       also install Monado (and Basalt, unless --no-basalt) into /usr (sudo; Envision runs /usr/bin/monado-service)
 #
 # Never installs packages, never uses sudo unless --udev/--system. Safe to re-run: existing checkouts are reused,
-# builds are incremental. A checkout with uncommitted changes or commits this script does not know stops the run.
+# builds are incremental. A checkout with uncommitted changes or commits this script does not know stops the run; the
+# local patch series is applied on top of the pinned fork commits (see patches/local/README.md).
 #
 # Paths (see lib.sh): PIMAX_SRC, PIMAX_PREFIX, PIMAX_CACHE. Also honoured:
 #   PIMAX_JOBS     parallel build jobs (default: nproc)
@@ -32,7 +34,7 @@ for a in "$@"; do
         --no-envision) ENVISION=0 ;;
         --udev) UDEV=1 ;;
         --system) SYSTEM=1 ;;
-        -h|--help) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "unknown option: $a (see --help)" >&2; exit 2 ;;
     esac
 done
@@ -256,6 +258,93 @@ Push or branch them away, or move the checkout aside, then re-run."
     fi
 }
 
+# Content hashes (Git blob IDs) of a local patch series, one per file in filename order.
+series_hashes() {
+    local p
+    for p in "$1"/*.patch; do
+        [ -e "$p" ] || continue
+        printf '%s\n' "$(git hash-object -- "$p")"
+    done
+}
+
+# Hashes recorded in the local-patch commits between $base and $branch, oldest first.
+branch_patch_hashes() {
+    local dir=$1 base=$2 branch=$3 c hash
+    for c in $(g "$dir" rev-list --reverse "$base..$branch"); do
+        hash=$(g "$dir" log -1 --format=%B "$c" | sed -n 's/^Local-Patch-SHA256: //p' | tail -1)
+        printf '%s\n' "${hash:-unrecognized-$c}"
+    done
+}
+
+apply_patch_commit() {
+    local dir=$1 patch=$2 hash=$3
+    local id=()
+    [ -n "$(g "$dir" config user.email || true)" ] || id+=(-c user.email=install@pimax-linux.invalid)
+    [ -n "$(g "$dir" config user.name || true)" ] || id+=(-c user.name="pimax-linux install")
+    g "$dir" apply --index --whitespace=nowarn "$patch" \
+        || die "$dir: local patch $(basename "$patch") did not apply on the pinned base; check sources.lock and $patch (the checkout is on branch local-patches with the earlier patches applied)"
+    g "$dir" "${id[@]}" commit -q -m "local patch: $(basename "$patch")
+
+Local-Patch-SHA256: $hash" \
+        || die "$dir: could not commit local patch $(basename "$patch")"
+}
+
+# Pinned base plus the repository's local patch series on a managed branch. Re-runs reuse the
+# branch only when its commits still match the patch files byte-for-byte; any foreign commit or
+# edited patch stops the run instead of overwriting local work.
+checkout_patched() {
+    local name=$1 dir=$2 patches=$3 branch=local-patches base=${PIN_REV[$1]} cur
+    clone_or_reuse "$name" "$dir"
+    require_clean "$dir"
+    local gd
+    gd=$(g "$dir" rev-parse --absolute-git-dir)
+    [ ! -d "$gd/rebase-apply" ] && [ ! -d "$gd/rebase-merge" ] \
+        || die "$dir: a git am/rebase is in progress; finish or abort it first"
+    ensure_commit "$dir" "${PIN_BRANCH[$name]}" "$base"
+    base=$(g "$dir" rev-parse "$base^{commit}")
+    local -a want have files
+    mapfile -t want < <(series_hashes "$patches")
+    [ "${#want[@]}" -gt 0 ] || die "no local patches found in $patches"
+    files=("$patches"/*.patch)
+
+    if ! g "$dir" rev-parse -q --verify "refs/heads/$branch" >/dev/null; then
+        info "creating branch $branch at ${base:0:12}"
+        cur=$(g "$dir" symbolic-ref -q --short HEAD || echo "(detached)")
+        if [ "$cur" = "(detached)" ] || [ "$(g "$dir" rev-parse HEAD)" != "$base" ]; then
+            local unknown
+            unknown=$(g "$dir" rev-list HEAD --not --remotes --branches "$base" | head -5)
+            [ -z "$unknown" ] || die "$dir: detached HEAD has commits on no branch; create a branch for them first: $(g "$dir" log --oneline --no-walk $unknown)"
+        fi
+        g "$dir" checkout -q -b "$branch" "$base"
+    else
+        g "$dir" merge-base --is-ancestor "$base" "$branch" \
+            || die "$dir: branch $branch is not based on the pinned commit ${base:0:12}; rename it (git -C '$dir' branch -m $branch $branch-old) and re-run to recreate it from sources.lock"
+        cur=$(g "$dir" symbolic-ref -q --short HEAD || true)
+        if [ "$cur" != "$branch" ]; then
+            info "switching $dir to branch $branch"
+            g "$dir" checkout -q "$branch" \
+                || die "$dir: cannot check out $branch (is it checked out in another worktree? see git -C '$dir' worktree list)"
+        fi
+    fi
+
+    mapfile -t have < <(branch_patch_hashes "$dir" "$base" "$branch")
+    local i
+    for i in "${!have[@]}"; do
+        if [ "$i" -ge "${#want[@]}" ] || [ "${have[$i]}" != "${want[$i]}" ]; then
+            die "$dir: branch $branch has commits that do not match $patches (commit $((i + 1)) of ${#have[@]} differs); your local work is untouched; reset it (git -C '$dir' reset --hard ${base:0:12}) and re-run, or move it aside with git -C '$dir' branch -m $branch $branch-old"
+        fi
+    done
+    if [ "${#have[@]}" = "${#want[@]}" ]; then
+        info "$name: $branch = base ${base:0:12} + ${#want[@]} local patches (up to date)"
+        return 0
+    fi
+    info "$name: applying local patches $(( ${#have[@]} + 1 ))..${#want[@]} of ${#want[@]} on $branch"
+    for i in "${!want[@]}"; do
+        [ "$i" -ge "${#have[@]}" ] || continue
+        apply_patch_commit "$dir" "${files[$i]}" "${want[$i]}"
+    done
+}
+
 # ---------------------------------------------------------------------------------------------------------------
 # Install helpers
 # ---------------------------------------------------------------------------------------------------------------
@@ -470,9 +559,9 @@ report_deps || die "install the missing dependencies first (nothing was changed)
 
 step "Sources -> $PIMAX_SRC"
 checkout_pinned pimax-configs "$CONFIGS_SRC"
-[ "$BASALT" = 1 ] && checkout_pinned basalt "$BASALT_SRC"
-checkout_pinned monado "$MONADO_SRC"
-[ "$ENVISION" = 1 ] && checkout_pinned envision "$ENVISION_SRC"
+[ "$BASALT" = 1 ] && checkout_patched basalt "$BASALT_SRC" "$PIMAX_REPO/patches/local/basalt"
+checkout_patched monado "$MONADO_SRC" "$PIMAX_REPO/patches/local/monado"
+[ "$ENVISION" = 1 ] && checkout_patched envision "$ENVISION_SRC" "$PIMAX_REPO/patches/local/envision"
 
 mkdir -p "$PIMAX_CACHE" "$PIMAX_PREFIX"
 [ "$BASALT" = 1 ] && build_basalt

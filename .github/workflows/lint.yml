@@ -12,23 +12,26 @@ jobs:
 
       - name: Bash syntax check
         run: |
-          for f in scripts/*.sh scripts/pimax-* scripts/eyetracking/*.sh; do
+          for f in scripts/*.sh scripts/pimax-* scripts/p3c-capture-ab scripts/eyetracking/*.sh; do
             bash -n "$f"
           done
 
       - name: ShellCheck
         run: |
-          shellcheck -S error scripts/*.sh scripts/pimax-* scripts/eyetracking/*.sh
+          shellcheck -S error scripts/*.sh scripts/pimax-* scripts/p3c-capture-ab scripts/eyetracking/*.sh
 
       - name: Python syntax check
         run: |
-          python3 -m py_compile scripts/eyetracking/*.py tools/*.py tools/*/*.py
+          python3 -m py_compile scripts/eyetracking/*.py tools/*.py tools/*/*.py \
+            scripts/p3c-ir-event-capture tools/imu-tracking-benchmark
 
       - name: Patch numbering and format check
         run: |
           python3 - <<'PY'
-          import pathlib, sys
-          for d in ("patches/kernel", "patches/nvidia"):
+          import pathlib, subprocess, sys
+          sequential = ("patches/kernel", "patches/nvidia", "patches/local/monado",
+                        "patches/local/envision", "patches/local/basalt")
+          for d in sequential:
               patches = sorted(pathlib.Path(d).glob("*.patch"))
               if not patches:
                   sys.exit(f"no patches in {d}")
@@ -41,5 +44,10 @@ jobs:
                   has_unified = "--- " in text and "+++ " in text and "@@ " in text
                   if not (has_git_diff or has_unified):
                       sys.exit(f"{p}: missing unified diff headers")
+          for p in sorted(pathlib.Path("patches").rglob("*.patch")):
+              result = subprocess.run(["git", "apply", "--stat", str(p)],
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+              if result.returncode != 0:
+                  sys.exit(f"{p}: git apply cannot parse: {result.stderr.decode(errors='replace')}")
           print("Patch hygiene OK")
           PY

@@ -204,7 +204,7 @@ The standalone series applies on top of upstream commit `2f0150443064be9938b2c34
 from `DByte308/envision-p-3-c-extended`. The first five patches replay every additional
 code change needed to reconstruct the UI state previously identified by local
 commit `1783c7c`; the upstream base already includes the Min SLAM landmark-distance
-setting, so that change is not duplicated. `0006`–`0011` are subsequent tracking
+setting, so that change is not duplicated. `0006`–`0012` are subsequent tracking
 controls and UI fixes.
 
 | Patch | What it does |
@@ -220,12 +220,13 @@ controls and UI fixes.
 | `0009` | Enable raw-peak fallback and P3P caching by default in the Lab, matching Monado `0019`. Reset restores both to enabled and explicit `0` remains available; the GTK reset regression now starts raw-peak from explicit `0`. |
 | `0010` | Adapt upstream's `Floor & room center` Capture to the configured binary/map/calibration paths, and keep only a local Relocalize action (`live-apply --apply`) in Environment → Room & Tracking through JobWorker with progress/results and duplicate-run protection, preserve the page during reloads, and include command/GTK regressions plus Chinese translations. |
 | `0011` | Add optional play-area width/depth inputs beside the upstream Floor & room center Capture and pass them to `setup capture` as `--width`/`--depth`. Both zero preserves automatic detection; positive 0.3–50 m values must be supplied together, providing a safe fallback without weakening obstacle checks. Includes validation regressions and Chinese translations. |
+| `0012` | Finish Simplified Chinese coverage for the remaining UI strings: wrap the Pimax pages (room setup/Capture, room-map/SLAM options, controller buttons), optical-flow controls, gaze-steered VRS settings, room-map saved summary, Monado UI preference and profile name-placeholder in gettext, and refresh `envision.pot`/`zh_CN.po` with the changed Smart Smoothing wording (814 translated messages). |
 
-The final `0001–0011` series was checked and actually applied patch by patch on the
+The final `0001–0012` series was checked and actually applied patch by patch on the
 pin above after the 2026-12-17 upstream sync. Direct `cargo test --offline` passed
 42/42 on the regenerated series; the Meson release build was not rerun then (it
 passed on the earlier `11a288c` pin). Applying the series to a clean export of the
-pin reproduces the verified source tree. `0010`–`0011` were re-adapted on 2026-12-17 to build on the upstream Floor & room center Capture; the clean `0001–0011` chain applies and `cargo test --offline` passes 42/42 (including the room-map command and GTK button regressions).
+pin reproduces the verified source tree. `0010`–`0011` were re-adapted on 2026-12-17 to build on the upstream Floor & room center Capture; `0012` completes the missing Simplified Chinese entries and gettext wrapping; the clean `0001–0012` chain applies, `msgfmt --check` passes and `cargo test --offline` passes 42/42 (including the room-map command and GTK button regressions).
 
 ### Slow path
 

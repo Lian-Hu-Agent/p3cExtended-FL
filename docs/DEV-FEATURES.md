@@ -46,9 +46,9 @@ Overview of **recently landed features** alongside **planned features not yet im
   - Controller buttons, stick, trigger and battery state are published even when IMU timestamp conversion is unavailable. Clean full-chain Rust 49/49 and shared-tree Rust 45/45 pass; fixed internal behavior, with no environment variable or Lab item.
 - **One-click Lab reset (local `envision/0008`)**:
   - A reset button in the Lab header restores all 21 experimental switches and numeric options to their individual defaults, including the profile-aware controller IMU calibration default.
-  - Reset uses the existing row callbacks, so widgets and saved global environment values stay synchronized. A GTK clicked-signal regression covers this behavior; the final `0001–0011` Envision series passes 42/42.
+  - Reset uses the existing row callbacks, so widgets and saved global environment values stay synchronized. A GTK clicked-signal regression covers this behavior; the final `0001–0012` Envision series passes 42/42.
 - **Pinned GitLab fork baselines plus local patch series**:
-  - `scripts/install.sh` checks out the fork commits recorded in `sources.lock`, then applies `patches/local/basalt/0001`, `patches/local/monado/0001–0026`, and `patches/local/envision/0001–0011` in filename order on managed `local-patches` branches. The local patch queues were **not** replaced by the forks; both layers are required to reconstruct the tested trees.
+  - `scripts/install.sh` checks out the fork commits recorded in `sources.lock`, then applies `patches/local/basalt/0001`, `patches/local/monado/0001–0026`, and `patches/local/envision/0001–0012` in filename order on managed `local-patches` branches. The local patch queues were **not** replaced by the forks; both layers are required to reconstruct the tested trees.
 - **Smart Smoothing Stage 1 (`XRT_SMART_SMOOTHING`)**:
   - Generic half-rate ATW reprojection pacer (`Off`, `Auto` with 6-frame engage / 45-frame disengage hysteresis, and `Always On (Half-Rate)` e.g. 45→90 Hz, 36→72 Hz, 60→120 Hz). Controls live in Envision's **Debug** tab.
   - Phase-locked `predict_display_time` stepping so intermediate ATW vsyncs never slip cadence.

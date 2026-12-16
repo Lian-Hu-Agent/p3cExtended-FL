@@ -32,7 +32,7 @@ which implements it for the Pimax Dream Air. This repository adapts it to the Cr
 | Live camera tap for Crystal | Monado `pimax_p3c` frame tap (local `monado/0002` fixes ring sequencing) | implemented: `PIMAX_ROOMMAP_FRAMES=1` ring + `shm:` reader |
 | Monado `PIMAX_STAGE_BOUNDS` | Monado `ipc_server_handler.c` in the pinned `pimax_p3c` fork | implemented: `pimax-stage-bounds` file answers `xrGetReferenceSpaceBoundsRect(STAGE)` |
 | Monado `PIMAX_ANCHOR` | Monado `pimax_p3c` `anchor.rs` (local `monado/0002` adds orientation validity and ring fixes) | implemented; applies the offset to head, controllers and gaze |
-| Envision integration | Envision `pimax` fork hook (local `envision/0010`–`0011` add manual controls) | done: runs the hook automatically at XR service start |
+| Envision integration | Envision `pimax` fork hook (local `envision/0010`–`0011` add configured Capture paths, Relocalize and explicit dimensions) | done: runs the hook automatically at XR service start |
 
 ## Usage
 
@@ -151,13 +151,13 @@ p3c-roommap setup capture --map room/ --calib calib.json --apply
 - `--apply` writes `$XDG_RUNTIME_DIR/pimax-anchor.offset` with
   `setup_from_room * floor_shift * room_from_slam` and `$XDG_RUNTIME_DIR/pimax-stage-bounds`.
 
-While VR is running, **Envision → Environment → Room & Tracking** also provides **Set center** for
-this capture and **Relocalize** for `live-apply --apply`. Both use the configured
-`PIMAX_ROOMMAP_BIN`, `PIMAX_ROOMMAP_MAP` and `PIMAX_ROOMMAP_CALIB`, run in the background, and show
-progress and the final result in the GUI. **Set center** also has optional **Play-area width/depth**
-inputs. Leave both at `0` for automatic detection. If known geometry prevents safe automatic
-inference, measure the clear area and set both values (0.3–50 m), equivalent to passing
-`--width W --depth D` explicitly.
+While VR is running, **Envision → Environment → Room & Tracking** provides the upstream
+**Floor & room center** **Capture** action for this setup and a local **Relocalize** action for
+`live-apply --apply`. Both use the configured `PIMAX_ROOMMAP_BIN`, `PIMAX_ROOMMAP_MAP` and
+`PIMAX_ROOMMAP_CALIB`, run in the background, and show progress and the final result in the GUI.
+**Capture** also has optional **Play-area width/depth** inputs. Leave both at `0` for automatic
+detection. If known geometry prevents safe automatic inference, measure the clear area and set both
+values (0.3–50 m), equivalent to passing `--width W --depth D` explicitly.
 
 If automatic inference reports `known obstacle lies inside the minimum 0.8 x 0.8 m play area`, the
 initial rectangle contains persistently observed geometry, or unconfirmed geometry preserved because
@@ -255,8 +255,8 @@ controller poses, so they stay consistent with the head; gaze is head-relative.
 
 ### L6 — integration (DONE)
 
-Envision's `pimax` fork includes the start hook (local `envision/0010`–`0011` add the manual
-Environment controls). It is enabled by default after the XR service starts; `PIMAX_ROOMMAP=0`
+Envision's `pimax` fork includes the start hook (local `envision/0010`–`0011` add configured
+Capture paths, Relocalize and explicit dimensions). It is enabled by default after the XR service starts; `PIMAX_ROOMMAP=0`
 disables the room-map hook, `PIMAX_ANCHOR=0` or `PIMAX_ROOMMAP_FRAMES=0` disables an individual
 part, and `PIMAX_ROOMMAP_BUILD=0` skips the first-run build. Without overrides, Envision resolves
 the binary, map directory and calibration file automatically:

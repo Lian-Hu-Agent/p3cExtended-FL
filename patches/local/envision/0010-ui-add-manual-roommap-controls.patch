@@ -1,3000 +1,120 @@
-Add manual room-map controls to Envision.
+Adapt room setup to upstream Capture and keep only Relocalize.
 
-The Environment page runs setup capture --apply to set the play-area center and forward, and live-apply --apply to relocalize manually. Commands run through JobWorker using configured room-map paths, with progress/results and duplicate-run protection. Preserve the page during reloads, add command/GTK regressions, and update gettext catalogs.
+Use the upstream Floor & room center Capture flow for setting the center, extend it to configured room-map paths, and keep only the manual Relocalize action as a local addition. Preserve results across reloads and add command/button regressions plus Chinese translations.
 
 diff --git a/po/envision.pot b/po/envision.pot
-index cc014dbc0bbbb4a6851b1c01388fc9803e550597..38f77967d898298defd3ce323f3bb01afe83ff78 100644
+index cc014db..4285819 100644
 --- a/po/envision.pot
 +++ b/po/envision.pot
-@@ -8,7 +8,7 @@ msgid ""
- msgstr ""
- "Project-Id-Version: envision\n"
- "Report-Msgid-Bugs-To: \n"
--"POT-Creation-Date: 2026-12-09 02:29+0800\n"
-+"POT-Creation-Date: 2026-12-14 13:57+0800\n"
- "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
- "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
- "Language-Team: LANGUAGE <LL@li.org>\n"
-@@ -985,7 +985,7 @@ msgstr ""
- msgid "Cannot set executable capabilities"
- msgstr ""
- 
--#: src/ui/app.rs:1302 src/ui/main_view.rs:564
-+#: src/ui/app.rs:1302 src/ui/main_view.rs:595
- msgid "Setcap failed to run"
- msgstr ""
- 
-@@ -1186,7 +1186,7 @@ msgid ""
- "some games/overlays)"
- msgstr ""
- 
--#: src/ui/debug_view.rs:338 src/ui/pimax_pages.rs:1066
-+#: src/ui/debug_view.rs:338 src/ui/pimax_pages.rs:1121
- msgid "Off"
- msgstr ""
- 
-@@ -1218,7 +1218,7 @@ msgstr ""
- msgid "Off (default)"
- msgstr ""
- 
--#: src/ui/debug_view.rs:355 src/ui/pimax_pages.rs:582
-+#: src/ui/debug_view.rs:355 src/ui/pimax_pages.rs:637
- msgid "Auto"
- msgstr ""
- 
-@@ -1247,7 +1247,7 @@ msgstr ""
- msgid "Use development profiles"
- msgstr ""
- 
--#: src/ui/debug_view.rs:406 src/ui/main_view.rs:271
-+#: src/ui/debug_view.rs:406 src/ui/main_view.rs:288
- #, rust-format
- msgid "Profile: {profile}"
- msgstr ""
-@@ -1574,44 +1574,44 @@ msgstr ""
- msgid "Select SteamVR Calibration"
- msgstr ""
- 
--#: src/ui/main_view.rs:211
-+#: src/ui/main_view.rs:228
- msgid "Stopped"
- msgstr ""
- 
--#: src/ui/main_view.rs:212
-+#: src/ui/main_view.rs:229
- msgid "Starting…"
- msgstr ""
- 
--#: src/ui/main_view.rs:213
-+#: src/ui/main_view.rs:230
- msgid "Ready"
- msgstr ""
- 
--#: src/ui/main_view.rs:229
-+#: src/ui/main_view.rs:246
- msgid "Build profile"
- msgstr ""
- 
--#: src/ui/main_view.rs:247 src/ui/pimax_eye.rs:409 src/ui/pimax_pages.rs:2291
-+#: src/ui/main_view.rs:264 src/ui/pimax_eye.rs:409 src/ui/pimax_pages.rs:2662
- msgid "Stop"
- msgstr ""
- 
--#: src/ui/main_view.rs:248 src/ui/pimax_pages.rs:1872
--#: src/ui/pimax_pages.rs:2295
-+#: src/ui/main_view.rs:265 src/ui/pimax_pages.rs:2080
-+#: src/ui/pimax_pages.rs:2666
- msgid "Start"
- msgstr ""
- 
--#: src/ui/main_view.rs:257 src/ui/pimax_pages.rs:314 src/ui/pimax_pages.rs:1123
--#: src/ui/pimax_pages.rs:1425 src/ui/shell.rs:153
-+#: src/ui/main_view.rs:274 src/ui/pimax_pages.rs:369 src/ui/pimax_pages.rs:1178
-+#: src/ui/pimax_pages.rs:1480 src/ui/shell.rs:153
- msgid "Restart"
- msgstr ""
- 
--#: src/ui/main_view.rs:280
-+#: src/ui/main_view.rs:297
- msgid ""
- "Your current prefix is inside a partition mounted with the nosuid option.\n"
- "This will prevent the XR runtime from acquiring certain privileges and will "
- "cause noticeable stutter when running XR applications."
- msgstr ""
- 
--#: src/ui/main_view.rs:294
-+#: src/ui/main_view.rs:311
- #, rust-format
- msgid ""
- "Environment variable {env_var} not set. Applications running through Proton "
-@@ -1623,11 +1623,11 @@ msgid ""
- "Alternatively you can add the following in your Steam game launch options:"
- msgstr ""
- 
--#: src/ui/main_view.rs:307
-+#: src/ui/main_view.rs:324
- msgid "Add configuration file"
- msgstr ""
- 
--#: src/ui/main_view.rs:315
-+#: src/ui/main_view.rs:332
- #, rust-format
- msgid ""
- "Pkexec wasn't found on your system.\n"
-@@ -1637,14 +1637,14 @@ msgid ""
- "<tt>{package}</tt>"
- msgstr ""
- 
--#: src/ui/main_view.rs:321
-+#: src/ui/main_view.rs:338
- msgid ""
- "SteamVR room configuration not found.\n"
- "To use the SteamVR lighthouse driver, you will need to run SteamVR Quick "
- "Calibration."
- msgstr ""
- 
--#: src/ui/main_view.rs:327
-+#: src/ui/main_view.rs:344
- msgid ""
- "Capabilities not set for XR service executable.\n"
- "\n"
-@@ -1652,15 +1652,15 @@ msgid ""
- "\n"
- msgstr ""
- 
--#: src/ui/main_view.rs:336
-+#: src/ui/main_view.rs:353
- msgid "Set capabilities"
- msgstr ""
- 
--#: src/ui/main_view.rs:344 src/ui/main_view.rs:361
-+#: src/ui/main_view.rs:361 src/ui/main_view.rs:378
- msgid "Refresh"
- msgstr ""
- 
--#: src/ui/main_view.rs:352
-+#: src/ui/main_view.rs:369
- msgid ""
- "Nvidia GPU detected.\n"
- "\n"
-@@ -1668,40 +1668,40 @@ msgid ""
- "Without it you might experience degraded performance."
- msgstr ""
- 
--#: src/ui/main_view.rs:369
-+#: src/ui/main_view.rs:386
- msgid ""
- "The xr-hardware udev rules are missing. This might cause communication "
- "problems with your headset, please install it to ensure the best experience."
- msgstr ""
- 
--#: src/ui/main_view.rs:392
-+#: src/ui/main_view.rs:409
- msgid "Libsurvive Calibration"
- msgstr ""
- 
--#: src/ui/main_view.rs:400
-+#: src/ui/main_view.rs:417
- msgid ""
- "Libsurvive needs to import your SteamVR calibration to work properly. You "
- "need to have used SteamVR with this setup before to be able to import its "
- "calibration."
- msgstr ""
- 
--#: src/ui/main_view.rs:408 src/ui/steamvr_calibration_box.rs:119
-+#: src/ui/main_view.rs:425 src/ui/steamvr_calibration_box.rs:119
- msgid "Calibrate"
- msgstr ""
- 
--#: src/ui/main_view.rs:541
-+#: src/ui/main_view.rs:572
- msgid "File created successfully"
- msgstr ""
- 
--#: src/ui/main_view.rs:543
-+#: src/ui/main_view.rs:574
- msgid "Please reboot your system to have this change take effect"
- msgstr ""
- 
--#: src/ui/main_view.rs:551
-+#: src/ui/main_view.rs:582
- msgid "Failed to create configuration file"
- msgstr ""
- 
--#: src/ui/main_view.rs:566
-+#: src/ui/main_view.rs:597
- #, rust-format
- msgid ""
- "Check the latest application logs in {logs_dir} for more details.\n"
-@@ -1709,7 +1709,7 @@ msgid ""
- "You can still try to run setcap manually using the command below."
- msgstr ""
- 
--#: src/ui/main_view.rs:636
-+#: src/ui/main_view.rs:675
- msgid "Launch Monado GUI"
- msgstr ""
- 
-@@ -1730,60 +1730,60 @@ msgstr ""
- msgid "Reset Calibration"
- msgstr ""
- 
--#: src/ui/pimax_common.rs:294
-+#: src/ui/pimax_common.rs:356
- msgid "72 Hz saves GPU time"
- msgstr ""
- 
--#: src/ui/pimax_common.rs:298
-+#: src/ui/pimax_common.rs:362
- #, rust-format
- msgid "This headset offers {rates} Hz"
- msgstr ""
- 
--#: src/ui/pimax_common.rs:302
-+#: src/ui/pimax_common.rs:368
- msgid ""
- "The headset's rates are not known yet: they are read once the headset "
- "display has been on in a session; until then only the headset default can be "
- "chosen"
- msgstr ""
- 
--#: src/ui/pimax_common.rs:308
-+#: src/ui/pimax_common.rs:378
- msgid "The chosen rate is not offered, so the driver uses the headset default"
- msgstr ""
- 
--#: src/ui/pimax_common.rs:315 src/ui/pimax_pages.rs:571
--#: src/ui/pimax_pages.rs:625
-+#: src/ui/pimax_common.rs:387 src/ui/pimax_pages.rs:626
-+#: src/ui/pimax_pages.rs:680
- msgid "Refresh rate"
- msgstr ""
- 
--#: src/ui/pimax_common.rs:349
-+#: src/ui/pimax_common.rs:423
- #, rust-format
- msgid "{rate} (not supported)"
- msgstr ""
- 
--#: src/ui/pimax_common.rs:437
-+#: src/ui/pimax_common.rs:527
- msgid "Don't change"
- msgstr ""
- 
--#: src/ui/pimax_common.rs:439
-+#: src/ui/pimax_common.rs:530
- #, rust-format
- msgid "Headset (automatic): {device}"
- msgstr ""
- 
--#: src/ui/pimax_common.rs:440
-+#: src/ui/pimax_common.rs:532
- msgid "Headset (automatic, not connected)"
- msgstr ""
- 
--#: src/ui/pimax_common.rs:449
-+#: src/ui/pimax_common.rs:544
- #, rust-format
- msgid "{device} (not connected)"
- msgstr ""
- 
--#: src/ui/pimax_common.rs:459
-+#: src/ui/pimax_common.rs:557
- msgid ""
- "Set as the system default while the session runs, restored when it stops"
- msgstr ""
- 
--#: src/ui/pimax_common.rs:461
-+#: src/ui/pimax_common.rs:561
- msgid "Needs pactl with PulseAudio or PipeWire (pipewire-pulse); not found"
- msgstr ""
- 
-@@ -1834,11 +1834,11 @@ msgstr ""
- msgid "Calibration stored"
- msgstr ""
- 
--#: src/ui/pimax_eye.rs:175 src/ui/pimax_pages.rs:1067
-+#: src/ui/pimax_eye.rs:175 src/ui/pimax_pages.rs:1122
- msgid "Calibrated"
- msgstr ""
- 
--#: src/ui/pimax_eye.rs:178 src/ui/pimax_pages.rs:1068
-+#: src/ui/pimax_eye.rs:178 src/ui/pimax_pages.rs:1123
- msgid "Not calibrated"
- msgstr ""
- 
-@@ -1868,7 +1868,7 @@ msgstr ""
- msgid "Calibration saved; restart the session to apply it."
- msgstr ""
- 
--#: src/ui/pimax_eye.rs:246 src/ui/pimax_eye.rs:815
-+#: src/ui/pimax_eye.rs:246 src/ui/pimax_eye.rs:815 src/ui/pimax_pages.rs:2643
- msgid "no output"
- msgstr ""
- 
-@@ -1935,7 +1935,7 @@ msgstr ""
- msgid "Running…"
- msgstr ""
- 
--#: src/ui/pimax_eye.rs:432 src/ui/pimax_pages.rs:634
-+#: src/ui/pimax_eye.rs:432 src/ui/pimax_pages.rs:689
- msgid "IPD (Interpupillary Distance)"
- msgstr ""
- 
-@@ -1990,15 +1990,15 @@ msgid ""
- "or smaller) without physically moving the lenses."
- msgstr ""
- 
--#: src/ui/pimax_eye.rs:513 src/ui/pimax_pages.rs:2446 src/ui/shell.rs:184
-+#: src/ui/pimax_eye.rs:513 src/ui/pimax_pages.rs:2837 src/ui/shell.rs:184
- msgid "Settings"
- msgstr ""
- 
--#: src/ui/pimax_eye.rs:515 src/ui/pimax_pages.rs:2448
-+#: src/ui/pimax_eye.rs:515 src/ui/pimax_pages.rs:2839
- msgid "Changes take effect on next start unless marked “Applies live”."
- msgstr ""
- 
--#: src/ui/pimax_eye.rs:520 src/ui/pimax_pages.rs:710 src/ui/pimax_pages.rs:746
-+#: src/ui/pimax_eye.rs:520 src/ui/pimax_pages.rs:765 src/ui/pimax_pages.rs:801
- msgid "Eye tracking"
- msgstr ""
- 
-@@ -2130,7 +2130,7 @@ msgid ""
- "softness without over-sharpening the sweet spot. Applies live."
- msgstr ""
- 
--#: src/ui/pimax_eye.rs:620 src/ui/pimax_pages.rs:1465
-+#: src/ui/pimax_eye.rs:620 src/ui/pimax_pages.rs:1520
- #: src/ui/preferences_window.rs:149
- msgid "Advanced"
- msgstr ""
-@@ -2207,826 +2207,883 @@ msgstr ""
- msgid "{tool} running in the headset…"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:22
-+#: src/ui/pimax_pages.rs:28
- msgid "Headset default"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:28
-+#: src/ui/pimax_pages.rs:34
- msgid "Large (100 %)"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:29
-+#: src/ui/pimax_pages.rs:35
- msgid "Normal (90 %)"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:30
-+#: src/ui/pimax_pages.rs:36
- msgid "Small (80 %)"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:31
-+#: src/ui/pimax_pages.rs:37
- msgid "Potato (65 %)"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:34
-+#: src/ui/pimax_pages.rs:40
- msgid "Default (NVIDIA)"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:36
-+#: src/ui/pimax_pages.rs:42
- msgid "60 Hz (default — 30 Hz SLAM + 30 Hz IR)"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:38
-+#: src/ui/pimax_pages.rs:44
- msgid "50 Hz (25 Hz SLAM + 25 Hz IR, EU anti-flicker)"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:43
-+#: src/ui/pimax_pages.rs:49
- msgid "Pimax Extended (default)"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:44
-+#: src/ui/pimax_pages.rs:50
- msgid "Upstream (Beyley stock)"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:168
-+#: src/ui/pimax_pages.rs:223
- #, rust-format
- msgid "{factor}×  ·  {pixels} % of the native pixels"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:174
-+#: src/ui/pimax_pages.rs:229
- msgid "Render resolution"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:185
-+#: src/ui/pimax_pages.rs:240
- msgid "native"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:187
-+#: src/ui/pimax_pages.rs:242
- msgid ""
- "Resolution the apps render at, relative to the panel. Left = faster, right "
- "of native = supersampling."
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:209
-+#: src/ui/pimax_pages.rs:264
- msgid "0 % (muted) · Applies live"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:211
-+#: src/ui/pimax_pages.rs:266
- #, rust-format
- msgid "{percent} % · Applies live"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:216 src/ui/pimax_pages.rs:890
-+#: src/ui/pimax_pages.rs:271 src/ui/pimax_pages.rs:945
- msgid "Vibration intensity"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:232
-+#: src/ui/pimax_pages.rs:287
- msgid "Reset to 100%"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:495
-+#: src/ui/pimax_pages.rs:550
- msgid "Panel brightness"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:562 src/ui/pimax_pages.rs:697
--#: src/ui/pimax_pages.rs:976
-+#: src/ui/pimax_pages.rs:617 src/ui/pimax_pages.rs:752
-+#: src/ui/pimax_pages.rs:1031
- msgid "Applies live"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:564 src/ui/shell.rs:52
-+#: src/ui/pimax_pages.rs:619 src/ui/shell.rs:52
- msgid "Headset"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:621 src/ui/pimax_pages.rs:744
--#: src/ui/pimax_pages.rs:833
-+#: src/ui/pimax_pages.rs:676 src/ui/pimax_pages.rs:799
-+#: src/ui/pimax_pages.rs:888
- msgid "Requires Monado restart"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:641
-+#: src/ui/pimax_pages.rs:696
- msgid ""
- "Distance between your pupils (58–72 mm). Moves the headset lenses to match "
- "your eyes."
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:699
-+#: src/ui/pimax_pages.rs:754
- msgid "Lens IPD"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:757
-+#: src/ui/pimax_pages.rs:812
- msgid "Foveated (quad views)"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:781 src/ui/pimax_pages.rs:1223
-+#: src/ui/pimax_pages.rs:836 src/ui/pimax_pages.rs:1278
- msgid "Field of view"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:837 src/ui/pimax_pages.rs:1098
-+#: src/ui/pimax_pages.rs:892 src/ui/pimax_pages.rs:1153
- msgid "Rendering"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:849
-+#: src/ui/pimax_pages.rs:904
- msgid "Thumbstick dead zone"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:910
-+#: src/ui/pimax_pages.rs:965
- msgid "0 % (muted)"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:978 src/ui/shell.rs:55
-+#: src/ui/pimax_pages.rs:1033 src/ui/shell.rs:55
- msgid "Controllers"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1033
-+#: src/ui/pimax_pages.rs:1088
- msgid "Headset · Connected"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1035
-+#: src/ui/pimax_pages.rs:1090
- msgid "Headset · Not connected"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1052
-+#: src/ui/pimax_pages.rs:1107
- #, rust-format
- msgid "{rate} Hz · Restart"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1078
-+#: src/ui/pimax_pages.rs:1133
- msgid "On · Restart"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1080
-+#: src/ui/pimax_pages.rs:1135
- msgid "Off · Restart"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1088
-+#: src/ui/pimax_pages.rs:1143
- msgid "Foveated"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1089
-+#: src/ui/pimax_pages.rs:1144
- msgid "Standard"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1095
-+#: src/ui/pimax_pages.rs:1150
- #, rust-format
- msgid "Rendering · FOV {percent} %"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1097
-+#: src/ui/pimax_pages.rs:1152
- msgid "Rendering · Full FOV"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1136
-+#: src/ui/pimax_pages.rs:1191
- #, rust-format
- msgid "L {left} · R {right}"
- msgstr ""
- 
- #. Device
--#: src/ui/pimax_pages.rs:1188
-+#: src/ui/pimax_pages.rs:1243
- msgid "Device"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1189
-+#: src/ui/pimax_pages.rs:1244
- msgid "Model"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1190
-+#: src/ui/pimax_pages.rs:1245
- msgid "Serial number"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1191
-+#: src/ui/pimax_pages.rs:1246
- msgid "Firmware"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1192
-+#: src/ui/pimax_pages.rs:1247
- msgid "Self-test"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1201
-+#: src/ui/pimax_pages.rs:1256
- msgid "Display"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1203
-+#: src/ui/pimax_pages.rs:1258
- msgid "Applied when the session starts unless marked “Applies live”."
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1208
-+#: src/ui/pimax_pages.rs:1263
- msgid ""
- "72 Hz is much easier on your GPU; 90 Hz and 120 Hz are smoother. Only rates "
- "listed in the headset's EDID can be selected."
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1217
-+#: src/ui/pimax_pages.rs:1272
- msgid ""
- "100% is the panel's native resolution. Upstream Envision's 140% default is "
- "very demanding on high-res headsets."
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1224
-+#: src/ui/pimax_pages.rs:1279
- msgid "A smaller FOV renders fewer pixels at the same sharpness"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1227
-+#: src/ui/pimax_pages.rs:1282
- msgid ""
- "Narrows the rendered view to boost frame rate without softening the centre "
- "image. Note: reduced FOV modes are experimental."
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1232
-+#: src/ui/pimax_pages.rs:1287
- msgid "GPU"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1233
-+#: src/ui/pimax_pages.rs:1288
- msgid "Which GPU vendor the driver should use"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1236
-+#: src/ui/pimax_pages.rs:1291
- msgid ""
- "NVIDIA uses the open kernel modules (with the stereo DKMS patch); select AMD "
- "on Radeon GPUs."
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1246
-+#: src/ui/pimax_pages.rs:1301
- msgid "Brightness (%)"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1248
-+#: src/ui/pimax_pages.rs:1303
- msgid "Adjusts panel brightness right away while VR is running"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1262
-+#: src/ui/pimax_pages.rs:1317
- msgid "Local dimming (%)"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1263
-+#: src/ui/pimax_pages.rs:1318
- msgid ""
- "Mini-LED local dimming strength (0 = off, 100 = strongest). Applies live"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1270
-+#: src/ui/pimax_pages.rs:1325
- msgid ""
- "0% gives a uniform backlight; 100% dims dark zones the most (deepest blacks, "
- "slightly more haloing); 50% is balanced."
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1275
-+#: src/ui/pimax_pages.rs:1330
- msgid "Headset-side upscaling (starts off). Applies live"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1278
-+#: src/ui/pimax_pages.rs:1333
- msgid "Display upscaling"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1279
-+#: src/ui/pimax_pages.rs:1334
- msgid ""
- "Hardware display-bridge upscaling on supported Pimax headsets. Ignored on "
- "Crystal Super (fixed native resolution)."
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1286
-+#: src/ui/pimax_pages.rs:1341
- msgid "Not supported on Crystal Super"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1317
-+#: src/ui/pimax_pages.rs:1372
- msgid "Colour & sharpness"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1319
-+#: src/ui/pimax_pages.rs:1374
- msgid "Sharpening, contrast, saturation and RGB white balance. Applies live"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1323
-+#: src/ui/pimax_pages.rs:1378
- msgid ""
- "Compositor post-processing in Monado's Vulkan distortion shader across all "
- "headsets."
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1329
-+#: src/ui/pimax_pages.rs:1384
- msgid "Sharpness"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1330
-+#: src/ui/pimax_pages.rs:1385
- msgid "Contrast-adaptive luma sharpening (0.00 = off)"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1336
-+#: src/ui/pimax_pages.rs:1391
- msgid ""
- "Subtle detail sharpening around edges without adding chromatic-aberration "
- "ghosting. Applies live."
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1341
-+#: src/ui/pimax_pages.rs:1396
- msgid "Contrast"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1342
-+#: src/ui/pimax_pages.rs:1397
- msgid "Midpoint tonal contrast (1.00 = neutral)"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1348
-+#: src/ui/pimax_pages.rs:1403
- msgid ""
- "Adjusts overall image contrast around mid-grey in the compositor output. "
- "Applies live."
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1353
-+#: src/ui/pimax_pages.rs:1408
- msgid "Saturation"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1354
-+#: src/ui/pimax_pages.rs:1409
- msgid "Colour saturation multiplier (1.00 = neutral)"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1360
-+#: src/ui/pimax_pages.rs:1415
- msgid ""
- "Increases or decreases colour richness (0.00 = greyscale, 1.00 = stock). "
- "Applies live."
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1365
-+#: src/ui/pimax_pages.rs:1420
- msgid "Red gain"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1366
-+#: src/ui/pimax_pages.rs:1421
- msgid "Red channel white-balance multiplier (1.00 = neutral)"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1373
-+#: src/ui/pimax_pages.rs:1428
- msgid ""
- "Tunes red balance in linear colour space to correct panel tint. Applies live."
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1379
-+#: src/ui/pimax_pages.rs:1434
- msgid "Green gain"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1380
-+#: src/ui/pimax_pages.rs:1435
- msgid "Green channel white-balance multiplier (1.00 = neutral)"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1386
-+#: src/ui/pimax_pages.rs:1441
- msgid ""
- "Tunes green balance in linear colour space to correct panel tint. Applies "
- "live."
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1391
-+#: src/ui/pimax_pages.rs:1446
- msgid "Blue gain"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1392
-+#: src/ui/pimax_pages.rs:1447
- msgid "Blue channel white-balance multiplier (1.00 = neutral)"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1398
-+#: src/ui/pimax_pages.rs:1453
- msgid ""
- "Tunes blue balance in linear colour space to warm or cool the image. Applies "
- "live."
- msgstr ""
- 
- #. Headset controls
--#: src/ui/pimax_pages.rs:1405
-+#: src/ui/pimax_pages.rs:1460
- msgid "Headset controls"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1409
-+#: src/ui/pimax_pages.rs:1464
- msgid "Volume keys"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1410
-+#: src/ui/pimax_pages.rs:1465
- msgid "Use the headset's volume buttons for system volume. Applies live"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1413
-+#: src/ui/pimax_pages.rs:1468
- msgid ""
- "Controls your Linux desktop volume when pressing the physical volume buttons "
- "on the headset."
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1418
-+#: src/ui/pimax_pages.rs:1473
- msgid "Restart headset"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1419
-+#: src/ui/pimax_pages.rs:1474
- msgid ""
- "Reboots the headset while VR is running (start the session again once it "
- "reconnects)"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1422
-+#: src/ui/pimax_pages.rs:1477
- msgid ""
- "Sends a hardware reboot to the headset. Useful if display or USB audio gets "
- "stuck; click Start in Envision again after it reconnects."
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1444
-+#: src/ui/pimax_pages.rs:1499
- msgid "Audio"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1446
-+#: src/ui/pimax_pages.rs:1501
- msgid ""
- "Switches your speakers and mic when VR starts, and switches them back when "
- "you stop. Headset audio devices only appear while VR is running."
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1450
-+#: src/ui/pimax_pages.rs:1505
- msgid "Sound output"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1451
-+#: src/ui/pimax_pages.rs:1506
- msgid ""
- "Set to 'Headset (automatic)' to switch speakers to the headset while VR is "
- "running (requires headset awake and pactl)."
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1456
-+#: src/ui/pimax_pages.rs:1511
- msgid "Microphone"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1459
-+#: src/ui/pimax_pages.rs:1514
- msgid ""
- "Selects which microphone becomes the system default while VR is running."
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1467
-+#: src/ui/pimax_pages.rs:1522
- msgid "Expert optical settings; leave untouched unless troubleshooting."
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1473
-+#: src/ui/pimax_pages.rs:1528
- msgid "Optical tuning"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1475
-+#: src/ui/pimax_pages.rs:1530
- msgid "Hidden-area mask, distortion zoom, and colour fringing"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1478
-+#: src/ui/pimax_pages.rs:1533
- msgid "Optional optical tweaks applied on session start."
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1483
-+#: src/ui/pimax_pages.rs:1538
- msgid "Hidden-area mask"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1484
-+#: src/ui/pimax_pages.rs:1539
- msgid "Skip shading corners blocked by the lenses in supported games"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1487
-+#: src/ui/pimax_pages.rs:1542
- msgid ""
- "Exposes XR_KHR_visibility_mask corner cutouts from the headset display "
- "profile to save ~10–20% GPU fragment work."
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1492
-+#: src/ui/pimax_pages.rs:1547
- msgid "Distortion zoom"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1493
-+#: src/ui/pimax_pages.rs:1548
- msgid "Fine-tunes lens magnification (1.00 = stock)"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1499
-+#: src/ui/pimax_pages.rs:1554
- msgid ""
- "Scales the optical lens magnification curve (e.g. 0.98 or 1.02) to dial out "
- "subtle peripheral barrel swim or scale mismatch."
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1504
-+#: src/ui/pimax_pages.rs:1559
- msgid "Chromatic aberration scale"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1505
-+#: src/ui/pimax_pages.rs:1560
- msgid "Strength of red/blue edge fringing correction (1.00 = stock)"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1511
-+#: src/ui/pimax_pages.rs:1566
- msgid ""
- "Scales radial RGB chromatic aberration correction. Adjust slightly if text "
- "shows red or blue fringes near the outer edges of the lens."
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1516
-+#: src/ui/pimax_pages.rs:1571
- msgid "Horizontal FOV (%)"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1517
-+#: src/ui/pimax_pages.rs:1572
- msgid ""
- "Override horizontal field of view independently (100 = follow Field of view)"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1523
-+#: src/ui/pimax_pages.rs:1578
- msgid ""
- "Clamps only the horizontal view tangents without cropping vertical height. "
- "Requires Monado restart."
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1528
-+#: src/ui/pimax_pages.rs:1583
- msgid "Vertical FOV (%)"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1529
-+#: src/ui/pimax_pages.rs:1584
- msgid ""
- "Override vertical field of view independently (100 = follow Field of view)"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1535
-+#: src/ui/pimax_pages.rs:1590
- msgid ""
- "Clamps only the vertical view tangents without cropping horizontal width. "
- "Requires Monado restart."
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1542
-+#: src/ui/pimax_pages.rs:1597
- msgid "Optical distortion override"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1544
-+#: src/ui/pimax_pages.rs:1599
- msgid "Custom lens-centre spacing (leave off unless images fail to fuse)"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1548
-+#: src/ui/pimax_pages.rs:1603
- msgid ""
- "Overrides the headset's factory lens-centre distance used in the distortion "
- "shader. Changing this unnecessarily can cause eye strain."
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1557
-+#: src/ui/pimax_pages.rs:1612
- msgid "Lens centre distance (mm)"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1559
-+#: src/ui/pimax_pages.rs:1614
- msgid "Distortion centre spacing; 68.81 is the measured Crystal Super value"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1577
-+#: src/ui/pimax_pages.rs:1632
- msgid "Override lens centre distance"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1579
-+#: src/ui/pimax_pages.rs:1634
- msgid "Off: use the headset's own value; change only if both eyes don't fuse"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1641
-+#: src/ui/pimax_pages.rs:1696
- #, rust-format
- msgid "All {count} subsystems OK"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1648
-+#: src/ui/pimax_pages.rs:1703
- #, rust-format
- msgid "{failed} of {total} failed"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1667
-+#: src/ui/pimax_pages.rs:1722
- msgid "Shows the front tracking cameras in the headset while VR is running"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1713
-+#: src/ui/pimax_pages.rs:1771
-+msgid "Set center"
-+msgstr ""
-+
-+#: src/ui/pimax_pages.rs:1772
-+msgid "Relocalize"
-+msgstr ""
-+
-+#: src/ui/pimax_pages.rs:1779
-+msgid ""
-+"Look around the room. After the room is recognized, stand still in the play-"
-+"area center and look straight ahead for 5 seconds."
-+msgstr ""
-+
-+#: src/ui/pimax_pages.rs:1782
-+msgid "Look around the room while the saved map is recognized and applied."
-+msgstr ""
-+
-+#: src/ui/pimax_pages.rs:1789
-+msgid "Play-area center and forward updated"
-+msgstr ""
-+
-+#: src/ui/pimax_pages.rs:1790
-+msgid "Room relocalized"
-+msgstr ""
-+
-+#: src/ui/pimax_pages.rs:1819 src/ui/pimax_pages.rs:1823
-+#, rust-format
-+msgid "Configured p3c-roommap binary not found: {path}"
-+msgstr ""
-+
-+#: src/ui/pimax_pages.rs:1833
-+msgid "p3c-roommap binary not found"
-+msgstr ""
-+
-+#: src/ui/pimax_pages.rs:1900
- #, rust-format
- msgid "{keyframes} keyframes, {points} points"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1743 src/ui/pimax_pages.rs:1757
-+#: src/ui/pimax_pages.rs:1930 src/ui/pimax_pages.rs:1944
- msgid "Building map (60 s — look around)..."
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1746
-+#: src/ui/pimax_pages.rs:1933
- msgid ""
- "No saved map yet — builds automatically on next VR start (look around for 60 "
- "s)"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1752
-+#: src/ui/pimax_pages.rs:1939
- msgid "Saved map"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1756
-+#: src/ui/pimax_pages.rs:1943
- msgid "Relocalized"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1758
-+#: src/ui/pimax_pages.rs:1945
- msgid "Relocalizing..."
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1759
-+#: src/ui/pimax_pages.rs:1946
- msgid "Relocalization failed (restart or clear map)"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1761
-+#: src/ui/pimax_pages.rs:1948
- #, rust-format
- msgid "{map} · {state}"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1856
-+#: src/ui/pimax_pages.rs:2064
- msgid "Passthrough"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1858
-+#: src/ui/pimax_pages.rs:2066
- msgid ""
- "See your physical surroundings using the headset's monochrome tracking "
- "cameras."
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1863
-+#: src/ui/pimax_pages.rs:2071
- msgid "Monochrome passthrough"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1868
-+#: src/ui/pimax_pages.rs:2076
- msgid ""
- "Opens a head-tracked stereo black-and-white camera overlay over any running "
- "VR app so you can see your keyboard or room without removing the headset."
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1888
-+#: src/ui/pimax_pages.rs:2096
- msgid "Double-tap passthrough"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1889
-+#: src/ui/pimax_pages.rs:2097
- msgid "Tap the side of the headset twice to toggle passthrough. Applies live"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1892
-+#: src/ui/pimax_pages.rs:2100
- msgid ""
- "Uses the headset's IMU to detect two firm taps (about 0.15–0.5 s apart) on "
- "the side of the shell to toggle passthrough anytime."
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1898
-+#: src/ui/pimax_pages.rs:2106
- msgid "Room & Tracking"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1900
-+#: src/ui/pimax_pages.rs:2108
- msgid ""
- "How the headset remembers your room center and tracks movement. Changes take "
- "effect on next start."
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1906
-+#: src/ui/pimax_pages.rs:2114
- msgid "Room map & relocalization"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1907
-+#: src/ui/pimax_pages.rs:2115
- msgid "Remember your floor height and room center across VR restarts"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1910
-+#: src/ui/pimax_pages.rs:2118
- msgid ""
- "First launch: put the headset on and look around the room for ~60 seconds "
- "while the map builds automatically. Every later launch recognizes your room "
- "and keeps your floor/center in the same spot."
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1915
-+#: src/ui/pimax_pages.rs:2124
- msgid "Saved room map"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1920
-+#: src/ui/pimax_pages.rs:2129
- msgid ""
- "Shows your saved visual room map used to restore floor height and room "
- "center. Clear it if you rearranged your room or want to rebuild from scratch "
- "on the next VR launch."
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1924
-+#: src/ui/pimax_pages.rs:2133
+@@ -2887,6 +2887,39 @@ msgstr ""
  msgid "Clear map"
  msgstr ""
  
--#: src/ui/pimax_pages.rs:1941
-+#: src/ui/pimax_pages.rs:2149
++#: src/ui/pimax_pages.rs:1789 src/ui/pimax_pages.rs:1793
++msgid "Configured p3c-roommap binary not found: {path}"
++msgstr ""
++
++#: src/ui/pimax_pages.rs:1803
++msgid "p3c-roommap binary not found"
++msgstr ""
++
++#: src/ui/pimax_pages.rs:1839 src/ui/pimax_pages.rs:2721
++msgid "Relocalize"
++msgstr ""
++
++#: src/ui/pimax_pages.rs:2182
 +msgid "Manual room controls"
 +msgstr ""
 +
-+#: src/ui/pimax_pages.rs:2151 src/ui/pimax_pages.rs:2696
-+msgid ""
-+"While VR is running, set the play-area center and forward or recognize the "
-+"saved room again."
++#: src/ui/pimax_pages.rs:2185 src/ui/pimax_pages.rs:2794
++msgid "Look around the room while the saved map is recognized and applied."
 +msgstr ""
 +
-+#: src/ui/pimax_pages.rs:2156
-+msgid ""
-+"Set center runs p3c-roommap setup capture --apply: look around first, then "
-+"stand still in the center and look straight ahead. Relocalize runs live-"
-+"apply --apply using the saved map and room setup."
++#: src/ui/pimax_pages.rs:2188
++msgid "Relocalize runs live-apply --apply using the saved map and room setup."
 +msgstr ""
 +
-+#: src/ui/pimax_pages.rs:2173
- msgid "Inside-out tracking (SLAM)"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1942
-+#: src/ui/pimax_pages.rs:2174
- msgid ""
- "Uses the headset cameras (turns off automatically if a lighthouse faceplate "
- "is attached)"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1945
-+#: src/ui/pimax_pages.rs:2177
- msgid ""
- "Tracks head position visually using the 4 cameras. Requires normal room "
- "lighting or an IR illuminator so the cameras can see room features."
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1950
-+#: src/ui/pimax_pages.rs:2194
- msgid "Tracking camera rate"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1951
-+#: src/ui/pimax_pages.rs:2195
- msgid ""
- "Total sensor rate split 50/50 between HMD SLAM and controller IR tracking"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1954
-+#: src/ui/pimax_pages.rs:2198
- msgid ""
- "60 Hz gives 20% faster optical updates for both head and controller "
- "tracking. Switch to 50 Hz if indoor AC lighting causes brightness banding in "
- "passthrough or SLAM (restart Monado to apply)."
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1959
-+#: src/ui/pimax_pages.rs:2203
- msgid "Lighthouse faceplate"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1960
-+#: src/ui/pimax_pages.rs:2204
- msgid "Use SteamVR base stations when a lighthouse faceplate is attached"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1963
-+#: src/ui/pimax_pages.rs:2207
- msgid ""
- "Enables SteamVR Watchman tracking when using a Lighthouse faceplate instead "
- "of inside-out camera tracking."
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2232
-+#: src/ui/pimax_pages.rs:2543
- #, rust-format
- msgid "Passthrough exited ({status})"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2240
-+#: src/ui/pimax_pages.rs:2551
- #, rust-format
- msgid "Passthrough error: {error}"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2259
-+#: src/ui/pimax_pages.rs:2570
- #, rust-format
- msgid "{path} not found"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2268
-+#: src/ui/pimax_pages.rs:2579
- #, rust-format
- msgid "Failed to start passthrough: {error}"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2300
-+#: src/ui/pimax_pages.rs:2646
-+#, rust-format
++#: src/ui/pimax_pages.rs:2710
++msgid "Room relocalized"
++msgstr ""
++
++#: src/ui/pimax_pages.rs:2720
 +msgid "{action} failed (exit {code}): {output}"
 +msgstr ""
 +
-+#: src/ui/pimax_pages.rs:2671
- msgid "Passthrough active"
++
+ #: src/ui/pimax_pages.rs:1941
+ msgid "Inside-out tracking (SLAM)"
  msgstr ""
- 
--#: src/ui/pimax_pages.rs:2398
-+#: src/ui/pimax_pages.rs:2789
- msgid "Connected"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2401
-+#: src/ui/pimax_pages.rs:2792
- #, rust-format
- msgid "Battery {percent}%"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2402 src/ui/pimax_pages.rs:2407
-+#: src/ui/pimax_pages.rs:2793 src/ui/pimax_pages.rs:2798
- msgid "Battery: Not reported"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2405
-+#: src/ui/pimax_pages.rs:2796
- msgid "Not connected"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2439
-+#: src/ui/pimax_pages.rs:2830
- msgid "Left controller"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2440
-+#: src/ui/pimax_pages.rs:2831
- msgid "Right controller"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2454
-+#: src/ui/pimax_pages.rs:2845
- msgid "Thumbstick dead zone (%)"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2455
-+#: src/ui/pimax_pages.rs:2846
- msgid "Ignores tiny stick drift near center (0 = off). Applies live"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2461
-+#: src/ui/pimax_pages.rs:2852
- msgid ""
- "Raise this slightly (e.g. 5–15%) if your character or menu cursor drifts "
- "when the thumbsticks are untouched."
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2470
-+#: src/ui/pimax_pages.rs:2861
- msgid ""
- "Scales controller vibration strength from 0% (muted) to 150% (boosted). "
- "Applies live while VR is running."
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2476
-+#: src/ui/pimax_pages.rs:2867
- msgid "Controller tracking"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2477
-+#: src/ui/pimax_pages.rs:2868
- msgid "Tracks controller LEDs with the headset cameras"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2480
-+#: src/ui/pimax_pages.rs:2871
- msgid ""
- "Inside-out controller ring LED tracking using the headset cameras. Turn off "
- "if you use SteamVR / Lighthouse controllers."
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2485
-+#: src/ui/pimax_pages.rs:2876
- msgid "Controller tracker"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2486
-+#: src/ui/pimax_pages.rs:2877
- msgid ""
- "Switch between Pimax Extended tuning and stock upstream Beyley constellation "
- "tracking"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2489
-+#: src/ui/pimax_pages.rs:2880
- msgid ""
- "Pimax Extended adds anti-steal gates, 2-LED shape splitting, multi-camera "
- "rescue, coast-to-stop dead reckoning, and fixed IMU extrinsics. Upstream "
-@@ -3103,19 +3160,19 @@ msgstr ""
- msgid "Runs on service stop"
- msgstr ""
- 
--#: src/ui/preferences_window.rs:277
-+#: src/ui/preferences_window.rs:281
- msgid "Variable Name..."
- msgstr ""
- 
--#: src/ui/preferences_window.rs:282
-+#: src/ui/preferences_window.rs:286
- msgid "Add Env Var"
- msgstr ""
- 
--#: src/ui/preferences_window.rs:290
-+#: src/ui/preferences_window.rs:294
- msgid "Add Environment Variable"
- msgstr ""
- 
--#: src/ui/preferences_window.rs:324 src/ui/profile_editor.rs:532
-+#: src/ui/preferences_window.rs:328 src/ui/profile_editor.rs:534
- msgid "Environment Variables"
- msgstr ""
- 
-@@ -3282,15 +3339,15 @@ msgstr ""
- msgid "Profile validation failed"
- msgstr ""
- 
--#: src/ui/profile_editor.rs:519
-+#: src/ui/profile_editor.rs:521
- msgid "Env Var"
- msgstr ""
- 
--#: src/ui/profile_editor.rs:521
-+#: src/ui/profile_editor.rs:523
- msgid "XR Service CMake Flag"
- msgstr ""
- 
--#: src/ui/profile_editor.rs:576
-+#: src/ui/profile_editor.rs:578
- msgid "XR Service CMake Flags"
- msgstr ""
- 
 diff --git a/po/zh_CN.po b/po/zh_CN.po
-index 908e5ba78b7f24c4d4811128c3e88b92e5d3e8c8..dc609b6b0ecdc09f34089414825627d7bf6ebb51 100644
+index 908e5ba..c4702fe 100644
 --- a/po/zh_CN.po
 +++ b/po/zh_CN.po
-@@ -2,7 +2,7 @@ msgid ""
- msgstr ""
- "Project-Id-Version: envision\n"
- "Report-Msgid-Bugs-To: \n"
--"POT-Creation-Date: 2026-12-09 02:29+0800\n"
-+"POT-Creation-Date: 2026-12-14 13:52+0800\n"
- "PO-Revision-Date: 2026-12-09 02:30+0800\n"
- "Last-Translator: OpenClaw\n"
- "Language-Team: Simplified Chinese\n"
-@@ -1035,7 +1035,7 @@ msgstr "退出状态 {code}"
- msgid "Cannot set executable capabilities"
- msgstr "无法设置可执行文件权能"
- 
--#: src/ui/app.rs:1302 src/ui/main_view.rs:564
-+#: src/ui/app.rs:1302 src/ui/main_view.rs:595
- msgid "Setcap failed to run"
- msgstr "setcap 运行失败"
- 
-@@ -1068,8 +1068,8 @@ msgid ""
- "\n"
- "Do you want to continue?"
- msgstr ""
--"我们需要为 OpenXR 服务器可执行文件设置特定 Linux 权能（capabilities，CAP_SYS_NICE=eip）。这需要你"
--"的超级用户密码。\n"
-+"我们需要为 OpenXR 服务器可执行文件设置特定 Linux 权能（capabilities，"
-+"CAP_SYS_NICE=eip）。这需要你的超级用户密码。\n"
- "\n"
- "是否继续？"
- 
-@@ -1246,7 +1246,7 @@ msgid ""
- msgstr ""
- "在桌面窗口中显示头显画面（会切换合成器；可能导致部分游戏/叠加层无法正常工作）"
- 
--#: src/ui/debug_view.rs:338 src/ui/pimax_pages.rs:1066
-+#: src/ui/debug_view.rs:338 src/ui/pimax_pages.rs:1121
- msgid "Off"
- msgstr "关闭"
- 
-@@ -1280,7 +1280,7 @@ msgstr ""
- msgid "Off (default)"
- msgstr "关闭（默认）"
- 
--#: src/ui/debug_view.rs:355 src/ui/pimax_pages.rs:582
-+#: src/ui/debug_view.rs:355 src/ui/pimax_pages.rs:637
- msgid "Auto"
- msgstr "自动"
- 
-@@ -1311,7 +1311,7 @@ msgstr ""
- msgid "Use development profiles"
- msgstr "使用开发版配置文件"
- 
--#: src/ui/debug_view.rs:406 src/ui/main_view.rs:271
-+#: src/ui/debug_view.rs:406 src/ui/main_view.rs:288
- #, rust-format
- msgid "Profile: {profile}"
- msgstr "配置文件：{profile}"
-@@ -1657,37 +1657,37 @@ msgstr "您可能需要先构建此配置文件，或者此配置文件尚未启
- msgid "Select SteamVR Calibration"
- msgstr "选择 SteamVR 校准文件"
- 
--#: src/ui/main_view.rs:211
-+#: src/ui/main_view.rs:228
- msgid "Stopped"
- msgstr "已停止"
- 
--#: src/ui/main_view.rs:212
-+#: src/ui/main_view.rs:229
- msgid "Starting…"
- msgstr "正在启动…"
- 
--#: src/ui/main_view.rs:213
-+#: src/ui/main_view.rs:230
- msgid "Ready"
- msgstr "就绪"
- 
--#: src/ui/main_view.rs:229
-+#: src/ui/main_view.rs:246
- msgid "Build profile"
- msgstr "构建配置文件"
- 
--#: src/ui/main_view.rs:247 src/ui/pimax_eye.rs:409 src/ui/pimax_pages.rs:2291
-+#: src/ui/main_view.rs:264 src/ui/pimax_eye.rs:409 src/ui/pimax_pages.rs:2662
- msgid "Stop"
- msgstr "停止"
- 
--#: src/ui/main_view.rs:248 src/ui/pimax_pages.rs:1872
--#: src/ui/pimax_pages.rs:2295
-+#: src/ui/main_view.rs:265 src/ui/pimax_pages.rs:2080
-+#: src/ui/pimax_pages.rs:2666
- msgid "Start"
- msgstr "启动"
- 
--#: src/ui/main_view.rs:257 src/ui/pimax_pages.rs:314 src/ui/pimax_pages.rs:1123
--#: src/ui/pimax_pages.rs:1425 src/ui/shell.rs:153
-+#: src/ui/main_view.rs:274 src/ui/pimax_pages.rs:369 src/ui/pimax_pages.rs:1178
-+#: src/ui/pimax_pages.rs:1480 src/ui/shell.rs:153
- msgid "Restart"
- msgstr "重新启动"
- 
--#: src/ui/main_view.rs:280
-+#: src/ui/main_view.rs:297
- msgid ""
- "Your current prefix is inside a partition mounted with the nosuid option.\n"
- "This will prevent the XR runtime from acquiring certain privileges and will "
-@@ -1696,7 +1696,7 @@ msgstr ""
- "当前前缀目录位于以 nosuid 选项挂载的分区内。\n"
- "这将使 XR 运行时无法获取某些权限，并导致 XR 应用程序运行时出现明显卡顿。"
- 
--#: src/ui/main_view.rs:294
-+#: src/ui/main_view.rs:311
- #, rust-format
- msgid ""
- "Environment variable {env_var} not set. Applications running through Proton "
-@@ -1715,11 +1715,11 @@ msgstr ""
- "\n"
- "或者，您也可以将以下内容添加到 Steam 游戏启动选项中："
- 
--#: src/ui/main_view.rs:307
-+#: src/ui/main_view.rs:324
- msgid "Add configuration file"
- msgstr "添加配置文件"
- 
--#: src/ui/main_view.rs:315
-+#: src/ui/main_view.rs:332
- #, rust-format
- msgid ""
- "Pkexec wasn't found on your system.\n"
-@@ -1732,7 +1732,7 @@ msgstr ""
- "这将使 XR 运行时无法获取某些权限，并导致 XR 应用程序运行时出现明显卡顿。\n"
- "您可以通过在系统中安装以下软件包来解决此问题：<tt>{package}</tt>"
- 
--#: src/ui/main_view.rs:321
-+#: src/ui/main_view.rs:338
- msgid ""
- "SteamVR room configuration not found.\n"
- "To use the SteamVR lighthouse driver, you will need to run SteamVR Quick "
-@@ -1741,7 +1741,7 @@ msgstr ""
- "未找到 SteamVR 房间配置。\n"
- "要使用 SteamVR 基站驱动程序，您需要运行 SteamVR 快速校准。"
- 
--#: src/ui/main_view.rs:327
-+#: src/ui/main_view.rs:344
- msgid ""
- "Capabilities not set for XR service executable.\n"
- "\n"
-@@ -1753,15 +1753,15 @@ msgstr ""
- "这将导致 XR 应用程序运行时出现明显卡顿。\n"
- "\n"
- 
--#: src/ui/main_view.rs:336
-+#: src/ui/main_view.rs:353
- msgid "Set capabilities"
- msgstr "设置权能"
- 
--#: src/ui/main_view.rs:344 src/ui/main_view.rs:361
-+#: src/ui/main_view.rs:361 src/ui/main_view.rs:378
- msgid "Refresh"
- msgstr "刷新"
- 
--#: src/ui/main_view.rs:352
-+#: src/ui/main_view.rs:369
- msgid ""
- "Nvidia GPU detected.\n"
- "\n"
-@@ -1773,7 +1773,7 @@ msgstr ""
- "请在首选项中开启“NVIDIA 缓解措施”。\n"
- "否则可能会导致性能下降。"
- 
--#: src/ui/main_view.rs:369
-+#: src/ui/main_view.rs:386
- msgid ""
- "The xr-hardware udev rules are missing. This might cause communication "
- "problems with your headset, please install it to ensure the best experience."
-@@ -1781,11 +1781,11 @@ msgstr ""
- "缺少 xr-hardware udev 规则。这可能会导致与头显的通信出现问题，请安装相应规则"
- "以确保最佳体验。"
- 
--#: src/ui/main_view.rs:392
-+#: src/ui/main_view.rs:409
- msgid "Libsurvive Calibration"
- msgstr "Libsurvive 校准"
- 
--#: src/ui/main_view.rs:400
-+#: src/ui/main_view.rs:417
- msgid ""
- "Libsurvive needs to import your SteamVR calibration to work properly. You "
- "need to have used SteamVR with this setup before to be able to import its "
-@@ -1794,23 +1794,23 @@ msgstr ""
- "Libsurvive 需要导入您的 SteamVR 校准数据才能正常工作。您必须先在此配置下使用"
- "过 SteamVR，才能导入其校准数据。"
- 
--#: src/ui/main_view.rs:408 src/ui/steamvr_calibration_box.rs:119
-+#: src/ui/main_view.rs:425 src/ui/steamvr_calibration_box.rs:119
- msgid "Calibrate"
- msgstr "校准"
- 
--#: src/ui/main_view.rs:541
-+#: src/ui/main_view.rs:572
- msgid "File created successfully"
- msgstr "文件创建成功"
- 
--#: src/ui/main_view.rs:543
-+#: src/ui/main_view.rs:574
- msgid "Please reboot your system to have this change take effect"
- msgstr "请重启系统以使此更改生效"
- 
--#: src/ui/main_view.rs:551
-+#: src/ui/main_view.rs:582
- msgid "Failed to create configuration file"
- msgstr "配置文件创建失败"
- 
--#: src/ui/main_view.rs:566
-+#: src/ui/main_view.rs:597
- #, rust-format
- msgid ""
- "Check the latest application logs in {logs_dir} for more details.\n"
-@@ -1821,7 +1821,7 @@ msgstr ""
- "\n"
- "您仍可以尝试使用以下命令手动运行 setcap。"
- 
--#: src/ui/main_view.rs:636
-+#: src/ui/main_view.rs:675
- msgid "Launch Monado GUI"
- msgstr "启动 Monado GUI"
- 
-@@ -1846,16 +1846,16 @@ msgstr ""
- msgid "Reset Calibration"
- msgstr "重置校准"
- 
--#: src/ui/pimax_common.rs:294
-+#: src/ui/pimax_common.rs:356
- msgid "72 Hz saves GPU time"
- msgstr "72 Hz 可节省 GPU 渲染时间"
- 
--#: src/ui/pimax_common.rs:298
-+#: src/ui/pimax_common.rs:362
- #, rust-format
- msgid "This headset offers {rates} Hz"
- msgstr "此头显支持 {rates} Hz"
- 
--#: src/ui/pimax_common.rs:302
-+#: src/ui/pimax_common.rs:368
- msgid ""
- "The headset's rates are not known yet: they are read once the headset "
- "display has been on in a session; until then only the headset default can be "
-@@ -1864,44 +1864,44 @@ msgstr ""
- "尚不清楚此头显支持的刷新率：只有在会话中开启过头显显示后才会读取这些刷新率；"
- "在此之前，只能选择头显默认值"
- 
--#: src/ui/pimax_common.rs:308
-+#: src/ui/pimax_common.rs:378
- msgid "The chosen rate is not offered, so the driver uses the headset default"
- msgstr "头显不支持所选刷新率，因此驱动程序将使用头显默认值"
- 
--#: src/ui/pimax_common.rs:315 src/ui/pimax_pages.rs:571
--#: src/ui/pimax_pages.rs:625
-+#: src/ui/pimax_common.rs:387 src/ui/pimax_pages.rs:626
-+#: src/ui/pimax_pages.rs:680
- msgid "Refresh rate"
- msgstr "刷新率"
- 
--#: src/ui/pimax_common.rs:349
-+#: src/ui/pimax_common.rs:423
- #, rust-format
- msgid "{rate} (not supported)"
- msgstr "{rate}（不支持）"
- 
--#: src/ui/pimax_common.rs:437
-+#: src/ui/pimax_common.rs:527
- msgid "Don't change"
- msgstr "不更改"
- 
--#: src/ui/pimax_common.rs:439
-+#: src/ui/pimax_common.rs:530
- #, rust-format
- msgid "Headset (automatic): {device}"
- msgstr "头显（自动）：{device}"
- 
--#: src/ui/pimax_common.rs:440
-+#: src/ui/pimax_common.rs:532
- msgid "Headset (automatic, not connected)"
- msgstr "头显（自动，未连接）"
- 
--#: src/ui/pimax_common.rs:449
-+#: src/ui/pimax_common.rs:544
- #, rust-format
- msgid "{device} (not connected)"
- msgstr "{device}（未连接）"
- 
--#: src/ui/pimax_common.rs:459
-+#: src/ui/pimax_common.rs:557
- msgid ""
- "Set as the system default while the session runs, restored when it stops"
- msgstr "会话运行时设为系统默认设备，会话停止后恢复原设置"
- 
--#: src/ui/pimax_common.rs:461
-+#: src/ui/pimax_common.rs:561
- msgid "Needs pactl with PulseAudio or PipeWire (pipewire-pulse); not found"
- msgstr "需要 pactl 以及 PulseAudio 或 PipeWire（pipewire-pulse）；未找到 pactl"
- 
-@@ -1952,11 +1952,11 @@ msgstr "拟合误差：{error}"
- msgid "Calibration stored"
- msgstr "校准数据已保存"
- 
--#: src/ui/pimax_eye.rs:175 src/ui/pimax_pages.rs:1067
-+#: src/ui/pimax_eye.rs:175 src/ui/pimax_pages.rs:1122
- msgid "Calibrated"
- msgstr "已校准"
- 
--#: src/ui/pimax_eye.rs:178 src/ui/pimax_pages.rs:1068
-+#: src/ui/pimax_eye.rs:178 src/ui/pimax_pages.rs:1123
- msgid "Not calibrated"
- msgstr "未校准"
- 
-@@ -1986,7 +1986,7 @@ msgstr "校准数据已保存；重启会话后即可应用（误差 {error}）
- msgid "Calibration saved; restart the session to apply it."
- msgstr "校准数据已保存；重启会话后即可应用。"
- 
--#: src/ui/pimax_eye.rs:246 src/ui/pimax_eye.rs:815
-+#: src/ui/pimax_eye.rs:246 src/ui/pimax_eye.rs:815 src/ui/pimax_pages.rs:2643
- msgid "no output"
- msgstr "无输出"
- 
-@@ -2057,7 +2057,7 @@ msgstr ""
- msgid "Running…"
- msgstr "正在运行…"
- 
--#: src/ui/pimax_eye.rs:432 src/ui/pimax_pages.rs:634
-+#: src/ui/pimax_eye.rs:432 src/ui/pimax_pages.rs:689
- msgid "IPD (Interpupillary Distance)"
- msgstr "瞳距（IPD）"
- 
-@@ -2116,15 +2116,15 @@ msgid ""
- "or smaller) without physically moving the lenses."
- msgstr "通过软件调整虚拟双眼间距（让物体看起来略大或略小），无需实际移动透镜。"
- 
--#: src/ui/pimax_eye.rs:513 src/ui/pimax_pages.rs:2446 src/ui/shell.rs:184
-+#: src/ui/pimax_eye.rs:513 src/ui/pimax_pages.rs:2837 src/ui/shell.rs:184
- msgid "Settings"
- msgstr "设置"
- 
--#: src/ui/pimax_eye.rs:515 src/ui/pimax_pages.rs:2448
-+#: src/ui/pimax_eye.rs:515 src/ui/pimax_pages.rs:2839
- msgid "Changes take effect on next start unless marked “Applies live”."
- msgstr "除非标注“即时生效”，否则更改将在下次启动时生效。"
- 
--#: src/ui/pimax_eye.rs:520 src/ui/pimax_pages.rs:710 src/ui/pimax_pages.rs:746
-+#: src/ui/pimax_eye.rs:520 src/ui/pimax_pages.rs:765 src/ui/pimax_pages.rs:801
- msgid "Eye tracking"
- msgstr "眼动追踪"
- 
-@@ -2269,7 +2269,7 @@ msgstr ""
- "从中心到外围平滑增强锐化，以改善离轴透镜画面的模糊，同时避免最佳清晰区域过度"
- "锐化。即时生效。"
- 
--#: src/ui/pimax_eye.rs:620 src/ui/pimax_pages.rs:1465
-+#: src/ui/pimax_eye.rs:620 src/ui/pimax_pages.rs:1520
- #: src/ui/preferences_window.rs:149
- msgid "Advanced"
- msgstr "高级"
-@@ -2348,60 +2348,60 @@ msgstr "启动会话以校准或测试眼动追踪。"
- msgid "{tool} running in the headset…"
- msgstr "{tool} 正在头显中运行…"
- 
--#: src/ui/pimax_pages.rs:22
-+#: src/ui/pimax_pages.rs:28
- msgid "Headset default"
- msgstr "头显默认值"
- 
--#: src/ui/pimax_pages.rs:28
-+#: src/ui/pimax_pages.rs:34
- msgid "Large (100 %)"
- msgstr "大（100 %）"
- 
--#: src/ui/pimax_pages.rs:29
-+#: src/ui/pimax_pages.rs:35
- msgid "Normal (90 %)"
- msgstr "普通（90 %）"
- 
--#: src/ui/pimax_pages.rs:30
-+#: src/ui/pimax_pages.rs:36
- msgid "Small (80 %)"
- msgstr "小（80 %）"
- 
--#: src/ui/pimax_pages.rs:31
-+#: src/ui/pimax_pages.rs:37
- msgid "Potato (65 %)"
- msgstr "极低（65 %）"
- 
--#: src/ui/pimax_pages.rs:34
-+#: src/ui/pimax_pages.rs:40
- msgid "Default (NVIDIA)"
- msgstr "默认（NVIDIA）"
- 
--#: src/ui/pimax_pages.rs:36
-+#: src/ui/pimax_pages.rs:42
- msgid "60 Hz (default — 30 Hz SLAM + 30 Hz IR)"
- msgstr "60 Hz（默认 — 30 Hz SLAM + 30 Hz IR）"
- 
--#: src/ui/pimax_pages.rs:38
-+#: src/ui/pimax_pages.rs:44
- msgid "50 Hz (25 Hz SLAM + 25 Hz IR, EU anti-flicker)"
- msgstr "50 Hz（25 Hz SLAM + 25 Hz IR，欧洲防闪烁）"
- 
--#: src/ui/pimax_pages.rs:43
-+#: src/ui/pimax_pages.rs:49
- msgid "Pimax Extended (default)"
- msgstr "Pimax Extended（默认）"
- 
--#: src/ui/pimax_pages.rs:44
-+#: src/ui/pimax_pages.rs:50
- msgid "Upstream (Beyley stock)"
- msgstr "上游（Beyley 原版）"
- 
--#: src/ui/pimax_pages.rs:168
-+#: src/ui/pimax_pages.rs:223
- #, rust-format
- msgid "{factor}×  ·  {pixels} % of the native pixels"
- msgstr "{factor}×  ·  原生像素数的 {pixels} %"
- 
--#: src/ui/pimax_pages.rs:174
-+#: src/ui/pimax_pages.rs:229
- msgid "Render resolution"
- msgstr "渲染分辨率"
- 
--#: src/ui/pimax_pages.rs:185
-+#: src/ui/pimax_pages.rs:240
- msgid "native"
- msgstr "原生"
- 
--#: src/ui/pimax_pages.rs:187
-+#: src/ui/pimax_pages.rs:242
- msgid ""
- "Resolution the apps render at, relative to the panel. Left = faster, right "
- "of native = supersampling."
-@@ -2409,148 +2409,148 @@ msgstr ""
- "应用渲染分辨率相对于面板原生分辨率的比例。左侧速度更快，原生位置右侧为超采"
- "样。"
- 
--#: src/ui/pimax_pages.rs:209
-+#: src/ui/pimax_pages.rs:264
- msgid "0 % (muted) · Applies live"
- msgstr "0 %（静音）· 即时生效"
- 
--#: src/ui/pimax_pages.rs:211
-+#: src/ui/pimax_pages.rs:266
- #, rust-format
- msgid "{percent} % · Applies live"
- msgstr "{percent} % · 即时生效"
- 
--#: src/ui/pimax_pages.rs:216 src/ui/pimax_pages.rs:890
-+#: src/ui/pimax_pages.rs:271 src/ui/pimax_pages.rs:945
- msgid "Vibration intensity"
- msgstr "振动强度"
- 
--#: src/ui/pimax_pages.rs:232
-+#: src/ui/pimax_pages.rs:287
- msgid "Reset to 100%"
- msgstr "重置为 100%"
- 
--#: src/ui/pimax_pages.rs:495
-+#: src/ui/pimax_pages.rs:550
- msgid "Panel brightness"
- msgstr "面板亮度"
- 
--#: src/ui/pimax_pages.rs:562 src/ui/pimax_pages.rs:697
--#: src/ui/pimax_pages.rs:976
-+#: src/ui/pimax_pages.rs:617 src/ui/pimax_pages.rs:752
-+#: src/ui/pimax_pages.rs:1031
- msgid "Applies live"
- msgstr "即时生效"
- 
--#: src/ui/pimax_pages.rs:564 src/ui/shell.rs:52
-+#: src/ui/pimax_pages.rs:619 src/ui/shell.rs:52
- msgid "Headset"
- msgstr "头显"
- 
--#: src/ui/pimax_pages.rs:621 src/ui/pimax_pages.rs:744
--#: src/ui/pimax_pages.rs:833
-+#: src/ui/pimax_pages.rs:676 src/ui/pimax_pages.rs:799
-+#: src/ui/pimax_pages.rs:888
- msgid "Requires Monado restart"
- msgstr "需要重启 Monado"
- 
--#: src/ui/pimax_pages.rs:641
-+#: src/ui/pimax_pages.rs:696
- msgid ""
- "Distance between your pupils (58–72 mm). Moves the headset lenses to match "
- "your eyes."
- msgstr "您的瞳距（58–72 毫米）。移动头显透镜，使其与双眼对齐。"
- 
--#: src/ui/pimax_pages.rs:699
-+#: src/ui/pimax_pages.rs:754
- msgid "Lens IPD"
- msgstr "透镜瞳距"
- 
--#: src/ui/pimax_pages.rs:757
-+#: src/ui/pimax_pages.rs:812
- msgid "Foveated (quad views)"
- msgstr "注视点渲染（四视图）"
- 
--#: src/ui/pimax_pages.rs:781 src/ui/pimax_pages.rs:1223
-+#: src/ui/pimax_pages.rs:836 src/ui/pimax_pages.rs:1278
- msgid "Field of view"
- msgstr "视场角"
- 
--#: src/ui/pimax_pages.rs:837 src/ui/pimax_pages.rs:1098
-+#: src/ui/pimax_pages.rs:892 src/ui/pimax_pages.rs:1153
- msgid "Rendering"
- msgstr "渲染"
- 
--#: src/ui/pimax_pages.rs:849
-+#: src/ui/pimax_pages.rs:904
- msgid "Thumbstick dead zone"
- msgstr "摇杆死区"
- 
--#: src/ui/pimax_pages.rs:910
-+#: src/ui/pimax_pages.rs:965
- msgid "0 % (muted)"
- msgstr "0 %（静音）"
- 
--#: src/ui/pimax_pages.rs:978 src/ui/shell.rs:55
-+#: src/ui/pimax_pages.rs:1033 src/ui/shell.rs:55
- msgid "Controllers"
- msgstr "手柄"
- 
--#: src/ui/pimax_pages.rs:1033
-+#: src/ui/pimax_pages.rs:1088
- msgid "Headset · Connected"
- msgstr "头显 · 已连接"
- 
--#: src/ui/pimax_pages.rs:1035
-+#: src/ui/pimax_pages.rs:1090
- msgid "Headset · Not connected"
- msgstr "头显 · 未连接"
- 
--#: src/ui/pimax_pages.rs:1052
-+#: src/ui/pimax_pages.rs:1107
- #, rust-format
- msgid "{rate} Hz · Restart"
- msgstr "{rate} Hz · 重启"
- 
--#: src/ui/pimax_pages.rs:1078
-+#: src/ui/pimax_pages.rs:1133
- msgid "On · Restart"
- msgstr "开启 · 重启"
- 
--#: src/ui/pimax_pages.rs:1080
-+#: src/ui/pimax_pages.rs:1135
- msgid "Off · Restart"
- msgstr "关闭 · 重启"
- 
--#: src/ui/pimax_pages.rs:1088
-+#: src/ui/pimax_pages.rs:1143
- msgid "Foveated"
- msgstr "注视点渲染"
- 
--#: src/ui/pimax_pages.rs:1089
-+#: src/ui/pimax_pages.rs:1144
- msgid "Standard"
- msgstr "标准"
- 
--#: src/ui/pimax_pages.rs:1095
-+#: src/ui/pimax_pages.rs:1150
- #, rust-format
- msgid "Rendering · FOV {percent} %"
- msgstr "渲染 · 视场角 {percent} %"
- 
--#: src/ui/pimax_pages.rs:1097
-+#: src/ui/pimax_pages.rs:1152
- msgid "Rendering · Full FOV"
- msgstr "渲染 · 完整视场角"
- 
--#: src/ui/pimax_pages.rs:1136
-+#: src/ui/pimax_pages.rs:1191
- #, rust-format
- msgid "L {left} · R {right}"
- msgstr "左 {left} · 右 {right}"
- 
- #. Device
--#: src/ui/pimax_pages.rs:1188
-+#: src/ui/pimax_pages.rs:1243
- msgid "Device"
- msgstr "设备"
- 
--#: src/ui/pimax_pages.rs:1189
-+#: src/ui/pimax_pages.rs:1244
- msgid "Model"
- msgstr "型号"
- 
--#: src/ui/pimax_pages.rs:1190
-+#: src/ui/pimax_pages.rs:1245
- msgid "Serial number"
- msgstr "序列号"
- 
--#: src/ui/pimax_pages.rs:1191
-+#: src/ui/pimax_pages.rs:1246
- msgid "Firmware"
- msgstr "固件"
- 
--#: src/ui/pimax_pages.rs:1192
-+#: src/ui/pimax_pages.rs:1247
- msgid "Self-test"
- msgstr "自检"
- 
--#: src/ui/pimax_pages.rs:1201
-+#: src/ui/pimax_pages.rs:1256
- msgid "Display"
- msgstr "显示"
- 
--#: src/ui/pimax_pages.rs:1203
-+#: src/ui/pimax_pages.rs:1258
- msgid "Applied when the session starts unless marked “Applies live”."
- msgstr "除非标记为“即时生效”，否则将在会话启动时应用。"
- 
--#: src/ui/pimax_pages.rs:1208
-+#: src/ui/pimax_pages.rs:1263
- msgid ""
- "72 Hz is much easier on your GPU; 90 Hz and 120 Hz are smoother. Only rates "
- "listed in the headset's EDID can be selected."
-@@ -2558,18 +2558,18 @@ msgstr ""
- "72 Hz 可大幅减轻 GPU 负担；90 Hz 和 120 Hz 更流畅。只能选择头显 EDID 中列出的"
- "刷新率。"
- 
--#: src/ui/pimax_pages.rs:1217
-+#: src/ui/pimax_pages.rs:1272
- msgid ""
- "100% is the panel's native resolution. Upstream Envision's 140% default is "
- "very demanding on high-res headsets."
- msgstr ""
- "100% 为面板原生分辨率。上游 Envision 默认的 140% 对高分辨率头显的负载很高。"
- 
--#: src/ui/pimax_pages.rs:1224
-+#: src/ui/pimax_pages.rs:1279
- msgid "A smaller FOV renders fewer pixels at the same sharpness"
- msgstr "较小的视场角可在保持相同清晰度的同时减少渲染像素数"
- 
--#: src/ui/pimax_pages.rs:1227
-+#: src/ui/pimax_pages.rs:1282
- msgid ""
- "Narrows the rendered view to boost frame rate without softening the centre "
- "image. Note: reduced FOV modes are experimental."
-@@ -2577,39 +2577,39 @@ msgstr ""
- "缩小渲染视场角以提高帧率，同时不降低画面中央的清晰度。注意：缩小视场角模式仍"
- "处于实验阶段。"
- 
--#: src/ui/pimax_pages.rs:1232
-+#: src/ui/pimax_pages.rs:1287
- msgid "GPU"
- msgstr "GPU"
- 
--#: src/ui/pimax_pages.rs:1233
-+#: src/ui/pimax_pages.rs:1288
- msgid "Which GPU vendor the driver should use"
- msgstr "驱动应使用的 GPU 厂商"
- 
--#: src/ui/pimax_pages.rs:1236
-+#: src/ui/pimax_pages.rs:1291
- msgid ""
- "NVIDIA uses the open kernel modules (with the stereo DKMS patch); select AMD "
- "on Radeon GPUs."
- msgstr ""
- "NVIDIA 使用开放内核模块（含立体显示 DKMS 补丁）；Radeon GPU 请选择 AMD。"
- 
--#: src/ui/pimax_pages.rs:1246
-+#: src/ui/pimax_pages.rs:1301
- msgid "Brightness (%)"
- msgstr "亮度（%）"
- 
--#: src/ui/pimax_pages.rs:1248
-+#: src/ui/pimax_pages.rs:1303
- msgid "Adjusts panel brightness right away while VR is running"
- msgstr "在 VR 运行时立即调整面板亮度"
- 
--#: src/ui/pimax_pages.rs:1262
-+#: src/ui/pimax_pages.rs:1317
- msgid "Local dimming (%)"
- msgstr "局部调光（%）"
- 
--#: src/ui/pimax_pages.rs:1263
-+#: src/ui/pimax_pages.rs:1318
- msgid ""
- "Mini-LED local dimming strength (0 = off, 100 = strongest). Applies live"
- msgstr "Mini-LED 局部调光强度（0 = 关闭，100 = 最强）。即时生效"
- 
--#: src/ui/pimax_pages.rs:1270
-+#: src/ui/pimax_pages.rs:1325
- msgid ""
- "0% gives a uniform backlight; 100% dims dark zones the most (deepest blacks, "
- "slightly more haloing); 50% is balanced."
-@@ -2617,15 +2617,15 @@ msgstr ""
- "0% 提供均匀背光；100% 对暗区的调光最强（黑色最深，但光晕略多）；50% 为均衡设"
- "置。"
- 
--#: src/ui/pimax_pages.rs:1275
-+#: src/ui/pimax_pages.rs:1330
- msgid "Headset-side upscaling (starts off). Applies live"
- msgstr "头显端上采样（默认关闭）。即时生效"
- 
--#: src/ui/pimax_pages.rs:1278
-+#: src/ui/pimax_pages.rs:1333
- msgid "Display upscaling"
- msgstr "显示上采样"
- 
--#: src/ui/pimax_pages.rs:1279
-+#: src/ui/pimax_pages.rs:1334
- msgid ""
- "Hardware display-bridge upscaling on supported Pimax headsets. Ignored on "
- "Crystal Super (fixed native resolution)."
-@@ -2633,137 +2633,137 @@ msgstr ""
- "在支持的 Pimax 头显上使用硬件显示桥接上采样。Crystal Super 会忽略此设置（固定"
- "为原生分辨率）。"
- 
--#: src/ui/pimax_pages.rs:1286
-+#: src/ui/pimax_pages.rs:1341
- msgid "Not supported on Crystal Super"
- msgstr "Crystal Super 不支持此功能"
- 
--#: src/ui/pimax_pages.rs:1317
-+#: src/ui/pimax_pages.rs:1372
- msgid "Colour & sharpness"
- msgstr "色彩与锐度"
- 
--#: src/ui/pimax_pages.rs:1319
-+#: src/ui/pimax_pages.rs:1374
- msgid "Sharpening, contrast, saturation and RGB white balance. Applies live"
- msgstr "锐化、对比度、饱和度和 RGB 白平衡。即时生效"
- 
--#: src/ui/pimax_pages.rs:1323
-+#: src/ui/pimax_pages.rs:1378
- msgid ""
- "Compositor post-processing in Monado's Vulkan distortion shader across all "
- "headsets."
- msgstr "在所有头显上，通过 Monado 的 Vulkan 畸变着色器进行合成器后处理。"
- 
--#: src/ui/pimax_pages.rs:1329
-+#: src/ui/pimax_pages.rs:1384
- msgid "Sharpness"
- msgstr "锐度"
- 
--#: src/ui/pimax_pages.rs:1330
-+#: src/ui/pimax_pages.rs:1385
- msgid "Contrast-adaptive luma sharpening (0.00 = off)"
- msgstr "对比度自适应亮度锐化（0.00 = 关闭）"
- 
--#: src/ui/pimax_pages.rs:1336
-+#: src/ui/pimax_pages.rs:1391
- msgid ""
- "Subtle detail sharpening around edges without adding chromatic-aberration "
- "ghosting. Applies live."
- msgstr "对边缘细节进行轻微锐化，且不引入色差重影。即时生效。"
- 
--#: src/ui/pimax_pages.rs:1341
-+#: src/ui/pimax_pages.rs:1396
- msgid "Contrast"
- msgstr "对比度"
- 
--#: src/ui/pimax_pages.rs:1342
-+#: src/ui/pimax_pages.rs:1397
- msgid "Midpoint tonal contrast (1.00 = neutral)"
- msgstr "以中间调为基准的对比度（1.00 = 默认）"
- 
--#: src/ui/pimax_pages.rs:1348
-+#: src/ui/pimax_pages.rs:1403
- msgid ""
- "Adjusts overall image contrast around mid-grey in the compositor output. "
- "Applies live."
- msgstr "以中灰为中心调整合成器输出的整体画面对比度。即时生效。"
- 
--#: src/ui/pimax_pages.rs:1353
-+#: src/ui/pimax_pages.rs:1408
- msgid "Saturation"
- msgstr "饱和度"
- 
--#: src/ui/pimax_pages.rs:1354
-+#: src/ui/pimax_pages.rs:1409
- msgid "Colour saturation multiplier (1.00 = neutral)"
- msgstr "色彩饱和度倍率（1.00 = 默认）"
- 
--#: src/ui/pimax_pages.rs:1360
-+#: src/ui/pimax_pages.rs:1415
- msgid ""
- "Increases or decreases colour richness (0.00 = greyscale, 1.00 = stock). "
- "Applies live."
- msgstr "增加或降低色彩浓郁度（0.00 = 灰度，1.00 = 默认）。即时生效。"
- 
--#: src/ui/pimax_pages.rs:1365
-+#: src/ui/pimax_pages.rs:1420
- msgid "Red gain"
- msgstr "红色增益"
- 
--#: src/ui/pimax_pages.rs:1366
-+#: src/ui/pimax_pages.rs:1421
- msgid "Red channel white-balance multiplier (1.00 = neutral)"
- msgstr "红色通道白平衡倍率（1.00 = 默认）"
- 
--#: src/ui/pimax_pages.rs:1373
-+#: src/ui/pimax_pages.rs:1428
- msgid ""
- "Tunes red balance in linear colour space to correct panel tint. Applies live."
- msgstr "在线性色彩空间中调整红色平衡，以校正面板偏色。即时生效。"
- 
--#: src/ui/pimax_pages.rs:1379
-+#: src/ui/pimax_pages.rs:1434
- msgid "Green gain"
- msgstr "绿色增益"
- 
--#: src/ui/pimax_pages.rs:1380
-+#: src/ui/pimax_pages.rs:1435
- msgid "Green channel white-balance multiplier (1.00 = neutral)"
- msgstr "绿色通道白平衡倍率（1.00 = 默认）"
- 
--#: src/ui/pimax_pages.rs:1386
-+#: src/ui/pimax_pages.rs:1441
- msgid ""
- "Tunes green balance in linear colour space to correct panel tint. Applies "
- "live."
- msgstr "在线性色彩空间中调整绿色平衡，以校正面板偏色。即时生效。"
- 
--#: src/ui/pimax_pages.rs:1391
-+#: src/ui/pimax_pages.rs:1446
- msgid "Blue gain"
- msgstr "蓝色增益"
- 
--#: src/ui/pimax_pages.rs:1392
-+#: src/ui/pimax_pages.rs:1447
- msgid "Blue channel white-balance multiplier (1.00 = neutral)"
- msgstr "蓝色通道白平衡倍率（1.00 = 默认）"
- 
--#: src/ui/pimax_pages.rs:1398
-+#: src/ui/pimax_pages.rs:1453
- msgid ""
- "Tunes blue balance in linear colour space to warm or cool the image. Applies "
- "live."
- msgstr "在线性色彩空间中调整蓝色平衡，使画面偏暖或偏冷。即时生效。"
- 
- #. Headset controls
--#: src/ui/pimax_pages.rs:1405
-+#: src/ui/pimax_pages.rs:1460
- msgid "Headset controls"
- msgstr "头显控制"
- 
--#: src/ui/pimax_pages.rs:1409
-+#: src/ui/pimax_pages.rs:1464
- msgid "Volume keys"
- msgstr "音量键"
- 
--#: src/ui/pimax_pages.rs:1410
-+#: src/ui/pimax_pages.rs:1465
- msgid "Use the headset's volume buttons for system volume. Applies live"
- msgstr "使用头显音量按钮控制系统音量。即时生效"
- 
--#: src/ui/pimax_pages.rs:1413
-+#: src/ui/pimax_pages.rs:1468
- msgid ""
- "Controls your Linux desktop volume when pressing the physical volume buttons "
- "on the headset."
- msgstr "按下头显上的实体音量按钮时，控制 Linux 桌面音量。"
- 
--#: src/ui/pimax_pages.rs:1418
-+#: src/ui/pimax_pages.rs:1473
- msgid "Restart headset"
- msgstr "重启头显"
- 
--#: src/ui/pimax_pages.rs:1419
-+#: src/ui/pimax_pages.rs:1474
- msgid ""
- "Reboots the headset while VR is running (start the session again once it "
- "reconnects)"
- msgstr "在 VR 运行期间重启头显（重新连接后请再次启动会话）"
- 
--#: src/ui/pimax_pages.rs:1422
-+#: src/ui/pimax_pages.rs:1477
- msgid ""
- "Sends a hardware reboot to the headset. Useful if display or USB audio gets "
- "stuck; click Start in Envision again after it reconnects."
-@@ -2771,22 +2771,22 @@ msgstr ""
- "向头显发送硬件重启命令。显示或 USB 音频卡住时很有用；重新连接后，在 Envision "
- "中再次点击“开始”。"
- 
--#: src/ui/pimax_pages.rs:1444
-+#: src/ui/pimax_pages.rs:1499
- msgid "Audio"
- msgstr "音频"
- 
--#: src/ui/pimax_pages.rs:1446
-+#: src/ui/pimax_pages.rs:1501
- msgid ""
- "Switches your speakers and mic when VR starts, and switches them back when "
- "you stop. Headset audio devices only appear while VR is running."
- msgstr ""
- "启动 VR 时切换扬声器和麦克风，停止时切回。头显音频设备只会在 VR 运行时出现。"
- 
--#: src/ui/pimax_pages.rs:1450
-+#: src/ui/pimax_pages.rs:1505
- msgid "Sound output"
- msgstr "声音输出"
- 
--#: src/ui/pimax_pages.rs:1451
-+#: src/ui/pimax_pages.rs:1506
- msgid ""
- "Set to 'Headset (automatic)' to switch speakers to the headset while VR is "
- "running (requires headset awake and pactl)."
-@@ -2794,40 +2794,40 @@ msgstr ""
- "设为“头显（自动）”，可在 VR 运行时将扬声器切换到头显（需要头显处于唤醒状态并"
- "安装 pactl）。"
- 
--#: src/ui/pimax_pages.rs:1456
-+#: src/ui/pimax_pages.rs:1511
- msgid "Microphone"
- msgstr "麦克风"
- 
--#: src/ui/pimax_pages.rs:1459
-+#: src/ui/pimax_pages.rs:1514
- msgid ""
- "Selects which microphone becomes the system default while VR is running."
- msgstr "选择 VR 运行期间作为系统默认设备的麦克风。"
- 
--#: src/ui/pimax_pages.rs:1467
-+#: src/ui/pimax_pages.rs:1522
- msgid "Expert optical settings; leave untouched unless troubleshooting."
- msgstr "专家级光学设置；除非排查问题，否则请勿更改。"
- 
--#: src/ui/pimax_pages.rs:1473
-+#: src/ui/pimax_pages.rs:1528
- msgid "Optical tuning"
- msgstr "光学调校"
- 
--#: src/ui/pimax_pages.rs:1475
-+#: src/ui/pimax_pages.rs:1530
- msgid "Hidden-area mask, distortion zoom, and colour fringing"
- msgstr "隐藏区域遮罩、畸变缩放和色边"
- 
--#: src/ui/pimax_pages.rs:1478
-+#: src/ui/pimax_pages.rs:1533
- msgid "Optional optical tweaks applied on session start."
- msgstr "会话启动时应用的可选光学调整。"
- 
--#: src/ui/pimax_pages.rs:1483
-+#: src/ui/pimax_pages.rs:1538
- msgid "Hidden-area mask"
- msgstr "隐藏区域遮罩"
- 
--#: src/ui/pimax_pages.rs:1484
-+#: src/ui/pimax_pages.rs:1539
- msgid "Skip shading corners blocked by the lenses in supported games"
- msgstr "在支持的游戏中跳过对被透镜遮挡角落的着色"
- 
--#: src/ui/pimax_pages.rs:1487
-+#: src/ui/pimax_pages.rs:1542
- msgid ""
- "Exposes XR_KHR_visibility_mask corner cutouts from the headset display "
- "profile to save ~10–20% GPU fragment work."
-@@ -2835,15 +2835,15 @@ msgstr ""
- "从头显显示配置文件中提供 XR_KHR_visibility_mask 的角落裁剪区域，可节省约 10–"
- "20% 的 GPU 片元着色开销。"
- 
--#: src/ui/pimax_pages.rs:1492
-+#: src/ui/pimax_pages.rs:1547
- msgid "Distortion zoom"
- msgstr "畸变缩放"
- 
--#: src/ui/pimax_pages.rs:1493
-+#: src/ui/pimax_pages.rs:1548
- msgid "Fine-tunes lens magnification (1.00 = stock)"
- msgstr "微调透镜放大倍率（1.00 = 默认）"
- 
--#: src/ui/pimax_pages.rs:1499
-+#: src/ui/pimax_pages.rs:1554
- msgid ""
- "Scales the optical lens magnification curve (e.g. 0.98 or 1.02) to dial out "
- "subtle peripheral barrel swim or scale mismatch."
-@@ -2851,15 +2851,15 @@ msgstr ""
- "调整光学透镜放大曲线（例如 0.98 或 1.02），以减轻边缘轻微的桶形畸变晃动或比例"
- "失配。"
- 
--#: src/ui/pimax_pages.rs:1504
-+#: src/ui/pimax_pages.rs:1559
- msgid "Chromatic aberration scale"
- msgstr "色差缩放"
- 
--#: src/ui/pimax_pages.rs:1505
-+#: src/ui/pimax_pages.rs:1560
- msgid "Strength of red/blue edge fringing correction (1.00 = stock)"
- msgstr "红/蓝边缘色差校正强度（1.00 = 默认）"
- 
--#: src/ui/pimax_pages.rs:1511
-+#: src/ui/pimax_pages.rs:1566
- msgid ""
- "Scales radial RGB chromatic aberration correction. Adjust slightly if text "
- "shows red or blue fringes near the outer edges of the lens."
-@@ -2867,131 +2867,166 @@ msgstr ""
- "调整径向 RGB 色差校正的幅度。如果文字在透镜外缘附近出现红色或蓝色镶边，请稍作"
- "调整。"
- 
--#: src/ui/pimax_pages.rs:1516
-+#: src/ui/pimax_pages.rs:1571
- msgid "Horizontal FOV (%)"
- msgstr "水平视场角（%）"
- 
--#: src/ui/pimax_pages.rs:1517
-+#: src/ui/pimax_pages.rs:1572
- msgid ""
- "Override horizontal field of view independently (100 = follow Field of view)"
- msgstr "单独覆盖水平视场角（100 = 跟随“视场角”设置）"
- 
--#: src/ui/pimax_pages.rs:1523
-+#: src/ui/pimax_pages.rs:1578
- msgid ""
- "Clamps only the horizontal view tangents without cropping vertical height. "
- "Requires Monado restart."
- msgstr "仅限制水平视图切线，不裁剪垂直高度。需要重启 Monado。"
- 
--#: src/ui/pimax_pages.rs:1528
-+#: src/ui/pimax_pages.rs:1583
- msgid "Vertical FOV (%)"
- msgstr "垂直视场角（%）"
- 
--#: src/ui/pimax_pages.rs:1529
-+#: src/ui/pimax_pages.rs:1584
- msgid ""
- "Override vertical field of view independently (100 = follow Field of view)"
- msgstr "单独覆盖垂直视场角（100 = 跟随“视场角”设置）"
- 
--#: src/ui/pimax_pages.rs:1535
-+#: src/ui/pimax_pages.rs:1590
- msgid ""
- "Clamps only the vertical view tangents without cropping horizontal width. "
- "Requires Monado restart."
- msgstr "仅限制垂直视图切线，不裁剪水平宽度。需要重启 Monado。"
- 
--#: src/ui/pimax_pages.rs:1542
-+#: src/ui/pimax_pages.rs:1597
- msgid "Optical distortion override"
- msgstr "光学畸变覆盖"
- 
--#: src/ui/pimax_pages.rs:1544
-+#: src/ui/pimax_pages.rs:1599
- msgid "Custom lens-centre spacing (leave off unless images fail to fuse)"
- msgstr "自定义透镜中心间距（除非双眼图像无法融合，否则保持关闭）"
- 
--#: src/ui/pimax_pages.rs:1548
-+#: src/ui/pimax_pages.rs:1603
- msgid ""
- "Overrides the headset's factory lens-centre distance used in the distortion "
- "shader. Changing this unnecessarily can cause eye strain."
- msgstr "覆盖畸变着色器所用的头显出厂透镜中心距。非必要更改可能导致眼疲劳。"
- 
--#: src/ui/pimax_pages.rs:1557
-+#: src/ui/pimax_pages.rs:1612
- msgid "Lens centre distance (mm)"
- msgstr "透镜中心距（毫米）"
- 
--#: src/ui/pimax_pages.rs:1559
-+#: src/ui/pimax_pages.rs:1614
- msgid "Distortion centre spacing; 68.81 is the measured Crystal Super value"
- msgstr "畸变中心间距；68.81 为 Crystal Super 的实测值"
- 
--#: src/ui/pimax_pages.rs:1577
-+#: src/ui/pimax_pages.rs:1632
- msgid "Override lens centre distance"
- msgstr "覆盖透镜中心距"
- 
--#: src/ui/pimax_pages.rs:1579
-+#: src/ui/pimax_pages.rs:1634
- msgid "Off: use the headset's own value; change only if both eyes don't fuse"
- msgstr "关闭：使用头显自身的值；仅在双眼图像无法融合时更改"
- 
--#: src/ui/pimax_pages.rs:1641
-+#: src/ui/pimax_pages.rs:1696
- #, rust-format
- msgid "All {count} subsystems OK"
- msgstr "全部 {count} 个子系统正常"
- 
--#: src/ui/pimax_pages.rs:1648
-+#: src/ui/pimax_pages.rs:1703
- #, rust-format
- msgid "{failed} of {total} failed"
- msgstr "共 {total} 项，{failed} 项失败"
- 
--#: src/ui/pimax_pages.rs:1667
-+#: src/ui/pimax_pages.rs:1722
- msgid "Shows the front tracking cameras in the headset while VR is running"
- msgstr "VR 运行时显示头显前置追踪摄像头画面"
- 
--#: src/ui/pimax_pages.rs:1713
-+#: src/ui/pimax_pages.rs:1771
-+msgid "Set center"
-+msgstr "设置中心"
-+
-+#: src/ui/pimax_pages.rs:1772
-+msgid "Relocalize"
-+msgstr "手动重定位"
-+
-+#: src/ui/pimax_pages.rs:1779
-+msgid ""
-+"Look around the room. After the room is recognized, stand still in the play-"
-+"area center and look straight ahead for 5 seconds."
-+msgstr "环顾房间。识别到房间后，在游玩区中央站定并直视前方 5 秒。"
-+
-+#: src/ui/pimax_pages.rs:1782
-+msgid "Look around the room while the saved map is recognized and applied."
-+msgstr "识别并应用已保存的房间地图时，请环顾四周。"
-+
-+#: src/ui/pimax_pages.rs:1789
-+msgid "Play-area center and forward updated"
-+msgstr "游玩区中心和朝向已更新"
-+
-+#: src/ui/pimax_pages.rs:1790
-+msgid "Room relocalized"
-+msgstr "房间重定位完成"
-+
-+#: src/ui/pimax_pages.rs:1819 src/ui/pimax_pages.rs:1823
-+#, rust-format
-+msgid "Configured p3c-roommap binary not found: {path}"
-+msgstr "找不到配置的 p3c-roommap 二进制：{path}"
-+
-+#: src/ui/pimax_pages.rs:1833
-+msgid "p3c-roommap binary not found"
-+msgstr "找不到 p3c-roommap 二进制"
-+
-+#: src/ui/pimax_pages.rs:1900
- #, rust-format
- msgid "{keyframes} keyframes, {points} points"
- msgstr "{keyframes} 个关键帧，{points} 个点"
- 
--#: src/ui/pimax_pages.rs:1743 src/ui/pimax_pages.rs:1757
-+#: src/ui/pimax_pages.rs:1930 src/ui/pimax_pages.rs:1944
- msgid "Building map (60 s — look around)..."
- msgstr "正在构建地图（60 秒——请环顾四周）..."
- 
--#: src/ui/pimax_pages.rs:1746
-+#: src/ui/pimax_pages.rs:1933
- msgid ""
- "No saved map yet — builds automatically on next VR start (look around for 60 "
- "s)"
- msgstr "尚无已保存的地图——下次启动 VR 时将自动构建（环顾四周 60 秒）"
- 
--#: src/ui/pimax_pages.rs:1752
-+#: src/ui/pimax_pages.rs:1939
- msgid "Saved map"
- msgstr "已保存的地图"
- 
--#: src/ui/pimax_pages.rs:1756
-+#: src/ui/pimax_pages.rs:1943
- msgid "Relocalized"
- msgstr "已重定位"
- 
--#: src/ui/pimax_pages.rs:1758
-+#: src/ui/pimax_pages.rs:1945
- msgid "Relocalizing..."
- msgstr "正在重定位..."
- 
--#: src/ui/pimax_pages.rs:1759
-+#: src/ui/pimax_pages.rs:1946
- msgid "Relocalization failed (restart or clear map)"
- msgstr "重定位失败（请重启或清除地图）"
- 
--#: src/ui/pimax_pages.rs:1761
-+#: src/ui/pimax_pages.rs:1948
- #, rust-format
- msgid "{map} · {state}"
- msgstr "{map} · {state}"
- 
--#: src/ui/pimax_pages.rs:1856
-+#: src/ui/pimax_pages.rs:2064
- msgid "Passthrough"
- msgstr "透视"
- 
--#: src/ui/pimax_pages.rs:1858
-+#: src/ui/pimax_pages.rs:2066
- msgid ""
- "See your physical surroundings using the headset's monochrome tracking "
- "cameras."
- msgstr "通过头显的黑白追踪摄像头查看现实周围环境。"
- 
--#: src/ui/pimax_pages.rs:1863
-+#: src/ui/pimax_pages.rs:2071
- msgid "Monochrome passthrough"
- msgstr "黑白透视"
- 
--#: src/ui/pimax_pages.rs:1868
-+#: src/ui/pimax_pages.rs:2076
- msgid ""
- "Opens a head-tracked stereo black-and-white camera overlay over any running "
- "VR app so you can see your keyboard or room without removing the headset."
-@@ -2999,15 +3034,15 @@ msgstr ""
- "在任何运行中的 VR 应用上叠加头部追踪的立体黑白摄像头画面，无需摘下头显即可查"
- "看键盘或房间。"
- 
--#: src/ui/pimax_pages.rs:1888
-+#: src/ui/pimax_pages.rs:2096
- msgid "Double-tap passthrough"
- msgstr "轻点两次切换透视"
- 
--#: src/ui/pimax_pages.rs:1889
-+#: src/ui/pimax_pages.rs:2097
- msgid "Tap the side of the headset twice to toggle passthrough. Applies live"
- msgstr "轻点头显侧面两次可切换透视。即时生效"
- 
--#: src/ui/pimax_pages.rs:1892
-+#: src/ui/pimax_pages.rs:2100
- msgid ""
- "Uses the headset's IMU to detect two firm taps (about 0.15–0.5 s apart) on "
- "the side of the shell to toggle passthrough anytime."
-@@ -3015,25 +3050,25 @@ msgstr ""
- "使用头显的 IMU 检测对外壳侧面的两次用力轻点（间隔约 0.15–0.5 秒），随时切换透"
- "视。"
- 
--#: src/ui/pimax_pages.rs:1898
-+#: src/ui/pimax_pages.rs:2106
- msgid "Room & Tracking"
- msgstr "房间与追踪"
- 
--#: src/ui/pimax_pages.rs:1900
-+#: src/ui/pimax_pages.rs:2108
- msgid ""
- "How the headset remembers your room center and tracks movement. Changes take "
- "effect on next start."
- msgstr "控制头显如何记住房间中心并追踪移动。更改将在下次启动时生效。"
- 
--#: src/ui/pimax_pages.rs:1906
-+#: src/ui/pimax_pages.rs:2114
- msgid "Room map & relocalization"
- msgstr "房间地图与重定位"
- 
--#: src/ui/pimax_pages.rs:1907
-+#: src/ui/pimax_pages.rs:2115
- msgid "Remember your floor height and room center across VR restarts"
- msgstr "在 VR 重启后记住地面高度和房间中心"
- 
--#: src/ui/pimax_pages.rs:1910
-+#: src/ui/pimax_pages.rs:2118
- msgid ""
- "First launch: put the headset on and look around the room for ~60 seconds "
- "while the map builds automatically. Every later launch recognizes your room "
-@@ -3042,11 +3077,11 @@ msgstr ""
- "首次启动：戴上头显并环顾房间约 60 秒，系统会自动构建地图。之后每次启动都会识"
- "别您的房间，并将地面和中心保持在原位置。"
- 
--#: src/ui/pimax_pages.rs:1915
-+#: src/ui/pimax_pages.rs:2124
- msgid "Saved room map"
- msgstr "已保存的房间地图"
- 
--#: src/ui/pimax_pages.rs:1920
-+#: src/ui/pimax_pages.rs:2129
- msgid ""
- "Shows your saved visual room map used to restore floor height and room "
- "center. Clear it if you rearranged your room or want to rebuild from scratch "
-@@ -3055,21 +3090,40 @@ msgstr ""
- "显示用于恢复地面高度和房间中心的已保存视觉地图。如果重新布置了房间，或想在下"
- "次启动 VR 时从头重新构建，请清除地图。"
- 
--#: src/ui/pimax_pages.rs:1924
-+#: src/ui/pimax_pages.rs:2133
+@@ -3059,6 +3059,39 @@ msgstr ""
  msgid "Clear map"
  msgstr "清除地图"
  
--#: src/ui/pimax_pages.rs:1941
-+#: src/ui/pimax_pages.rs:2149
++#: src/ui/pimax_pages.rs:1789 src/ui/pimax_pages.rs:1793
++msgid "Configured p3c-roommap binary not found: {path}"
++msgstr "找不到配置的 p3c-roommap 二进制：{path}"
++
++#: src/ui/pimax_pages.rs:1803
++msgid "p3c-roommap binary not found"
++msgstr "找不到 p3c-roommap 二进制"
++
++#: src/ui/pimax_pages.rs:1839 src/ui/pimax_pages.rs:2721
++msgid "Relocalize"
++msgstr "手动重定位"
++
++#: src/ui/pimax_pages.rs:2182
 +msgid "Manual room controls"
 +msgstr "手动房间设置"
 +
-+#: src/ui/pimax_pages.rs:2151 src/ui/pimax_pages.rs:2696
-+msgid ""
-+"While VR is running, set the play-area center and forward or recognize the "
-+"saved room again."
-+msgstr "VR 运行时，可设置游玩区中心和朝向，或重新识别已保存的房间。"
++#: src/ui/pimax_pages.rs:2185 src/ui/pimax_pages.rs:2794
++msgid "Look around the room while the saved map is recognized and applied."
++msgstr "识别并应用已保存的房间地图时，请环顾四周。"
 +
-+#: src/ui/pimax_pages.rs:2156
-+msgid ""
-+"Set center runs p3c-roommap setup capture --apply: look around first, then "
-+"stand still in the center and look straight ahead. Relocalize runs live-"
-+"apply --apply using the saved map and room setup."
-+msgstr ""
-+"“设置中心”运行 p3c-roommap setup capture --apply：先环顾房间，再在中央站定并直"
-+"视前方。“手动重定位”使用已保存的地图和房间设置运行 live-apply --apply。"
++#: src/ui/pimax_pages.rs:2188
++msgid "Relocalize runs live-apply --apply using the saved map and room setup."
++msgstr "“手动重定位”使用已保存的地图和房间设置运行 live-apply --apply。"
 +
-+#: src/ui/pimax_pages.rs:2173
- msgid "Inside-out tracking (SLAM)"
- msgstr "内向外追踪（SLAM）"
- 
--#: src/ui/pimax_pages.rs:1942
-+#: src/ui/pimax_pages.rs:2174
- msgid ""
- "Uses the headset cameras (turns off automatically if a lighthouse faceplate "
- "is attached)"
- msgstr "使用头显摄像头（安装 Lighthouse 面板时自动关闭）"
- 
--#: src/ui/pimax_pages.rs:1945
-+#: src/ui/pimax_pages.rs:2177
- msgid ""
- "Tracks head position visually using the 4 cameras. Requires normal room "
- "lighting or an IR illuminator so the cameras can see room features."
-@@ -3077,16 +3131,16 @@ msgstr ""
- "使用 4 个摄像头以视觉方式追踪头部位置。需要正常室内照明或红外补光，以便摄像头"
- "识别房间特征。"
- 
--#: src/ui/pimax_pages.rs:1950
-+#: src/ui/pimax_pages.rs:2194
- msgid "Tracking camera rate"
- msgstr "追踪摄像头帧率"
- 
--#: src/ui/pimax_pages.rs:1951
-+#: src/ui/pimax_pages.rs:2195
- msgid ""
- "Total sensor rate split 50/50 between HMD SLAM and controller IR tracking"
- msgstr "传感器总帧率按 50/50 分配给 HMD SLAM 与手柄红外追踪"
- 
--#: src/ui/pimax_pages.rs:1954
-+#: src/ui/pimax_pages.rs:2198
- msgid ""
- "60 Hz gives 20% faster optical updates for both head and controller "
- "tracking. Switch to 50 Hz if indoor AC lighting causes brightness banding in "
-@@ -3095,99 +3149,104 @@ msgstr ""
- "60 Hz 可让头部和手柄追踪的光学更新速度提高 20%。如果室内交流电照明导致透视或 "
- "SLAM 出现亮度条纹，请切换到 50 Hz（重启 Monado 后生效）。"
- 
--#: src/ui/pimax_pages.rs:1959
-+#: src/ui/pimax_pages.rs:2203
- msgid "Lighthouse faceplate"
- msgstr "Lighthouse 面板"
- 
--#: src/ui/pimax_pages.rs:1960
-+#: src/ui/pimax_pages.rs:2204
- msgid "Use SteamVR base stations when a lighthouse faceplate is attached"
- msgstr "安装 Lighthouse 面板时使用 SteamVR 基站"
- 
--#: src/ui/pimax_pages.rs:1963
-+#: src/ui/pimax_pages.rs:2207
- msgid ""
- "Enables SteamVR Watchman tracking when using a Lighthouse faceplate instead "
- "of inside-out camera tracking."
- msgstr ""
- "使用 Lighthouse 面板而非内向外摄像头追踪时，启用 SteamVR Watchman 追踪。"
- 
--#: src/ui/pimax_pages.rs:2232
-+#: src/ui/pimax_pages.rs:2543
- #, rust-format
- msgid "Passthrough exited ({status})"
- msgstr "透视已退出（{status}）"
- 
--#: src/ui/pimax_pages.rs:2240
-+#: src/ui/pimax_pages.rs:2551
- #, rust-format
- msgid "Passthrough error: {error}"
- msgstr "透视错误：{error}"
- 
--#: src/ui/pimax_pages.rs:2259
-+#: src/ui/pimax_pages.rs:2570
- #, rust-format
- msgid "{path} not found"
- msgstr "未找到 {path}"
- 
--#: src/ui/pimax_pages.rs:2268
-+#: src/ui/pimax_pages.rs:2579
- #, rust-format
- msgid "Failed to start passthrough: {error}"
- msgstr "无法启动透视：{error}"
- 
--#: src/ui/pimax_pages.rs:2300
-+#: src/ui/pimax_pages.rs:2646
-+#, rust-format
++#: src/ui/pimax_pages.rs:2710
++msgid "Room relocalized"
++msgstr "房间重定位完成"
++
++#: src/ui/pimax_pages.rs:2720
 +msgid "{action} failed (exit {code}): {output}"
 +msgstr "{action}失败（退出码 {code}）：{output}"
 +
-+#: src/ui/pimax_pages.rs:2671
- msgid "Passthrough active"
- msgstr "透视已启用"
- 
--#: src/ui/pimax_pages.rs:2398
-+#: src/ui/pimax_pages.rs:2789
- msgid "Connected"
- msgstr "已连接"
- 
--#: src/ui/pimax_pages.rs:2401
-+#: src/ui/pimax_pages.rs:2792
- #, rust-format
- msgid "Battery {percent}%"
- msgstr "电量 {percent}%"
- 
--#: src/ui/pimax_pages.rs:2402 src/ui/pimax_pages.rs:2407
-+#: src/ui/pimax_pages.rs:2793 src/ui/pimax_pages.rs:2798
- msgid "Battery: Not reported"
- msgstr "电量：未报告"
- 
--#: src/ui/pimax_pages.rs:2405
-+#: src/ui/pimax_pages.rs:2796
- msgid "Not connected"
- msgstr "未连接"
- 
--#: src/ui/pimax_pages.rs:2439
-+#: src/ui/pimax_pages.rs:2830
- msgid "Left controller"
- msgstr "左手柄"
- 
--#: src/ui/pimax_pages.rs:2440
-+#: src/ui/pimax_pages.rs:2831
- msgid "Right controller"
- msgstr "右手柄"
- 
--#: src/ui/pimax_pages.rs:2454
-+#: src/ui/pimax_pages.rs:2845
- msgid "Thumbstick dead zone (%)"
- msgstr "摇杆死区（%）"
- 
--#: src/ui/pimax_pages.rs:2455
-+#: src/ui/pimax_pages.rs:2846
- msgid "Ignores tiny stick drift near center (0 = off). Applies live"
- msgstr "忽略摇杆中心附近的轻微漂移（0 = 关闭）。即时生效"
- 
--#: src/ui/pimax_pages.rs:2461
-+#: src/ui/pimax_pages.rs:2852
- msgid ""
- "Raise this slightly (e.g. 5–15%) if your character or menu cursor drifts "
- "when the thumbsticks are untouched."
- msgstr "如果未触碰摇杆时角色或菜单光标仍会漂移，请稍微调高此值（例如 5–15%）。"
- 
--#: src/ui/pimax_pages.rs:2470
-+#: src/ui/pimax_pages.rs:2861
- msgid ""
- "Scales controller vibration strength from 0% (muted) to 150% (boosted). "
- "Applies live while VR is running."
- msgstr "将手柄振动强度调整为 0%（静音）至 150%（增强）。VR 运行时即时生效。"
- 
--#: src/ui/pimax_pages.rs:2476
-+#: src/ui/pimax_pages.rs:2867
- msgid "Controller tracking"
- msgstr "手柄追踪"
- 
--#: src/ui/pimax_pages.rs:2477
-+#: src/ui/pimax_pages.rs:2868
- msgid "Tracks controller LEDs with the headset cameras"
- msgstr "使用头显摄像头追踪手柄 LED"
- 
--#: src/ui/pimax_pages.rs:2480
-+#: src/ui/pimax_pages.rs:2871
- msgid ""
- "Inside-out controller ring LED tracking using the headset cameras. Turn off "
- "if you use SteamVR / Lighthouse controllers."
-@@ -3195,17 +3254,17 @@ msgstr ""
- "使用头显摄像头进行手柄圆环 LED 的内向外追踪。若使用 SteamVR / Lighthouse 手"
- "柄，请关闭此功能。"
- 
--#: src/ui/pimax_pages.rs:2485
-+#: src/ui/pimax_pages.rs:2876
- msgid "Controller tracker"
- msgstr "手柄追踪器"
- 
--#: src/ui/pimax_pages.rs:2486
-+#: src/ui/pimax_pages.rs:2877
- msgid ""
- "Switch between Pimax Extended tuning and stock upstream Beyley constellation "
- "tracking"
- msgstr "在 Pimax Extended 调校与上游 Beyley 原版 Constellation 追踪之间切换"
- 
--#: src/ui/pimax_pages.rs:2489
-+#: src/ui/pimax_pages.rs:2880
- msgid ""
- "Pimax Extended adds anti-steal gates, 2-LED shape splitting, multi-camera "
- "rescue, coast-to-stop dead reckoning, and fixed IMU extrinsics. Upstream "
-@@ -3285,19 +3344,19 @@ msgstr "插件"
- msgid "Runs on service stop"
- msgstr "服务停止时运行"
- 
--#: src/ui/preferences_window.rs:277
-+#: src/ui/preferences_window.rs:281
- msgid "Variable Name..."
- msgstr "变量名..."
- 
--#: src/ui/preferences_window.rs:282
-+#: src/ui/preferences_window.rs:286
- msgid "Add Env Var"
- msgstr "添加环境变量"
- 
--#: src/ui/preferences_window.rs:290
-+#: src/ui/preferences_window.rs:294
- msgid "Add Environment Variable"
- msgstr "添加环境变量"
- 
--#: src/ui/preferences_window.rs:324 src/ui/profile_editor.rs:532
-+#: src/ui/preferences_window.rs:328 src/ui/profile_editor.rs:534
- msgid "Environment Variables"
- msgstr "环境变量"
- 
-@@ -3472,15 +3531,15 @@ msgstr "启用 Mercury"
- msgid "Profile validation failed"
- msgstr "配置文件验证失败"
- 
--#: src/ui/profile_editor.rs:519
-+#: src/ui/profile_editor.rs:521
- msgid "Env Var"
- msgstr "环境变量"
- 
--#: src/ui/profile_editor.rs:521
-+#: src/ui/profile_editor.rs:523
- msgid "XR Service CMake Flag"
- msgstr "XR 服务 CMake 标志"
- 
--#: src/ui/profile_editor.rs:576
-+#: src/ui/profile_editor.rs:578
- msgid "XR Service CMake Flags"
- msgstr "XR 服务 CMake 标志"
- 
++
+ #: src/ui/pimax_pages.rs:1941
+ msgid "Inside-out tracking (SLAM)"
+ msgstr "内向外追踪（SLAM）"
 diff --git a/src/ui/main_view.rs b/src/ui/main_view.rs
-index 69bd7435b270d0c006aba24ddc5cf123fa3af0dd..c65e3fd56d75f46fce9049c1919710f8d4d013f8 100644
+index 69bd743..98c2891 100644
 --- a/src/ui/main_view.rs
 +++ b/src/ui/main_view.rs
-@@ -4,11 +4,12 @@ use super::{
-     SENDER_IO_ERR_MSG,
-     devices_box::{DevicesBox, DevicesBoxMsg},
-     openhmd_calibration_box::{OpenHmdCalibrationBox, OpenHmdCalibrationBoxMsg},
--    steam_launch_options_box::{SteamLaunchOptionsBox, SteamLaunchOptionsBoxMsg},
+@@ -7,7 +7,8 @@ use super::{
+     steam_launch_options_box::{SteamLaunchOptionsBox, SteamLaunchOptionsBoxMsg},
      pimax_common::{PimaxOutMsg, PimaxPageInit},
      pimax_pages::{
 -        ControllersPage, EnvironmentPage, EyeTrackingMsg, EyeTrackingPage, HeadsetPage, PimaxSummary,
 +        ControllersPage, EnvironmentMsg, EnvironmentPage, EyeTrackingMsg, EyeTrackingPage,
 +        HeadsetPage, PimaxSummary,
      },
-+    steam_launch_options_box::{SteamLaunchOptionsBox, SteamLaunchOptionsBoxMsg},
      steamvr_calibration_box::{SteamVrCalibrationBox, SteamVrCalibrationBoxMsg},
  };
- use crate::{
-@@ -67,6 +68,8 @@ pub struct MainView {
+@@ -66,6 +67,9 @@ pub struct MainView {
+     /// The eye page was kept during a reload because a tool was running; rebuild it when the tool finishes.
      #[tracker::do_not_track]
      eye_reload_pending: bool,
-     #[tracker::do_not_track]
-+    environment_reload_pending: bool,
++    /// The environment page was kept during a reload while a room-map tool was running.
 +    #[tracker::do_not_track]
++    environment_reload_pending: bool,
+     #[tracker::do_not_track]
      _headset_page: Controller<HeadsetPage>,
      #[tracker::do_not_track]
-     environment_page: Controller<EnvironmentPage>,
-@@ -96,6 +99,7 @@ pub enum MainViewMsg {
+@@ -96,6 +100,7 @@ pub enum MainViewMsg {
      /// Output of the Home Pimax summary (rebuilds detail pages so controls stay synced).
      FromPimaxSummary(PimaxOutMsg),
      RebuildEyePage,
@@ -3002,16 +122,7 @@ index 69bd7435b270d0c006aba24ddc5cf123fa3af0dd..c65e3fd56d75f46fce9049c1919710f8
      StartStopClicked,
      RestartXRService,
      XRServiceActiveChanged(bool, Option<Profile>, bool),
-@@ -153,25 +157,38 @@ impl MainView {
-         let eye = EyeTrackingPage::builder()
-             .launch(self.pimax_init.clone())
-             .forward(sender.input_sender(), MainViewMsg::FromPimax);
--        eye.emit(EyeTrackingMsg::XRServiceActiveChanged(self.xrservice_active && self.xrservice_ready));
-+        eye.emit(EyeTrackingMsg::XRServiceActiveChanged(
-+            self.xrservice_active && self.xrservice_ready,
-+        ));
-         eye.emit(EyeTrackingMsg::Restore(result, calib_error));
-         self.pimax_slots[2].set_child(Some(eye.widget()));
+@@ -159,19 +164,30 @@ impl MainView {
          self.eyetracking_page = eye;
      }
  
@@ -3049,18 +160,7 @@ index 69bd7435b270d0c006aba24ddc5cf123fa3af0dd..c65e3fd56d75f46fce9049c1919710f8
          let controllers = ControllersPage::builder()
              .launch(self.pimax_init.clone())
              .forward(sender.input_sender(), MainViewMsg::FromPimax);
-@@ -432,7 +449,9 @@ impl AsyncComponent for MainView {
-             }
-             Self::Input::FromPimax(msg) => match msg {
-                 PimaxOutMsg::SetEnvVar(k, v) => {
--                    sender.output(MainViewOutMsg::SetEnvVar(k, v)).expect("Sender output failed");
-+                    sender
-+                        .output(MainViewOutMsg::SetEnvVar(k, v))
-+                        .expect("Sender output failed");
-                 }
-                 PimaxOutMsg::ToolFinished => {
-                     if std::mem::take(&mut self.eye_reload_pending) {
-@@ -440,14 +459,22 @@ impl AsyncComponent for MainView {
+@@ -440,6 +456,11 @@ impl AsyncComponent for MainView {
                          sender.input(MainViewMsg::RebuildEyePage);
                      }
                  }
@@ -3072,11 +172,7 @@ index 69bd7435b270d0c006aba24ddc5cf123fa3af0dd..c65e3fd56d75f46fce9049c1919710f8
              },
              Self::Input::FromPimaxSummary(msg) => {
                  if let PimaxOutMsg::SetEnvVar(k, v) = msg {
--                    sender.output(MainViewOutMsg::SetEnvVar(k, v)).expect("Sender output failed");
-+                    sender
-+                        .output(MainViewOutMsg::SetEnvVar(k, v))
-+                        .expect("Sender output failed");
-                     self.rebuild_pimax_detail_pages(&sender);
+@@ -448,6 +469,7 @@ impl AsyncComponent for MainView {
                  }
              }
              Self::Input::RebuildEyePage => self.rebuild_eye_page(&sender),
@@ -3084,56 +180,7 @@ index 69bd7435b270d0c006aba24ddc5cf123fa3af0dd..c65e3fd56d75f46fce9049c1919710f8
              Self::Input::StartStopClicked => {
                  sender
                      .output(Self::Output::DoStartStopXRService)
-@@ -472,7 +499,9 @@ impl AsyncComponent for MainView {
-                 // The eye tools need a service that accepts clients, not just a spawned process.
-                 self.eyetracking_page
-                     .sender()
--                    .emit(EyeTrackingMsg::XRServiceActiveChanged(active && self.xrservice_ready));
-+                    .emit(EyeTrackingMsg::XRServiceActiveChanged(
-+                        active && self.xrservice_ready,
-+                    ));
-                 if !active {
-                     sender.input(Self::Input::UpdateDevices(vec![]));
-                     sender.input(Self::Input::UpdateClients(vec![]));
-@@ -514,7 +543,9 @@ impl AsyncComponent for MainView {
-                 self.set_xrservice_ready(ready);
-                 self.eyetracking_page
-                     .sender()
--                    .emit(EyeTrackingMsg::XRServiceActiveChanged(self.xrservice_active && ready));
-+                    .emit(EyeTrackingMsg::XRServiceActiveChanged(
-+                        self.xrservice_active && ready,
-+                    ));
-             }
-             Self::Input::CheckSetcap => {
-                 let config = Config::get_config();
-@@ -609,7 +640,9 @@ impl AsyncComponent for MainView {
- 
-         // Pimax pages: Home summary + Headset / Eye Tracking / Controllers pages in the shell's slots.
-         let pimax_init = PimaxPageInit {
--            env_vars: std::rc::Rc::new(std::cell::RefCell::new(init.config.global_preferences.env_vars.clone())),
-+            env_vars: std::rc::Rc::new(std::cell::RefCell::new(
-+                init.config.global_preferences.env_vars.clone(),
-+            )),
-             scale_percentage: init.config.global_preferences.scale_percentage,
-         };
-         let pimax_summary = PimaxSummary::builder()
-@@ -628,9 +661,12 @@ impl AsyncComponent for MainView {
-             .launch(pimax_init.clone())
-             .forward(sender.input_sender(), MainViewMsg::FromPimax);
-         init.headset_slot.set_child(Some(headset_page.widget()));
--        init.environment_slot.set_child(Some(environment_page.widget()));
--        init.eyetracking_slot.set_child(Some(eyetracking_page.widget()));
--        init.controllers_slot.set_child(Some(controllers_page.widget()));
-+        init.environment_slot
-+            .set_child(Some(environment_page.widget()));
-+        init.eyetracking_slot
-+            .set_child(Some(eyetracking_page.widget()));
-+        init.controllers_slot
-+            .set_child(Some(controllers_page.widget()));
- 
-         // "Devices & Apps" page
-         let devices_box = DevicesBox::builder().launch(()).detach();
-@@ -666,6 +702,7 @@ impl AsyncComponent for MainView {
+@@ -666,6 +688,7 @@ impl AsyncComponent for MainView {
                  init.controllers_slot.clone(),
              ],
              eye_reload_pending: false,
@@ -3142,512 +189,20 @@ index 69bd7435b270d0c006aba24ddc5cf123fa3af0dd..c65e3fd56d75f46fce9049c1919710f8
              environment_page,
              eyetracking_page,
 diff --git a/src/ui/pimax_common.rs b/src/ui/pimax_common.rs
-index a3e1887d5616efe712adebc5016b2cb24fd5f1ca..320e204e0c1112c2f90d611accd7a655827082ae 100644
+index a3e1887..35f2c61 100644
 --- a/src/ui/pimax_common.rs
 +++ b/src/ui/pimax_common.rs
 @@ -22,6 +22,8 @@ pub enum PimaxOutMsg {
      SetEnvVar(String, Option<String>),
      /// An eye-tracking tool finished (MainView may now rebuild the page).
      ToolFinished,
-+    /// A manual room-map command finished (MainView may now rebuild the Environment page).
++    /// A room-map tool finished (MainView may now rebuild the Environment page).
 +    EnvironmentToolFinished,
  }
  
  /// Options the driver re-reads while the service runs (from `live_settings_path()`), so no restart is needed.
-@@ -78,12 +80,24 @@ pub fn driver_has_live_settings() -> bool {
- /// Write the current value (or null = driver default) of the live keys in `keys` (those changed in Envision since
- /// the service started; the others keep the value the service was started with, which may come from elsewhere,
- /// e.g. launch options). `env` is the environment the service gets (profile over global).
--pub fn write_live_settings<'a>(env: &HashMap<String, String>, keys: impl IntoIterator<Item = &'a String>) {
--    let Some(path) = live_settings_path() else { return };
-+pub fn write_live_settings<'a>(
-+    env: &HashMap<String, String>,
-+    keys: impl IntoIterator<Item = &'a String>,
-+) {
-+    let Some(path) = live_settings_path() else {
-+        return;
-+    };
-     let map: serde_json::Map<String, serde_json::Value> = keys
-         .into_iter()
-         .filter(|k| LIVE_KEYS.contains(&k.as_str()))
--        .map(|k| (k.clone(), env.get(k).map(|v| serde_json::Value::String(v.clone())).unwrap_or(serde_json::Value::Null)))
-+        .map(|k| {
-+            (
-+                k.clone(),
-+                env.get(k)
-+                    .map(|v| serde_json::Value::String(v.clone()))
-+                    .unwrap_or(serde_json::Value::Null),
-+            )
-+        })
-         .collect();
-     let res = (|| -> std::io::Result<()> {
-         std::fs::create_dir_all(path.parent().unwrap())?;
-@@ -111,7 +125,8 @@ pub fn pimax_plugged_in() -> bool {
-         return false;
-     };
-     dir.flatten().any(|e| {
--        std::fs::read_to_string(e.path().join("idVendor")).is_ok_and(|v| v.trim().eq_ignore_ascii_case(PIMAX_USB_VENDOR))
-+        std::fs::read_to_string(e.path().join("idVendor"))
-+            .is_ok_and(|v| v.trim().eq_ignore_ascii_case(PIMAX_USB_VENDOR))
-     })
- }
- 
-@@ -121,7 +136,9 @@ pub fn crystal_super_connected() -> bool {
-     let Ok(dir) = std::fs::read_dir("/sys/bus/usb/devices") else {
-         return false;
-     };
--    let read = |p: &std::path::Path, f: &str| std::fs::read_to_string(p.join(f)).map(|v| v.trim().to_ascii_lowercase());
-+    let read = |p: &std::path::Path, f: &str| {
-+        std::fs::read_to_string(p.join(f)).map(|v| v.trim().to_ascii_lowercase())
-+    };
-     dir.flatten().any(|e| {
-         read(&e.path(), "idVendor").is_ok_and(|v| v == PIMAX_USB_VENDOR.to_ascii_lowercase())
-             && read(&e.path(), "idProduct").is_ok_and(|p| p == "0040")
-@@ -183,7 +200,10 @@ pub struct PimaxStatus {
- impl PimaxStatus {
-     /// (total, failing subsystem names) parsed from "EEPROM=ok, IMU=ok, ...".
-     pub fn self_test(&self) -> Option<(usize, Vec<String>)> {
--        let dc = self.device_check.as_deref().filter(|v| !v.trim().is_empty())?;
-+        let dc = self
-+            .device_check
-+            .as_deref()
-+            .filter(|v| !v.trim().is_empty())?;
-         let items: Vec<_> = dc.split(',').filter_map(|i| i.split_once('=')).collect();
-         if items.is_empty() {
-             return None;
-@@ -207,7 +227,10 @@ pub fn read_status() -> Option<PimaxStatus> {
-     let dir = std::env::var("XDG_RUNTIME_DIR").ok()?;
-     let data = std::fs::read(format!("{dir}/pimax-p3c/status.json")).ok()?;
-     let st: PimaxStatus = serde_json::from_slice(&data).ok()?;
--    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as u64;
-+    let now = std::time::SystemTime::now()
-+        .duration_since(std::time::UNIX_EPOCH)
-+        .ok()?
-+        .as_millis() as u64;
-     (now.abs_diff(st.updated_unix_ms) <= STATUS_MAX_AGE_MS).then_some(st)
- }
- 
-@@ -243,7 +266,10 @@ pub struct Ctx {
- 
- impl Ctx {
-     pub fn new(init: &PimaxPageInit, out: &Sender<PimaxOutMsg>) -> Self {
--        Self { env: init.env_vars.clone(), out: out.clone() }
-+        Self {
-+            env: init.env_vars.clone(),
-+            out: out.clone(),
-+        }
-     }
- 
-     pub fn get(&self, k: &str) -> Option<String> {
-@@ -261,34 +287,70 @@ impl Ctx {
- 
-     pub fn bool_var(&self, k: &str, default: bool) -> bool {
-         match self.get(k).as_deref() {
--            Some(v) if matches!(v.to_ascii_lowercase().as_str(), "0" | "false" | "f" | "off" | "no" | "n") => false,
-+            Some(v)
-+                if matches!(
-+                    v.to_ascii_lowercase().as_str(),
-+                    "0" | "false" | "f" | "off" | "no" | "n"
-+                ) =>
-+            {
-+                false
-+            }
-             Some(_) => true,
-             None => default,
-         }
-     }
- 
-     /// Switch for a boolean driver option; writes the var only when it differs from the driver default.
--    pub fn bool_row(&self, k: &'static str, title: &str, desc: &str, default: bool) -> adw::SwitchRow {
-+    pub fn bool_row(
-+        &self,
-+        k: &'static str,
-+        title: &str,
-+        desc: &str,
-+        default: bool,
-+    ) -> adw::SwitchRow {
-         let c = self.clone();
--        super::preference_rows::switch_row(title, Some(desc), self.bool_var(k, default), move |_, v| {
--            c.set(k, (v != default).then(|| if v { "1" } else { "0" }.to_string()));
--        })
-+        super::preference_rows::switch_row(
-+            title,
-+            Some(desc),
-+            self.bool_var(k, default),
-+            move |_, v| {
-+                c.set(
-+                    k,
-+                    (v != default).then(|| if v { "1" } else { "0" }.to_string()),
-+                );
-+            },
-+        )
-     }
- 
-     /// Switch that always writes an explicit "1"/"0", for options whose driver default depends on the hardware
-     /// (e.g. SLAM is off by default with a lighthouse faceplate). Shown as `shown_default` while unset.
--    pub fn explicit_bool_row(&self, k: &'static str, title: &str, desc: &str, shown_default: bool) -> adw::SwitchRow {
-+    pub fn explicit_bool_row(
-+        &self,
-+        k: &'static str,
-+        title: &str,
-+        desc: &str,
-+        shown_default: bool,
-+    ) -> adw::SwitchRow {
-         let c = self.clone();
--        super::preference_rows::switch_row(title, Some(desc), self.bool_var(k, shown_default), move |_, v| {
--            c.set(k, Some(if v { "1" } else { "0" }.to_string()));
--        })
-+        super::preference_rows::switch_row(
-+            title,
-+            Some(desc),
-+            self.bool_var(k, shown_default),
-+            move |_, v| {
-+                c.set(k, Some(if v { "1" } else { "0" }.to_string()));
-+            },
-+        )
-     }
- 
-     /// Refresh rate choice. Rates the headset does not list in its EDID (live or saved from an earlier session)
-     /// are greyed out and cannot be picked; until EDID rates are known, only "Headset default" can be picked.
-     /// Re-checked whenever the row is shown. A stored rate is never changed here unless the user picks something;
-     /// the driver itself refuses rates the headset does not list.
--    pub fn refresh_rate_row(&self, k: &'static str, choices: &'static [(&'static str, Option<u32>)]) -> adw::ComboRow {
-+    pub fn refresh_rate_row(
-+        &self,
-+        k: &'static str,
-+        choices: &'static [(&'static str, Option<u32>)],
-+    ) -> adw::ComboRow {
-         let rates: Rc<RefCell<Option<std::collections::BTreeSet<u32>>>> =
-             Rc::new(RefCell::new(crate::headset_edid::headset_rates()));
-         let allowed = {
-@@ -307,17 +369,27 @@ impl Ctx {
-                 let base = match rates.borrow().as_ref() {
-                     Some(r) => {
-                         let offered = r.iter().map(u32::to_string).collect::<Vec<_>>().join(", ");
--                        format!("{desc}. {}", gettext("This headset offers {rates} Hz").replace("{rates}", &offered))
-+                        format!(
-+                            "{desc}. {}",
-+                            gettext("This headset offers {rates} Hz").replace("{rates}", &offered)
-+                        )
-                     }
-                     None => format!(
-                         "{desc}. {}",
--                        gettext("The headset's rates are not known yet: they are read once the headset display has been on in a session; until then only the headset default can be chosen")
-+                        gettext(
-+                            "The headset's rates are not known yet: they are read once the headset display has been on in a session; until then only the headset default can be chosen"
-+                        )
-                     ),
-                 };
-                 if allowed(selected) {
-                     base
-                 } else {
--                    format!("{base}. {}", gettext("The chosen rate is not offered, so the driver uses the headset default"))
-+                    format!(
-+                        "{base}. {}",
-+                        gettext(
-+                            "The chosen rate is not offered, so the driver uses the headset default"
-+                        )
-+                    )
-                 }
-             }
-         };
-@@ -326,7 +398,9 @@ impl Ctx {
-         let row = adw::ComboRow::builder()
-             .title(gettext("Refresh rate"))
-             .subtitle_lines(0)
--            .model(&gtk::StringList::new(&labels.iter().map(String::as_str).collect::<Vec<_>>()))
-+            .model(&gtk::StringList::new(
-+                &labels.iter().map(String::as_str).collect::<Vec<_>>(),
-+            ))
-             .build();
-         let cur = self.get(k).and_then(|v| v.parse::<u32>().ok());
-         let cur_idx = choices.iter().position(|(_, v)| *v == cur).unwrap_or(0);
-@@ -363,8 +437,12 @@ impl Ctx {
-                 b.set_sensitive(ok);
-                 item.set_selectable(ok);
-                 item.set_activatable(ok);
--                let selected = row_w.upgrade().is_some_and(|r| r.selected() == item.position());
--                b.last_child().unwrap().set_opacity(if selected { 1.0 } else { 0.0 });
-+                let selected = row_w
-+                    .upgrade()
-+                    .is_some_and(|r| r.selected() == item.position());
-+                b.last_child()
-+                    .unwrap()
-+                    .set_opacity(if selected { 1.0 } else { 0.0 });
-             });
-         }
-         row.set_list_factory(Some(&factory));
-@@ -386,7 +464,10 @@ impl Ctx {
-                     row.set_selected(0);
-                     return;
-                 }
--                c.set(k, choices.get(i).and_then(|(_, v)| *v).map(|v| v.to_string()));
-+                c.set(
-+                    k,
-+                    choices.get(i).and_then(|(_, v)| *v).map(|v| v.to_string()),
-+                );
-                 row.set_subtitle(&subtitle(i));
-                 rebind(row);
-             });
-@@ -431,49 +512,70 @@ impl Ctx {
-     /// Audio device choice for the session: "Don't change", "Headset (automatic)" or one of the devices present
-     /// now. A stored device that is not connected stays selectable so the choice is not lost. The list is read
-     /// again whenever the row is shown.
--    pub fn audio_row(&self, k: &'static str, title: &str, kind: crate::audio_switch::Kind) -> adw::ComboRow {
-+    pub fn audio_row(
-+        &self,
-+        k: &'static str,
-+        title: &str,
-+        kind: crate::audio_switch::Kind,
-+    ) -> adw::ComboRow {
-         use crate::audio_switch::{self as audio, HEADSET};
-         let values: Rc<RefCell<Vec<Option<String>>>> = Rc::new(RefCell::new(Vec::new()));
-         let updating = Rc::new(std::cell::Cell::new(false));
--        let row = adw::ComboRow::builder().title(title).subtitle_lines(0).build();
-+        let row = adw::ComboRow::builder()
-+            .title(title)
-+            .subtitle_lines(0)
-+            .build();
-         let req_gen = Rc::new(std::cell::Cell::new(0u64));
- 
-         let apply_devices = {
-             let c = self.clone();
-             let values = values.clone();
-             let updating = updating.clone();
--            Rc::new(move |row: &adw::ComboRow, ok: bool, devices: Vec<audio::Device>| {
--                let cur = c.get(k).filter(|v| !v.is_empty());
--                let headset = audio::headset_device(&devices).map(|d| d.description.clone());
--                let mut labels = vec![
--                    gettext("Don't change"),
--                    match &headset {
--                        Some(h) => gettext("Headset (automatic): {device}").replace("{device}", h),
--                        None => gettext("Headset (automatic, not connected)"),
--                    },
--                ];
--                let mut vals = vec![None, Some(HEADSET.to_string())];
--                for d in &devices {
--                    labels.push(d.description.clone());
--                    vals.push(Some(d.name.clone()));
--                }
--                if let Some(cur) = cur.as_ref().filter(|c| *c != HEADSET && !vals.iter().any(|v| v.as_ref() == Some(*c))) {
--                    labels.push(gettext("{device} (not connected)").replace("{device}", cur));
--                    vals.push(Some(cur.clone()));
--                }
--                updating.set(true);
--                row.set_model(Some(&gtk::StringList::new(&labels.iter().map(String::as_str).collect::<Vec<_>>())));
--                row.set_selected(vals.iter().position(|v| *v == cur).unwrap_or(0) as u32);
--                updating.set(false);
--                *values.borrow_mut() = vals;
--                row.set_sensitive(ok);
--                let subtitle = if ok {
--                    gettext("Set as the system default while the session runs, restored when it stops")
--                } else {
--                    gettext("Needs pactl with PulseAudio or PipeWire (pipewire-pulse); not found")
--                };
--                row.set_subtitle(&subtitle);
--            })
-+            Rc::new(
-+                move |row: &adw::ComboRow, ok: bool, devices: Vec<audio::Device>| {
-+                    let cur = c.get(k).filter(|v| !v.is_empty());
-+                    let headset = audio::headset_device(&devices).map(|d| d.description.clone());
-+                    let mut labels = vec![
-+                        gettext("Don't change"),
-+                        match &headset {
-+                            Some(h) => {
-+                                gettext("Headset (automatic): {device}").replace("{device}", h)
-+                            }
-+                            None => gettext("Headset (automatic, not connected)"),
-+                        },
-+                    ];
-+                    let mut vals = vec![None, Some(HEADSET.to_string())];
-+                    for d in &devices {
-+                        labels.push(d.description.clone());
-+                        vals.push(Some(d.name.clone()));
-+                    }
-+                    if let Some(cur) = cur
-+                        .as_ref()
-+                        .filter(|c| *c != HEADSET && !vals.iter().any(|v| v.as_ref() == Some(*c)))
-+                    {
-+                        labels.push(gettext("{device} (not connected)").replace("{device}", cur));
-+                        vals.push(Some(cur.clone()));
-+                    }
-+                    updating.set(true);
-+                    row.set_model(Some(&gtk::StringList::new(
-+                        &labels.iter().map(String::as_str).collect::<Vec<_>>(),
-+                    )));
-+                    row.set_selected(vals.iter().position(|v| *v == cur).unwrap_or(0) as u32);
-+                    updating.set(false);
-+                    *values.borrow_mut() = vals;
-+                    row.set_sensitive(ok);
-+                    let subtitle = if ok {
-+                        gettext(
-+                            "Set as the system default while the session runs, restored when it stops",
-+                        )
-+                    } else {
-+                        gettext(
-+                            "Needs pactl with PulseAudio or PipeWire (pipewire-pulse); not found",
-+                        )
-+                    };
-+                    row.set_subtitle(&subtitle);
-+                },
-+            )
-         };
-         let rebuild = {
-             let apply_devices = apply_devices.clone();
-@@ -490,8 +592,9 @@ impl Ctx {
-                 let weak = row.downgrade();
-                 let apply_devices = apply_devices.clone();
-                 let req_gen = req_gen.clone();
--                gtk::glib::timeout_add_local(std::time::Duration::from_millis(50), move || {
--                    match rx.try_recv() {
-+                gtk::glib::timeout_add_local(
-+                    std::time::Duration::from_millis(50),
-+                    move || match rx.try_recv() {
-                         Ok((ok, devices)) => {
-                             if req_gen.get() == generation {
-                                 if let Some(row) = weak.upgrade() {
-@@ -507,9 +610,11 @@ impl Ctx {
-                                 gtk::glib::ControlFlow::Continue
-                             }
-                         }
--                        Err(std::sync::mpsc::TryRecvError::Disconnected) => gtk::glib::ControlFlow::Break,
--                    }
--                });
-+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-+                            gtk::glib::ControlFlow::Break
-+                        }
-+                    },
-+                );
-             }
-         };
-         rebuild(&row);
-@@ -519,7 +624,11 @@ impl Ctx {
-                 if updating.get() {
-                     return;
-                 }
--                let v = values.borrow().get(row.selected() as usize).cloned().flatten();
-+                let v = values
-+                    .borrow()
-+                    .get(row.selected() as usize)
-+                    .cloned()
-+                    .flatten();
-                 c.set(k, v);
-             });
-         }
-@@ -529,11 +638,22 @@ impl Ctx {
- 
-     /// Spin row for a numeric option; `unset` (shown as that value) removes the var.
-     #[allow(clippy::too_many_arguments)]
--    pub fn num_row(&self, k: &'static str, title: &str, desc: &str, unset: f64, min: f64, max: f64, step: f64) -> adw::SpinRow {
-+    pub fn num_row(
-+        &self,
-+        k: &'static str,
-+        title: &str,
-+        desc: &str,
-+        unset: f64,
-+        min: f64,
-+        max: f64,
-+        step: f64,
-+    ) -> adw::SpinRow {
-         let c = self.clone();
-         let val = self.get(k).and_then(|v| v.parse().ok()).unwrap_or(unset);
-         // Decimals of the step, so float accumulation (68.86000000000001) never reaches the env var.
--        let decimals = (0..6).find(|d| ((step * 10f64.powi(*d)).round() - step * 10f64.powi(*d)).abs() < 1e-6).unwrap_or(6) as usize;
-+        let decimals = (0..6)
-+            .find(|d| ((step * 10f64.powi(*d)).round() - step * 10f64.powi(*d)).abs() < 1e-6)
-+            .unwrap_or(6) as usize;
-         super::preference_rows::spin_row(title, Some(desc), val, min, max, step, move |adj| {
-             let v = adj.value();
-             let is_unset = (v - unset).abs() < step / 2.0;
-@@ -542,7 +662,13 @@ impl Ctx {
-     }
- 
-     /// Combo row over (label, value) choices; a None value means unset (driver default).
--    pub fn choice_row(&self, k: &'static str, title: &str, desc: &str, choices: &'static [(&'static str, Option<&'static str>)]) -> adw::ComboRow {
-+    pub fn choice_row(
-+        &self,
-+        k: &'static str,
-+        title: &str,
-+        desc: &str,
-+        choices: &'static [(&'static str, Option<&'static str>)],
-+    ) -> adw::ComboRow {
-         let cur = self.get(k);
-         let cur_label = choices
-             .iter()
-@@ -578,7 +704,10 @@ pub fn group(title: &str, desc: Option<&str>) -> adw::PreferencesGroup {
- 
- /// Read-only row: title on the left, live value as a dim suffix label.
- pub fn info_row(title: &str) -> (adw::ActionRow, gtk::Label) {
--    let row = adw::ActionRow::builder().title(title).subtitle_lines(0).build();
-+    let row = adw::ActionRow::builder()
-+        .title(title)
-+        .subtitle_lines(0)
-+        .build();
-     let l = gtk::Label::builder()
-         .css_classes(["dim-label"])
-         .selectable(true)
-@@ -599,7 +728,11 @@ pub fn page_shell() -> (gtk::ScrolledWindow, gtk::Box) {
-         .margin_start(24)
-         .margin_end(24)
-         .build();
--    let clamp = adw::Clamp::builder().maximum_size(840).tightening_threshold(600).child(&content).build();
-+    let clamp = adw::Clamp::builder()
-+        .maximum_size(840)
-+        .tightening_threshold(600)
-+        .child(&content)
-+        .build();
-     let scroll = gtk::ScrolledWindow::builder()
-         .hscrollbar_policy(gtk::PolicyType::Never)
-         .hexpand(true)
-@@ -728,7 +861,9 @@ fn audit_managed_key(
-     let effective = effective_environment_value(global, profile, session);
-     if let Some(p) = profile {
-         if global != Some(p) {
--            let lab = global.map(|v| format!("{v:?}")).unwrap_or_else(|| "the driver default".into());
-+            let lab = global
-+                .map(|v| format!("{v:?}"))
-+                .unwrap_or_else(|| "the driver default".into());
-             out.push(format!(
-                 "{k}: selected profile value {p:?} overrides the global Lab value {lab} and, through Command::envs, any inherited session value"
-             ));
-@@ -756,7 +891,12 @@ pub fn audit_managed_keys(
-     let mut out = Vec::new();
-     for k in MANAGED_KEYS.iter().chain(LAB_OPTION_KEYS.iter()) {
-         let inherited = std::env::var(k).ok().filter(|v| !v.is_empty());
--        out.extend(audit_managed_key(k, global.get(*k), profile.get(*k), inherited.as_ref()));
-+        out.extend(audit_managed_key(
-+            k,
-+            global.get(*k),
-+            profile.get(*k),
-+            inherited.as_ref(),
-+        ));
-     }
-     out
- }
-@@ -774,11 +914,18 @@ mod managed_environment_tests {
-             effective_environment_value(Some(&global), Some(&profile), Some(&session)),
-             Some(&profile)
-         );
--        assert_eq!(effective_environment_value(Some(&global), None, Some(&session)), Some(&global));
--        assert_eq!(effective_environment_value(None, None, Some(&session)), Some(&session));
-+        assert_eq!(
-+            effective_environment_value(Some(&global), None, Some(&session)),
-+            Some(&global)
-+        );
-+        assert_eq!(
-+            effective_environment_value(None, None, Some(&session)),
-+            Some(&session)
-+        );
-         assert_eq!(effective_environment_value(None, None, None), None);
- 
--        let profile_warning = audit_managed_key("MANAGED", Some(&global), Some(&profile), Some(&session));
-+        let profile_warning =
-+            audit_managed_key("MANAGED", Some(&global), Some(&profile), Some(&session));
-         assert_eq!(profile_warning.len(), 1);
-         assert!(profile_warning[0].contains("selected profile"));
-         assert!(profile_warning[0].contains("global Lab"));
 diff --git a/src/ui/pimax_pages.rs b/src/ui/pimax_pages.rs
-index fb9d5c392328367187bceed53d6124e226a95f8a..bbe58923fa09cb2b1f503acfa512abdcac25af54 100644
+index fb9d5c3..8ea7435 100644
 --- a/src/ui/pimax_pages.rs
 +++ b/src/ui/pimax_pages.rs
 @@ -1,13 +1,16 @@
@@ -3680,40 +235,7 @@ index fb9d5c392328367187bceed53d6124e226a95f8a..bbe58923fa09cb2b1f503acfa512abdc
      rc::Rc,
  };
  
-@@ -150,7 +154,9 @@ fn lab_bool(
-         let row = row.clone();
-         move || row.set_active(default)
-     });
--    lab_i18n(row, en_title, zh_title, en_desc, zh_desc, language, callbacks)
-+    lab_i18n(
-+        row, en_title, zh_title, en_desc, zh_desc, language, callbacks,
-+    )
- }
- 
- #[allow(clippy::too_many_arguments)]
-@@ -170,7 +176,9 @@ fn lab_explicit_bool(
-         let row = row.clone();
-         move || row.set_active(default)
-     });
--    lab_i18n(row, en_title, zh_title, en_desc, zh_desc, language, callbacks)
-+    lab_i18n(
-+        row, en_title, zh_title, en_desc, zh_desc, language, callbacks,
-+    )
- }
- 
- #[allow(clippy::too_many_arguments)]
-@@ -193,7 +201,9 @@ fn lab_num(
-         let row = row.clone();
-         move || row.set_value(unset)
-     });
--    lab_i18n(row, en_title, zh_title, en_desc, zh_desc, language, callbacks)
-+    lab_i18n(
-+        row, en_title, zh_title, en_desc, zh_desc, language, callbacks,
-+    )
- }
- 
- fn calibrated_controller_imu_default(tracker_profile: Option<&str>) -> bool {
-@@ -1737,15 +1747,148 @@ fn roommap_dir() -> std::path::PathBuf {
+@@ -1737,15 +1741,116 @@ fn roommap_dir() -> std::path::PathBuf {
      std::path::PathBuf::from(data_home).join("pimax-roommap/room")
  }
  
@@ -3741,39 +263,6 @@ index fb9d5c392328367187bceed53d6124e226a95f8a..bbe58923fa09cb2b1f503acfa512abdc
 +    runtime_dir().join("p3c-roommap-hook.log")
 +}
 +
-+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-+pub enum RoomMapAction {
-+    SetCenter,
-+    Relocalize,
-+}
-+
-+impl RoomMapAction {
-+    fn label(self) -> String {
-+        match self {
-+            Self::SetCenter => gettext("Set center"),
-+            Self::Relocalize => gettext("Relocalize"),
-+        }
-+    }
-+
-+    fn running_description(self) -> String {
-+        match self {
-+            Self::SetCenter => gettext(
-+                "Look around the room. After the room is recognized, stand still in the play-area center and look straight ahead for 5 seconds.",
-+            ),
-+            Self::Relocalize => {
-+                gettext("Look around the room while the saved map is recognized and applied.")
-+            }
-+        }
-+    }
-+
-+    fn success_description(self) -> String {
-+        match self {
-+            Self::SetCenter => gettext("Play-area center and forward updated"),
-+            Self::Relocalize => gettext("Room relocalized"),
-+        }
-+    }
-+}
-+
 +#[derive(Debug, PartialEq, Eq)]
 +struct RoomMapCommand {
 +    program: String,
@@ -3789,7 +278,7 @@ index fb9d5c392328367187bceed53d6124e226a95f8a..bbe58923fa09cb2b1f503acfa512abdc
 +    })
 +}
 +
-+fn roommap_command<F>(action: RoomMapAction, get: F) -> Result<RoomMapCommand, String>
++fn roommap_base_command<F>(subcommand: &[&str], get: F) -> Result<RoomMapCommand, String>
 +where
 +    F: Fn(&str) -> Option<String>,
 +{
@@ -3824,38 +313,39 @@ index fb9d5c392328367187bceed53d6124e226a95f8a..bbe58923fa09cb2b1f503acfa512abdc
 +                .to_string_lossy()
 +                .into_owned()
 +        });
-+    let subcommand: &[&str] = match action {
-+        RoomMapAction::SetCenter => &["setup", "capture"],
-+        RoomMapAction::Relocalize => &["live-apply"],
-+    };
 +    let mut args = subcommand
 +        .iter()
 +        .map(|part| (*part).to_string())
 +        .collect::<Vec<_>>();
-+    args.extend([
-+        "--map".into(),
-+        map,
-+        "--calib".into(),
-+        calib,
-+        "--apply".into(),
-+    ]);
++    args.extend(["--map".into(), map, "--calib".into(), calib, "--apply".into()]);
 +    Ok(RoomMapCommand { program, args })
 +}
 +
-+fn roommap_button(action: RoomMapAction, sender: &relm4::Sender<EnvironmentMsg>) -> gtk::Button {
++fn capture_roommap_command<F>(get: F) -> Result<RoomMapCommand, String>
++where
++    F: Fn(&str) -> Option<String>,
++{
++    roommap_base_command(&["setup", "capture"], get)
++}
++
++fn relocalize_roommap_command<F>(get: F) -> Result<RoomMapCommand, String>
++where
++    F: Fn(&str) -> Option<String>,
++{
++    roommap_base_command(&["live-apply"], get)
++}
++
++fn relocalize_button(sender: &relm4::Sender<EnvironmentMsg>) -> gtk::Button {
 +    let button = gtk::Button::builder()
-+        .label(&action.label())
++        .label(&gettext("Relocalize"))
 +        .width_request(110)
 +        .valign(gtk::Align::Center)
 +        .css_classes(["pill"])
 +        .build();
-+    if action == RoomMapAction::SetCenter {
-+        button.add_css_class("suggested-action");
-+    }
 +    button.connect_clicked({
 +        let sender = sender.clone();
 +        move |_| {
-+            let _ = sender.send(EnvironmentMsg::RunRoomMap(action));
++            let _ = sender.send(EnvironmentMsg::RelocalizeRoomMap);
 +        }
 +    });
 +    button
@@ -3865,7 +355,7 @@ index fb9d5c392328367187bceed53d6124e226a95f8a..bbe58923fa09cb2b1f503acfa512abdc
      #[derive(Clone, Copy, PartialEq)]
      enum HookState {
          Relocalized,
-@@ -1754,7 +1897,6 @@ fn read_roommap_summary() -> (bool, String) {
+@@ -1754,7 +1859,6 @@ fn read_roommap_summary() -> (bool, String) {
          Failed,
      }
  
@@ -3873,15 +363,18 @@ index fb9d5c392328367187bceed53d6124e226a95f8a..bbe58923fa09cb2b1f503acfa512abdc
      let map_exists = dir.join("map.bin").exists() || dir.join("room.json").exists();
  
      let stats = std::fs::read_to_string(dir.join("room.json"))
-@@ -1841,6 +1983,7 @@ fn read_roomsetup_summary() -> (bool, String) {
-     (true, summary)
+@@ -1821,8 +1925,8 @@ fn read_roommap_summary() -> (bool, String) {
+     (true, subtitle)
  }
  
-+
- fn external_passthrough_pid() -> Option<u32> {
-     let path = passthrough_pid_path()?;
-     let pid: u32 = std::fs::read_to_string(path).ok()?.trim().parse().ok()?;
-@@ -1852,9 +1995,14 @@ fn external_passthrough_pid() -> Option<u32> {
+-fn read_roomsetup_summary() -> (bool, String) {
+-    let path = roommap_dir().join("room-setup.toml");
++fn read_roomsetup_summary(dir: &std::path::Path) -> (bool, String) {
++    let path = dir.join("room-setup.toml");
+     let Ok(text) = std::fs::read_to_string(&path) else {
+         return (
+             false,
+@@ -1852,9 +1956,14 @@ fn external_passthrough_pid() -> Option<u32> {
  }
  
  pub struct EnvironmentPage {
@@ -3889,19 +382,19 @@ index fb9d5c392328367187bceed53d6124e226a95f8a..bbe58923fa09cb2b1f503acfa512abdc
      status: Option<PimaxStatus>,
      passthrough: Option<std::process::Child>,
      passthrough_err: Option<String>,
-+    roommap_running: Option<RoomMapAction>,
++    roommap_running: bool,
 +    roommap_result: Option<(bool, String)>,
 +    roommap_log: Vec<String>,
 +    roommap_worker: Option<JobWorker>,
      setup_running: bool,
      setup_err: Option<String>,
  }
-@@ -1864,6 +2012,14 @@ impl EnvironmentPage {
+@@ -1864,6 +1973,14 @@ impl EnvironmentPage {
          self.passthrough.is_some() || external_passthrough_pid().is_some()
      }
  
 +    pub fn is_roommap_running(&self) -> bool {
-+        self.roommap_running.is_some()
++        self.roommap_running
 +    }
 +
 +    pub fn carry_roommap_result(&self) -> Option<(bool, String)> {
@@ -3911,29 +404,28 @@ index fb9d5c392328367187bceed53d6124e226a95f8a..bbe58923fa09cb2b1f503acfa512abdc
      fn stop_passthrough(&mut self) {
          if let Some(mut child) = self.passthrough.take() {
              let _ = std::process::Command::new("kill")
-@@ -1900,6 +2056,10 @@ pub enum EnvironmentMsg {
+@@ -1900,6 +2017,10 @@ pub enum EnvironmentMsg {
      ClearRoomMap,
      CaptureRoomSetup,
      RoomSetupDone(Result<(), String>),
-+    RunRoomMap(RoomMapAction),
++    RelocalizeRoomMap,
 +    OnRoomMapLog(Vec<String>),
 +    OnRoomMapExit(i32),
 +    RestoreRoomMapResult(Option<(bool, String)>),
  }
  
  pub struct EnvironmentWidgets {
-@@ -1909,6 +2069,10 @@ pub struct EnvironmentWidgets {
+@@ -1909,6 +2030,9 @@ pub struct EnvironmentWidgets {
      roommap_btn: gtk::Button,
      setup_row: adw::ActionRow,
      setup_btn: gtk::Button,
 +    roommap_controls_row: adw::ActionRow,
-+    roommap_setup_btn: gtk::Button,
 +    roommap_relocalize_btn: gtk::Button,
 +    roommap_spinner: gtk::Spinner,
  }
  
  impl SimpleComponent for EnvironmentPage {
-@@ -1989,7 +2153,8 @@ impl SimpleComponent for EnvironmentPage {
+@@ -1989,7 +2113,8 @@ impl SimpleComponent for EnvironmentPage {
              ),
              &gettext("First launch: put the headset on and look around the room for ~60 seconds while the map builds automatically. Every later launch recognizes your room and keeps your floor/center in the same spot."),
          ));
@@ -3943,7 +435,17 @@ index fb9d5c392328367187bceed53d6124e226a95f8a..bbe58923fa09cb2b1f503acfa512abdc
          let roommap_row = with_tooltip(
              adw::ActionRow::builder()
                  .title(&gettext("Saved room map"))
-@@ -2051,6 +2216,29 @@ impl SimpleComponent for EnvironmentPage {
+@@ -2015,7 +2140,8 @@ impl SimpleComponent for EnvironmentPage {
+         });
+         roommap_row.add_suffix(&roommap_btn);
+         room_group.add(&roommap_row);
+-        let (has_setup, setup_sub) = read_roomsetup_summary();
++        let (has_setup, setup_sub) =
++            read_roomsetup_summary(&configured_roommap_dir(|key| ctx.get(key)));
+         let setup_row = with_tooltip(
+             adw::ActionRow::builder()
+                 .title("Floor &amp; room center")
+@@ -2051,6 +2177,24 @@ impl SimpleComponent for EnvironmentPage {
              ),
              "Minimum number of triangulated 3D visual landmarks required when building or loading a room map. Lower (e.g. 30\u{2013}60) for dim or sparse rooms; higher (e.g. 150\u{2013}300) to require a denser map before relocalizing. Takes effect on next VR start.",
          ));
@@ -3951,41 +453,24 @@ index fb9d5c392328367187bceed53d6124e226a95f8a..bbe58923fa09cb2b1f503acfa512abdc
 +            adw::ActionRow::builder()
 +                .title(&gettext("Manual room controls"))
 +                .subtitle(&gettext(
-+                    "While VR is running, set the play-area center and forward or recognize the saved room again.",
++                    "Look around the room while the saved map is recognized and applied.",
 +                ))
 +                .subtitle_lines(0)
 +                .build(),
-+            &gettext(
-+                "Set center runs p3c-roommap setup capture --apply: look around first, then stand still in the center and look straight ahead. Relocalize runs live-apply --apply using the saved map and room setup.",
-+            ),
++            &gettext("Relocalize runs live-apply --apply using the saved map and room setup."),
 +        );
-+        let roommap_setup_btn = roommap_button(RoomMapAction::SetCenter, sender.input_sender());
-+        let roommap_relocalize_btn =
-+            roommap_button(RoomMapAction::Relocalize, sender.input_sender());
++        let roommap_relocalize_btn = relocalize_button(sender.input_sender());
 +        let roommap_spinner = gtk::Spinner::builder()
 +            .valign(gtk::Align::Center)
 +            .visible(false)
 +            .build();
 +        roommap_controls_row.add_suffix(&roommap_spinner);
 +        roommap_controls_row.add_suffix(&roommap_relocalize_btn);
-+        roommap_controls_row.add_suffix(&roommap_setup_btn);
 +        room_group.add(&roommap_controls_row);
          room_group.add(&with_tooltip(
              ctx.explicit_bool_row(
                  "PIMAX_SLAM",
-@@ -2358,9 +2546,8 @@ impl SimpleComponent for EnvironmentPage {
-             language.clone(),
-             callbacks.clone(),
-         ));
--        let calibrated_imu_default = calibrated_controller_imu_default(
--            ctx.get("CONSTELLATION_TRACKER_PROFILE").as_deref(),
--        );
-+        let calibrated_imu_default =
-+            calibrated_controller_imu_default(ctx.get("CONSTELLATION_TRACKER_PROFILE").as_deref());
-         lab.add_row(&lab_explicit_bool(
-             &ctx,
-             "PIMAX_CTRL_IMU_CALIBRATED",
-@@ -2391,13 +2578,29 @@ impl SimpleComponent for EnvironmentPage {
+@@ -2391,13 +2535,28 @@ impl SimpleComponent for EnvironmentPage {
          spawn_poll(sender.input_sender(), || EnvironmentMsg::Poll);
          ComponentParts {
              model: Self {
@@ -3993,7 +478,7 @@ index fb9d5c392328367187bceed53d6124e226a95f8a..bbe58923fa09cb2b1f503acfa512abdc
                  status: read_status(),
                  passthrough: None,
                  passthrough_err: None,
-+                roommap_running: None,
++                roommap_running: false,
 +                roommap_result: None,
 +                roommap_log: Vec::new(),
 +                roommap_worker: None,
@@ -4009,34 +494,78 @@ index fb9d5c392328367187bceed53d6124e226a95f8a..bbe58923fa09cb2b1f503acfa512abdc
 +                setup_row,
 +                setup_btn,
 +                roommap_controls_row,
-+                roommap_setup_btn,
 +                roommap_relocalize_btn,
 +                roommap_spinner,
 +            },
          }
      }
  
-@@ -2458,7 +2661,10 @@ impl SimpleComponent for EnvironmentPage {
+@@ -2458,7 +2617,10 @@ impl SimpleComponent for EnvironmentPage {
                  }
              }
              EnvironmentMsg::ClearRoomMap => {
 -                let _ = std::fs::remove_dir_all(roommap_dir());
-+                if self.roommap_running.is_some() || self.setup_running {
++                if self.roommap_running || self.setup_running {
 +                    return;
 +                }
 +                let _ = std::fs::remove_dir_all(configured_roommap_dir(|key| self.ctx.get(key)));
                  if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
                      let _ = std::fs::remove_file(
                          std::path::PathBuf::from(dir).join("pimax-anchor.offset"),
-@@ -2511,6 +2717,63 @@ impl SimpleComponent for EnvironmentPage {
+@@ -2467,25 +2629,20 @@ impl SimpleComponent for EnvironmentPage {
+                 self.setup_err = None;
+             }
+             EnvironmentMsg::CaptureRoomSetup => {
+-                if !self.setup_running && self.status.is_some() {
++                if !self.setup_running && !self.roommap_running && self.status.is_some() {
++                    let command = match capture_roommap_command(|key| self.ctx.get(key)) {
++                        Ok(command) => command,
++                        Err(error) => {
++                            self.setup_err = Some(error);
++                            return;
++                        }
++                    };
+                     self.setup_running = true;
+                     self.setup_err = None;
+                     let s = sender.input_sender().clone();
+                     std::thread::spawn(move || {
+-                        let bin = std::env::var_os("HOME")
+-                            .map(|h| std::path::PathBuf::from(h).join(".local/bin/p3c-roommap"))
+-                            .filter(|p| p.is_file())
+-                            .unwrap_or_else(|| std::path::PathBuf::from("p3c-roommap"));
+-                        let map_dir = roommap_dir().to_string_lossy().into_owned();
+-                        let calib = std::env::var_os("XDG_RUNTIME_DIR")
+-                            .filter(|v| !v.is_empty())
+-                            .map(std::path::PathBuf::from)
+-                            .unwrap_or_else(|| std::path::PathBuf::from("/tmp"))
+-                            .join("pimax-p3c/calibration.json")
+-                            .to_string_lossy()
+-                            .into_owned();
+-                        let res = match std::process::Command::new(&bin)
+-                            .args(["setup", "capture", "--map", &map_dir, "--calib", &calib, "--apply"])
++                        let res = match std::process::Command::new(&command.program)
++                            .args(&command.args)
+                             .output()
+                         {
+                             Ok(out) if out.status.success() => Ok(()),
+@@ -2501,7 +2658,7 @@ impl SimpleComponent for EnvironmentPage {
+                                     .unwrap_or("room setup capture failed");
+                                 Err(line.to_string())
+                             }
+-                            Err(e) => Err(format!("Failed to run {}: {e}", bin.display())),
++                            Err(e) => Err(format!("Failed to run {}: {e}", command.program)),
+                         };
+                         let _ = s.send(EnvironmentMsg::RoomSetupDone(res));
+                     });
+@@ -2511,6 +2668,64 @@ impl SimpleComponent for EnvironmentPage {
                  self.setup_running = false;
                  self.setup_err = res.err();
              }
-+            EnvironmentMsg::RunRoomMap(action) => {
-+                if self.roommap_running.is_some() || self.setup_running || self.status.is_none() {
++            EnvironmentMsg::RelocalizeRoomMap => {
++                if self.roommap_running || self.setup_running || self.status.is_none() {
 +                    return;
 +                }
-+                let command = match roommap_command(action, |key| self.ctx.get(key)) {
++                let command = match relocalize_roommap_command(|key| self.ctx.get(key)) {
 +                    Ok(command) => command,
 +                    Err(error) => {
 +                        self.roommap_result = Some((false, error));
@@ -4056,21 +585,22 @@ index fb9d5c392328367187bceed53d6124e226a95f8a..bbe58923fa09cb2b1f503acfa512abdc
 +                });
 +                worker.start();
 +                self.roommap_worker = Some(worker);
-+                self.roommap_running = Some(action);
++                self.roommap_running = true;
 +                self.roommap_result = None;
 +                self.roommap_log.clear();
 +            }
-+            EnvironmentMsg::OnRoomMapLog(_) if self.roommap_running.is_none() => {}
++            EnvironmentMsg::OnRoomMapLog(_) if !self.roommap_running => {}
 +            EnvironmentMsg::OnRoomMapLog(lines) => self
 +                .roommap_log
 +                .extend(lines.into_iter().map(|line| line.trim_end().to_string())),
 +            EnvironmentMsg::OnRoomMapExit(code) => {
-+                let Some(action) = self.roommap_running.take() else {
++                if !self.roommap_running {
 +                    return;
-+                };
++                }
++                self.roommap_running = false;
 +                self.roommap_worker = None;
 +                self.roommap_result = Some(if code == 0 {
-+                    (true, action.success_description())
++                    (true, gettext("Room relocalized"))
 +                } else {
 +                    let output = self
 +                        .roommap_log
@@ -4081,7 +611,7 @@ index fb9d5c392328367187bceed53d6124e226a95f8a..bbe58923fa09cb2b1f503acfa512abdc
 +                    (
 +                        false,
 +                        gettext("{action} failed (exit {code}): {output}")
-+                            .replace("{action}", &action.label())
++                            .replace("{action}", &gettext("Relocalize"))
 +                            .replace("{code}", &code.to_string())
 +                            .replace("{output}", &output),
 +                    )
@@ -4092,7 +622,7 @@ index fb9d5c392328367187bceed53d6124e226a95f8a..bbe58923fa09cb2b1f503acfa512abdc
          }
      }
  
-@@ -2534,9 +2797,11 @@ impl SimpleComponent for EnvironmentPage {
+@@ -2534,11 +2749,16 @@ impl SimpleComponent for EnvironmentPage {
                  .unwrap_or_else(passthrough_desc)
          };
          w.pt_row.set_subtitle(&pt_subtitle);
@@ -4101,40 +631,47 @@ index fb9d5c392328367187bceed53d6124e226a95f8a..bbe58923fa09cb2b1f503acfa512abdc
 +            read_roommap_summary(&configured_roommap_dir(|key| self.ctx.get(key)));
          w.roommap_row.set_subtitle(&roommap_sub);
 -        w.roommap_btn.set_sensitive(has_map && !self.setup_running);
+-        let (has_setup, setup_sub) = read_roomsetup_summary();
+-        w.setup_btn.set_sensitive(self.status.is_some() && has_map && !self.setup_running);
 +        w.roommap_btn
-+            .set_sensitive(has_map && !self.setup_running && self.roommap_running.is_none());
-         let (has_setup, setup_sub) = read_roomsetup_summary();
-         w.setup_btn.set_sensitive(self.status.is_some() && has_map && !self.setup_running);
++            .set_sensitive(has_map && !self.setup_running && !self.roommap_running);
++        let (has_setup, setup_sub) =
++            read_roomsetup_summary(&configured_roommap_dir(|key| self.ctx.get(key)));
++        w.setup_btn.set_sensitive(
++            self.status.is_some() && has_map && !self.setup_running && !self.roommap_running,
++        );
          w.setup_btn.set_label(if self.setup_running {
-@@ -2554,6 +2819,27 @@ impl SimpleComponent for EnvironmentPage {
+             "Capturing..."
+         } else if has_setup {
+@@ -2554,6 +2774,27 @@ impl SimpleComponent for EnvironmentPage {
          } else {
              w.setup_row.set_subtitle(&setup_sub);
          }
-+        let can_run = has_map
-+            && self.status.is_some()
-+            && self.roommap_running.is_none()
-+            && !self.setup_running;
-+        w.roommap_setup_btn.set_sensitive(can_run);
-+        w.roommap_relocalize_btn.set_sensitive(can_run);
-+        if let Some(action) = self.roommap_running {
++        let can_relocalize =
++            has_map && self.status.is_some() && !self.roommap_running && !self.setup_running;
++        w.roommap_relocalize_btn.set_sensitive(can_relocalize);
++        if self.roommap_running {
 +            w.roommap_spinner.start();
 +            w.roommap_spinner.set_visible(true);
-+            w.roommap_controls_row
-+                .set_subtitle(&action.running_description());
++            w.roommap_controls_row.set_subtitle(&gettext(
++                "Look around the room while the saved map is recognized and applied.",
++            ));
 +        } else {
 +            w.roommap_spinner.stop();
 +            w.roommap_spinner.set_visible(false);
-+            let subtitle = self.roommap_result.clone().map(|(_, text)| text).unwrap_or_else(|| {
-+                gettext(
-+                    "While VR is running, set the play-area center and forward or recognize the saved room again.",
-+                )
-+            });
++            let subtitle = self
++                .roommap_result
++                .clone()
++                .map(|(_, text)| text)
++                .unwrap_or_else(|| {
++                    gettext("Look around the room while the saved map is recognized and applied.")
++                });
 +            w.roommap_controls_row.set_subtitle(&subtitle);
 +        }
      }
  }
  
-@@ -2795,6 +3081,79 @@ impl SimpleComponent for ControllersPage {
+@@ -2795,6 +3036,84 @@ impl SimpleComponent for ControllersPage {
      }
  }
  
@@ -4162,11 +699,11 @@ index fb9d5c392328367187bceed53d6124e226a95f8a..bbe58923fa09cb2b1f503acfa512abdc
 +    }
 +
 +    #[test]
-+    fn manual_commands_use_the_configured_paths_without_a_shell() {
++    fn commands_use_the_configured_paths_without_a_shell() {
 +        let (program, env) = configured_environment();
 +        let get = |key: &str| env.get(key).cloned();
 +        assert_eq!(
-+            roommap_command(RoomMapAction::SetCenter, get).unwrap(),
++            capture_roommap_command(get).unwrap(),
 +            RoomMapCommand {
 +                program: program.clone(),
 +                args: vec![
@@ -4181,7 +718,7 @@ index fb9d5c392328367187bceed53d6124e226a95f8a..bbe58923fa09cb2b1f503acfa512abdc
 +            }
 +        );
 +        assert_eq!(
-+            roommap_command(RoomMapAction::Relocalize, get).unwrap(),
++            relocalize_roommap_command(get).unwrap(),
 +            RoomMapCommand {
 +                program,
 +                args: vec![
@@ -4197,7 +734,7 @@ index fb9d5c392328367187bceed53d6124e226a95f8a..bbe58923fa09cb2b1f503acfa512abdc
 +    }
 +
 +    #[test]
-+    fn manual_commands_report_a_missing_configured_binary() {
++    fn commands_report_a_missing_configured_binary() {
 +        let missing = std::env::temp_dir()
 +            .join(format!("p3c-roommap-missing-{}", std::process::id()))
 +            .join("p3c-roommap");
@@ -4205,41 +742,32 @@ index fb9d5c392328367187bceed53d6124e226a95f8a..bbe58923fa09cb2b1f503acfa512abdc
 +            "PIMAX_ROOMMAP_BIN".into(),
 +            missing.to_string_lossy().into_owned(),
 +        )]);
-+        let error =
-+            roommap_command(RoomMapAction::Relocalize, |key| env.get(key).cloned()).unwrap_err();
-+        assert!(error.contains(&missing.to_string_lossy().into_owned()));
++        let get = |key: &str| env.get(key).cloned();
++        for error in [
++            capture_roommap_command(get).unwrap_err(),
++            relocalize_roommap_command(get).unwrap_err(),
++        ] {
++            assert!(error.contains(&missing.to_string_lossy().into_owned()));
++        }
 +    }
++
 +}
 +
  #[cfg(test)]
  mod lab_tests {
      use super::*;
-@@ -2919,6 +3278,16 @@ mod lab_tests {
+@@ -2919,6 +3238,14 @@ mod lab_tests {
                  _ => panic!("unexpected output while resetting Lab"),
              }
          }
 +
-+        for action in [RoomMapAction::SetCenter, RoomMapAction::Relocalize] {
-+            let (sender, receiver) = relm4::channel();
-+            let button = roommap_button(action, &sender);
-+            button.emit_clicked();
-+            match receiver.recv_sync().expect("missing button action") {
-+                EnvironmentMsg::RunRoomMap(actual) => assert_eq!(actual, action),
-+                other => panic!("unexpected message from room-map button: {other:?}"),
-+            }
-+        }
++        let (sender, receiver) = relm4::channel();
++        let button = relocalize_button(&sender);
++        button.emit_clicked();
++        assert!(matches!(
++            receiver.recv_sync().expect("missing button action"),
++            EnvironmentMsg::RelocalizeRoomMap
++        ));
      }
  
      #[test]
-@@ -2943,7 +3312,10 @@ mod lab_tests {
-     #[test]
-     fn every_experimental_option_is_managed() {
-         for key in LAB_OPTION_KEYS {
--            assert!(crate::ui::pimax_common::is_managed_key(key), "unmanaged Lab key: {key}");
-+            assert!(
-+                crate::ui::pimax_common::is_managed_key(key),
-+                "unmanaged Lab key: {key}"
-+            );
-         }
-         assert!(crate::ui::pimax_common::is_managed_key(
-             "CONSTELLATION_PRIOR_LOST_TIMEOUT_MS"

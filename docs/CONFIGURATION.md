@@ -69,7 +69,7 @@ Do **not** set `XRT_COMPOSITOR_DESIRED_MODE`.
 | `PIMAX_ROOMMAP_MIN_POINTS` | Minimum triangulated 3D points required to save/keep a room map | `100` |
 | `PIMAX_ROOMMAP_WAIT` | Seconds the Envision hook waits for a live `monado-service` pid in the head ring | `120` |
 | `PIMAX_ROOMMAP_BIN`, `_MAP`, `_CALIB` | Override `p3c-roommap` binary, map directory, or `calibration.json` path | Auto-resolved: `~/.local/bin/p3c-roommap` or `PATH`; `${XDG_DATA_HOME:-~/.local/share}/pimax-roommap/room`; `$XDG_RUNTIME_DIR/pimax-p3c/calibration.json` |
-| `PIMAX_ROOMMAP_WIDTH`, `_DEPTH` | Envision Set center explicit play-area size; both must be set together, or both `0` for automatic detection. Passed as `--width` / `--depth` | `0` (automatic) |
+| `PIMAX_ROOMMAP_WIDTH`, `_DEPTH` | Envision Floor & room center Capture explicit play-area size; both must be set together, or both `0` for automatic detection. Passed as `--width` / `--depth` | `0` (automatic) |
 | `PIMAX_SLAM` | Inside-out Basalt SLAM (`1` / `0`; auto-disabled with Lighthouse faceplate) | `1` |
 | `PIMAX_CAMERA_HZ` | Tracking camera sensor rate (`60` = 30 Hz SLAM + 30 Hz controller IR, `50` = 25 Hz each for 50 Hz mains anti-flicker) | `60` |
 | `PIMAX_LIGHTHOUSE` | Enable SteamVR Watchman tracking when a Lighthouse faceplate is attached (`1` / `0`) | `1` |

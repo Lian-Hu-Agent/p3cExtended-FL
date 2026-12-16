@@ -21,7 +21,7 @@ Basalt（`pimax_p3c` 用的 VIO）每次启动都会新建一个世界坐标系�
 
 - 已安装带 roommap 的包（`p3c-extended`，`/usr/bin/p3c-roommap`）或通过 `scripts/install.sh` 安装（`~/.local/bin/p3c-roommap`）。
 - Monado 的 `pimax_p3c` 带 `PIMAX_ANCHOR` 和 `PIMAX_ROOMMAP_FRAMES`（本仓库锁定的 Monado fork 已包含，本地修复见 `patches/local/monado/0002`）。
-- Envision 带房间地图钩子（本仓库锁定的 Envision fork 已包含；手动按钮和显式尺寸由本地 `envision/0010`–`0011` 提供）。
+- Envision 带房间地图钩子（本仓库锁定的 Envision fork 已包含；配置路径、手动重定位和显式尺寸由本地 `envision/0010`–`0011` 叠加在上游 Capture 上提供）。
 - 不需要手动准备标定文件：Monado 启动 SLAM 后会写出 `$XDG_RUNTIME_DIR/pimax-p3c/calibration.json`；也可以用 `--calib` 指定其他 JSON（格式见 `ROOM-MAP.md` 的 “Calibration JSON”，也接受 Basalt 的 `intrinsics` + `T_imu_cam`）。
 
 检查二进制：
@@ -170,12 +170,12 @@ p3c-roommap setup capture --map ~/.local/share/pimax-roommap/room \
 - `--apply` 写 `$XDG_RUNTIME_DIR/pimax-anchor.offset`
   （`setup_from_room * floor_shift * room_from_slam`）和 `$XDG_RUNTIME_DIR/pimax-stage-bounds`
 
-VR 运行时也可在 **Envision → 环境 → 房间与追踪** 中点击 **设置中心** 执行同样的采集，或点击
-**手动重定位** 执行 `live-apply --apply`。两者都会使用配置的 `PIMAX_ROOMMAP_BIN`、
-`PIMAX_ROOMMAP_MAP` 和 `PIMAX_ROOMMAP_CALIB`，在后台运行，并在 GUI 中显示进度和最终结果。
-**设置中心** 旁还提供可选的 **游玩区宽度/深度**：两者为 `0` 时自动检测；如果已知几何使自动
-安全推断失败，请测量实际无遮挡区域并同时填写两个值（0.3–50 米），等价于显式传入
-`--width W --depth D`。
+VR 运行时也可在 **Envision → 环境 → 房间与追踪** 中通过上游 **Floor & room center** 的
+**Capture** 执行同样的采集，或点击 **手动重定位** 执行 `live-apply --apply`。两者都会使用
+配置的 `PIMAX_ROOMMAP_BIN`、`PIMAX_ROOMMAP_MAP` 和 `PIMAX_ROOMMAP_CALIB`，在后台运行，
+并在 GUI 中显示进度和最终结果。**Capture** 旁还提供可选的 **游玩区宽度/深度**：两者为 `0`
+时自动检测；如果已知几何使自动安全推断失败，请测量实际无遮挡区域并同时填写两个值
+（0.3–50 米），等价于显式传入 `--width W --depth D`。
 
 如果自动推断报 `known obstacle lies inside the minimum 0.8 x 0.8 m play area`，说明初始矩形内
 存在持续观测到的几何，或评估区域只有最多 4 个未确认单元而为保护孤立物体予以保留。桌面等

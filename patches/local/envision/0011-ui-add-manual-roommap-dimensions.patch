@@ -1,886 +1,92 @@
-Add explicit play-area dimensions for manual room setup.
+Add explicit play-area dimensions for room setup Capture.
 
-Environment now exposes optional width and depth controls beside Set center. Zero keeps automatic free-space detection; positive values from 0.3 to 50 m must be supplied together and are passed to setup capture as --width/--depth. This provides a safe fallback when known map geometry prevents automatic inference without weakening obstacle checks. Includes command validation regressions and Chinese translations.
+Environment now exposes optional width and depth controls beside the upstream Floor & room center Capture. Zero keeps automatic free-space detection; positive values from 0.3 to 50 m must be supplied together and are passed to setup capture as --width/--depth. This provides a safe fallback when known map geometry prevents automatic inference without weakening obstacle checks. Includes command validation regressions and Chinese translations.
 
 diff --git a/po/envision.pot b/po/envision.pot
-index 38f77967d898298defd3ce323f3bb01afe83ff78..8de22554c5424a39b1b80358c8023493bf656261 100644
+index 4285819..97c289b 100644
 --- a/po/envision.pot
 +++ b/po/envision.pot
-@@ -8,7 +8,7 @@ msgid ""
- msgstr ""
- "Project-Id-Version: envision\n"
- "Report-Msgid-Bugs-To: \n"
--"POT-Creation-Date: 2026-12-14 13:57+0800\n"
-+"POT-Creation-Date: 2026-12-14 14:51+0800\n"
- "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
- "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
- "Language-Team: LANGUAGE <LL@li.org>\n"
-@@ -1590,12 +1590,12 @@ msgstr ""
- msgid "Build profile"
+@@ -2920,6 +2920,35 @@ msgid "{action} failed (exit {code}): {output}"
  msgstr ""
  
--#: src/ui/main_view.rs:264 src/ui/pimax_eye.rs:409 src/ui/pimax_pages.rs:2662
-+#: src/ui/main_view.rs:264 src/ui/pimax_eye.rs:409 src/ui/pimax_pages.rs:2720
- msgid "Stop"
- msgstr ""
  
--#: src/ui/main_view.rs:265 src/ui/pimax_pages.rs:2080
--#: src/ui/pimax_pages.rs:2666
-+#: src/ui/main_view.rs:265 src/ui/pimax_pages.rs:2110
-+#: src/ui/pimax_pages.rs:2724
- msgid "Start"
- msgstr ""
- 
-@@ -1868,7 +1868,7 @@ msgstr ""
- msgid "Calibration saved; restart the session to apply it."
- msgstr ""
- 
--#: src/ui/pimax_eye.rs:246 src/ui/pimax_eye.rs:815 src/ui/pimax_pages.rs:2643
-+#: src/ui/pimax_eye.rs:246 src/ui/pimax_eye.rs:815 src/ui/pimax_pages.rs:2701
- msgid "no output"
- msgstr ""
- 
-@@ -1990,11 +1990,11 @@ msgid ""
- "or smaller) without physically moving the lenses."
- msgstr ""
- 
--#: src/ui/pimax_eye.rs:513 src/ui/pimax_pages.rs:2837 src/ui/shell.rs:184
-+#: src/ui/pimax_eye.rs:513 src/ui/pimax_pages.rs:2895 src/ui/shell.rs:184
- msgid "Settings"
- msgstr ""
- 
--#: src/ui/pimax_eye.rs:515 src/ui/pimax_pages.rs:2839
-+#: src/ui/pimax_eye.rs:515 src/ui/pimax_pages.rs:2897
- msgid "Changes take effect on next start unless marked “Applies live”."
- msgstr ""
- 
-@@ -2803,287 +2803,316 @@ msgstr ""
- msgid "Room relocalized"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1819 src/ui/pimax_pages.rs:1823
-+#: src/ui/pimax_pages.rs:1815 src/ui/pimax_pages.rs:1822
++#: src/ui/pimax_pages.rs:1848 src/ui/pimax_pages.rs:1853
 +msgid "Play-area width and depth must be 0 (automatic) or between 0.3 and 50 m"
 +msgstr ""
 +
-+#: src/ui/pimax_pages.rs:1837 src/ui/pimax_pages.rs:1841
- #, rust-format
- msgid "Configured p3c-roommap binary not found: {path}"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1833
-+#: src/ui/pimax_pages.rs:1851
- msgid "p3c-roommap binary not found"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1900
-+#: src/ui/pimax_pages.rs:1877
++#: src/ui/pimax_pages.rs:1906
 +msgid ""
 +"Set both play-area width and depth, or leave both at 0 for automatic "
 +"detection"
 +msgstr ""
 +
-+#: src/ui/pimax_pages.rs:1930
- #, rust-format
- msgid "{keyframes} keyframes, {points} points"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1930 src/ui/pimax_pages.rs:1944
-+#: src/ui/pimax_pages.rs:1960 src/ui/pimax_pages.rs:1974
- msgid "Building map (60 s — look around)..."
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1933
-+#: src/ui/pimax_pages.rs:1963
- msgid ""
- "No saved map yet — builds automatically on next VR start (look around for 60 "
- "s)"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1939
-+#: src/ui/pimax_pages.rs:1969
- msgid "Saved map"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1943
-+#: src/ui/pimax_pages.rs:1973
- msgid "Relocalized"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1945
-+#: src/ui/pimax_pages.rs:1975
- msgid "Relocalizing..."
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1946
-+#: src/ui/pimax_pages.rs:1976
- msgid "Relocalization failed (restart or clear map)"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:1948
-+#: src/ui/pimax_pages.rs:1978
- #, rust-format
- msgid "{map} · {state}"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2064
-+#: src/ui/pimax_pages.rs:2094
- msgid "Passthrough"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2066
-+#: src/ui/pimax_pages.rs:2096
- msgid ""
- "See your physical surroundings using the headset's monochrome tracking "
- "cameras."
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2071
-+#: src/ui/pimax_pages.rs:2101
- msgid "Monochrome passthrough"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2076
-+#: src/ui/pimax_pages.rs:2106
- msgid ""
- "Opens a head-tracked stereo black-and-white camera overlay over any running "
- "VR app so you can see your keyboard or room without removing the headset."
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2096
-+#: src/ui/pimax_pages.rs:2126
- msgid "Double-tap passthrough"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2097
-+#: src/ui/pimax_pages.rs:2127
- msgid "Tap the side of the headset twice to toggle passthrough. Applies live"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2100
-+#: src/ui/pimax_pages.rs:2130
- msgid ""
- "Uses the headset's IMU to detect two firm taps (about 0.15–0.5 s apart) on "
- "the side of the shell to toggle passthrough anytime."
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2106
-+#: src/ui/pimax_pages.rs:2136
- msgid "Room & Tracking"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2108
-+#: src/ui/pimax_pages.rs:2138
- msgid ""
- "How the headset remembers your room center and tracks movement. Changes take "
- "effect on next start."
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2114
-+#: src/ui/pimax_pages.rs:2144
- msgid "Room map & relocalization"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2115
-+#: src/ui/pimax_pages.rs:2145
- msgid "Remember your floor height and room center across VR restarts"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2118
-+#: src/ui/pimax_pages.rs:2148
- msgid ""
- "First launch: put the headset on and look around the room for ~60 seconds "
- "while the map builds automatically. Every later launch recognizes your room "
- "and keeps your floor/center in the same spot."
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2124
-+#: src/ui/pimax_pages.rs:2154
- msgid "Saved room map"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2129
-+#: src/ui/pimax_pages.rs:2159
- msgid ""
- "Shows your saved visual room map used to restore floor height and room "
- "center. Clear it if you rearranged your room or want to rebuild from scratch "
- "on the next VR launch."
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2133
-+#: src/ui/pimax_pages.rs:2163
- msgid "Clear map"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2149
-+#: src/ui/pimax_pages.rs:2179
- msgid "Manual room controls"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2151 src/ui/pimax_pages.rs:2696
-+#: src/ui/pimax_pages.rs:2181 src/ui/pimax_pages.rs:2754
- msgid ""
- "While VR is running, set the play-area center and forward or recognize the "
- "saved room again."
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2156
-+#: src/ui/pimax_pages.rs:2186
- msgid ""
- "Set center runs p3c-roommap setup capture --apply: look around first, then "
- "stand still in the center and look straight ahead. Relocalize runs live-"
- "apply --apply using the saved map and room setup."
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2173
-+#: src/ui/pimax_pages.rs:2203
++#: src/ui/pimax_pages.rs:2240
 +msgid "Play-area width (m)"
 +msgstr ""
 +
-+#: src/ui/pimax_pages.rs:2204 src/ui/pimax_pages.rs:2218
-+msgid ""
-+"Set center: 0 = automatic detection; otherwise 0.3–50 m; set both dimensions"
++#: src/ui/pimax_pages.rs:2241 src/ui/pimax_pages.rs:2256
++msgid "Capture: 0 = automatic detection; otherwise 0.3–50 m; set both dimensions"
 +msgstr ""
 +
-+#: src/ui/pimax_pages.rs:2211 src/ui/pimax_pages.rs:2225
++#: src/ui/pimax_pages.rs:2249 src/ui/pimax_pages.rs:2264
 +msgid ""
 +"If automatic free-space detection fails, measure your clear play area and "
-+"set both width and depth. The explicit size is used only by Set center."
++"set both width and depth. The explicit size is used only by Capture."
 +msgstr ""
 +
-+#: src/ui/pimax_pages.rs:2217
++#: src/ui/pimax_pages.rs:2255
 +msgid "Play-area depth (m)"
 +msgstr ""
 +
-+#: src/ui/pimax_pages.rs:2231
++
+ #: src/ui/pimax_pages.rs:1941
  msgid "Inside-out tracking (SLAM)"
  msgstr ""
- 
--#: src/ui/pimax_pages.rs:2174
-+#: src/ui/pimax_pages.rs:2232
- msgid ""
- "Uses the headset cameras (turns off automatically if a lighthouse faceplate "
- "is attached)"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2177
-+#: src/ui/pimax_pages.rs:2235
- msgid ""
- "Tracks head position visually using the 4 cameras. Requires normal room "
- "lighting or an IR illuminator so the cameras can see room features."
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2194
-+#: src/ui/pimax_pages.rs:2252
- msgid "Tracking camera rate"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2195
-+#: src/ui/pimax_pages.rs:2253
- msgid ""
- "Total sensor rate split 50/50 between HMD SLAM and controller IR tracking"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2198
-+#: src/ui/pimax_pages.rs:2256
- msgid ""
- "60 Hz gives 20% faster optical updates for both head and controller "
- "tracking. Switch to 50 Hz if indoor AC lighting causes brightness banding in "
- "passthrough or SLAM (restart Monado to apply)."
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2203
-+#: src/ui/pimax_pages.rs:2261
- msgid "Lighthouse faceplate"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2204
-+#: src/ui/pimax_pages.rs:2262
- msgid "Use SteamVR base stations when a lighthouse faceplate is attached"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2207
-+#: src/ui/pimax_pages.rs:2265
- msgid ""
- "Enables SteamVR Watchman tracking when using a Lighthouse faceplate instead "
- "of inside-out camera tracking."
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2543
-+#: src/ui/pimax_pages.rs:2601
- #, rust-format
- msgid "Passthrough exited ({status})"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2551
-+#: src/ui/pimax_pages.rs:2609
- #, rust-format
- msgid "Passthrough error: {error}"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2570
-+#: src/ui/pimax_pages.rs:2628
- #, rust-format
- msgid "{path} not found"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2579
-+#: src/ui/pimax_pages.rs:2637
- #, rust-format
- msgid "Failed to start passthrough: {error}"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2646
-+#: src/ui/pimax_pages.rs:2704
- #, rust-format
- msgid "{action} failed (exit {code}): {output}"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2671
-+#: src/ui/pimax_pages.rs:2729
- msgid "Passthrough active"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2789
-+#: src/ui/pimax_pages.rs:2847
- msgid "Connected"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2792
-+#: src/ui/pimax_pages.rs:2850
- #, rust-format
- msgid "Battery {percent}%"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2793 src/ui/pimax_pages.rs:2798
-+#: src/ui/pimax_pages.rs:2851 src/ui/pimax_pages.rs:2856
- msgid "Battery: Not reported"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2796
-+#: src/ui/pimax_pages.rs:2854
- msgid "Not connected"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2830
-+#: src/ui/pimax_pages.rs:2888
- msgid "Left controller"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2831
-+#: src/ui/pimax_pages.rs:2889
- msgid "Right controller"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2845
-+#: src/ui/pimax_pages.rs:2903
- msgid "Thumbstick dead zone (%)"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2846
-+#: src/ui/pimax_pages.rs:2904
- msgid "Ignores tiny stick drift near center (0 = off). Applies live"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2852
-+#: src/ui/pimax_pages.rs:2910
- msgid ""
- "Raise this slightly (e.g. 5–15%) if your character or menu cursor drifts "
- "when the thumbsticks are untouched."
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2861
-+#: src/ui/pimax_pages.rs:2919
- msgid ""
- "Scales controller vibration strength from 0% (muted) to 150% (boosted). "
- "Applies live while VR is running."
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2867
-+#: src/ui/pimax_pages.rs:2925
- msgid "Controller tracking"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2868
-+#: src/ui/pimax_pages.rs:2926
- msgid "Tracks controller LEDs with the headset cameras"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2871
-+#: src/ui/pimax_pages.rs:2929
- msgid ""
- "Inside-out controller ring LED tracking using the headset cameras. Turn off "
- "if you use SteamVR / Lighthouse controllers."
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2876
-+#: src/ui/pimax_pages.rs:2934
- msgid "Controller tracker"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2877
-+#: src/ui/pimax_pages.rs:2935
- msgid ""
- "Switch between Pimax Extended tuning and stock upstream Beyley constellation "
- "tracking"
- msgstr ""
- 
--#: src/ui/pimax_pages.rs:2880
-+#: src/ui/pimax_pages.rs:2938
- msgid ""
- "Pimax Extended adds anti-steal gates, 2-LED shape splitting, multi-camera "
- "rescue, coast-to-stop dead reckoning, and fixed IMU extrinsics. Upstream "
 diff --git a/po/zh_CN.po b/po/zh_CN.po
-index dc609b6b0ecdc09f34089414825627d7bf6ebb51..6dcb10e51a09dca07c416f1f6e81623173badb3a 100644
+index c4702fe..1bc71cc 100644
 --- a/po/zh_CN.po
 +++ b/po/zh_CN.po
-@@ -2,7 +2,7 @@ msgid ""
- msgstr ""
- "Project-Id-Version: envision\n"
- "Report-Msgid-Bugs-To: \n"
--"POT-Creation-Date: 2026-12-14 13:52+0800\n"
-+"POT-Creation-Date: 2026-12-14 14:51+0800\n"
- "PO-Revision-Date: 2026-12-09 02:30+0800\n"
- "Last-Translator: OpenClaw\n"
- "Language-Team: Simplified Chinese\n"
-@@ -1673,12 +1673,12 @@ msgstr "就绪"
- msgid "Build profile"
- msgstr "构建配置文件"
+@@ -3092,6 +3092,35 @@ msgid "{action} failed (exit {code}): {output}"
+ msgstr "{action}失败（退出码 {code}）：{output}"
  
--#: src/ui/main_view.rs:264 src/ui/pimax_eye.rs:409 src/ui/pimax_pages.rs:2662
-+#: src/ui/main_view.rs:264 src/ui/pimax_eye.rs:409 src/ui/pimax_pages.rs:2720
- msgid "Stop"
- msgstr "停止"
  
--#: src/ui/main_view.rs:265 src/ui/pimax_pages.rs:2080
--#: src/ui/pimax_pages.rs:2666
-+#: src/ui/main_view.rs:265 src/ui/pimax_pages.rs:2110
-+#: src/ui/pimax_pages.rs:2724
- msgid "Start"
- msgstr "启动"
- 
-@@ -1986,7 +1986,7 @@ msgstr "校准数据已保存；重启会话后即可应用（误差 {error}）
- msgid "Calibration saved; restart the session to apply it."
- msgstr "校准数据已保存；重启会话后即可应用。"
- 
--#: src/ui/pimax_eye.rs:246 src/ui/pimax_eye.rs:815 src/ui/pimax_pages.rs:2643
-+#: src/ui/pimax_eye.rs:246 src/ui/pimax_eye.rs:815 src/ui/pimax_pages.rs:2701
- msgid "no output"
- msgstr "无输出"
- 
-@@ -2116,11 +2116,11 @@ msgid ""
- "or smaller) without physically moving the lenses."
- msgstr "通过软件调整虚拟双眼间距（让物体看起来略大或略小），无需实际移动透镜。"
- 
--#: src/ui/pimax_eye.rs:513 src/ui/pimax_pages.rs:2837 src/ui/shell.rs:184
-+#: src/ui/pimax_eye.rs:513 src/ui/pimax_pages.rs:2895 src/ui/shell.rs:184
- msgid "Settings"
- msgstr "设置"
- 
--#: src/ui/pimax_eye.rs:515 src/ui/pimax_pages.rs:2839
-+#: src/ui/pimax_eye.rs:515 src/ui/pimax_pages.rs:2897
- msgid "Changes take effect on next start unless marked “Applies live”."
- msgstr "除非标注“即时生效”，否则更改将在下次启动时生效。"
- 
-@@ -2967,66 +2967,76 @@ msgstr "游玩区中心和朝向已更新"
- msgid "Room relocalized"
- msgstr "房间重定位完成"
- 
--#: src/ui/pimax_pages.rs:1819 src/ui/pimax_pages.rs:1823
-+#: src/ui/pimax_pages.rs:1815 src/ui/pimax_pages.rs:1822
++#: src/ui/pimax_pages.rs:1848 src/ui/pimax_pages.rs:1853
 +msgid "Play-area width and depth must be 0 (automatic) or between 0.3 and 50 m"
 +msgstr "游玩区宽度和深度必须为 0（自动检测）或介于 0.3–50 米"
 +
-+#: src/ui/pimax_pages.rs:1837 src/ui/pimax_pages.rs:1841
- #, rust-format
- msgid "Configured p3c-roommap binary not found: {path}"
- msgstr "找不到配置的 p3c-roommap 二进制：{path}"
- 
--#: src/ui/pimax_pages.rs:1833
-+#: src/ui/pimax_pages.rs:1851
- msgid "p3c-roommap binary not found"
- msgstr "找不到 p3c-roommap 二进制"
- 
--#: src/ui/pimax_pages.rs:1900
-+#: src/ui/pimax_pages.rs:1877
++#: src/ui/pimax_pages.rs:1906
 +msgid ""
 +"Set both play-area width and depth, or leave both at 0 for automatic "
 +"detection"
 +msgstr "请同时设置游玩区宽度和深度，或保持两者为 0 以自动检测"
 +
-+#: src/ui/pimax_pages.rs:1930
- #, rust-format
- msgid "{keyframes} keyframes, {points} points"
- msgstr "{keyframes} 个关键帧，{points} 个点"
- 
--#: src/ui/pimax_pages.rs:1930 src/ui/pimax_pages.rs:1944
-+#: src/ui/pimax_pages.rs:1960 src/ui/pimax_pages.rs:1974
- msgid "Building map (60 s — look around)..."
- msgstr "正在构建地图（60 秒——请环顾四周）..."
- 
--#: src/ui/pimax_pages.rs:1933
-+#: src/ui/pimax_pages.rs:1963
- msgid ""
- "No saved map yet — builds automatically on next VR start (look around for 60 "
- "s)"
- msgstr "尚无已保存的地图——下次启动 VR 时将自动构建（环顾四周 60 秒）"
- 
--#: src/ui/pimax_pages.rs:1939
-+#: src/ui/pimax_pages.rs:1969
- msgid "Saved map"
- msgstr "已保存的地图"
- 
--#: src/ui/pimax_pages.rs:1943
-+#: src/ui/pimax_pages.rs:1973
- msgid "Relocalized"
- msgstr "已重定位"
- 
--#: src/ui/pimax_pages.rs:1945
-+#: src/ui/pimax_pages.rs:1975
- msgid "Relocalizing..."
- msgstr "正在重定位..."
- 
--#: src/ui/pimax_pages.rs:1946
-+#: src/ui/pimax_pages.rs:1976
- msgid "Relocalization failed (restart or clear map)"
- msgstr "重定位失败（请重启或清除地图）"
- 
--#: src/ui/pimax_pages.rs:1948
-+#: src/ui/pimax_pages.rs:1978
- #, rust-format
- msgid "{map} · {state}"
- msgstr "{map} · {state}"
- 
--#: src/ui/pimax_pages.rs:2064
-+#: src/ui/pimax_pages.rs:2094
- msgid "Passthrough"
- msgstr "透视"
- 
--#: src/ui/pimax_pages.rs:2066
-+#: src/ui/pimax_pages.rs:2096
- msgid ""
- "See your physical surroundings using the headset's monochrome tracking "
- "cameras."
- msgstr "通过头显的黑白追踪摄像头查看现实周围环境。"
- 
--#: src/ui/pimax_pages.rs:2071
-+#: src/ui/pimax_pages.rs:2101
- msgid "Monochrome passthrough"
- msgstr "黑白透视"
- 
--#: src/ui/pimax_pages.rs:2076
-+#: src/ui/pimax_pages.rs:2106
- msgid ""
- "Opens a head-tracked stereo black-and-white camera overlay over any running "
- "VR app so you can see your keyboard or room without removing the headset."
-@@ -3034,15 +3044,15 @@ msgstr ""
- "在任何运行中的 VR 应用上叠加头部追踪的立体黑白摄像头画面，无需摘下头显即可查"
- "看键盘或房间。"
- 
--#: src/ui/pimax_pages.rs:2096
-+#: src/ui/pimax_pages.rs:2126
- msgid "Double-tap passthrough"
- msgstr "轻点两次切换透视"
- 
--#: src/ui/pimax_pages.rs:2097
-+#: src/ui/pimax_pages.rs:2127
- msgid "Tap the side of the headset twice to toggle passthrough. Applies live"
- msgstr "轻点头显侧面两次可切换透视。即时生效"
- 
--#: src/ui/pimax_pages.rs:2100
-+#: src/ui/pimax_pages.rs:2130
- msgid ""
- "Uses the headset's IMU to detect two firm taps (about 0.15–0.5 s apart) on "
- "the side of the shell to toggle passthrough anytime."
-@@ -3050,25 +3060,25 @@ msgstr ""
- "使用头显的 IMU 检测对外壳侧面的两次用力轻点（间隔约 0.15–0.5 秒），随时切换透"
- "视。"
- 
--#: src/ui/pimax_pages.rs:2106
-+#: src/ui/pimax_pages.rs:2136
- msgid "Room & Tracking"
- msgstr "房间与追踪"
- 
--#: src/ui/pimax_pages.rs:2108
-+#: src/ui/pimax_pages.rs:2138
- msgid ""
- "How the headset remembers your room center and tracks movement. Changes take "
- "effect on next start."
- msgstr "控制头显如何记住房间中心并追踪移动。更改将在下次启动时生效。"
- 
--#: src/ui/pimax_pages.rs:2114
-+#: src/ui/pimax_pages.rs:2144
- msgid "Room map & relocalization"
- msgstr "房间地图与重定位"
- 
--#: src/ui/pimax_pages.rs:2115
-+#: src/ui/pimax_pages.rs:2145
- msgid "Remember your floor height and room center across VR restarts"
- msgstr "在 VR 重启后记住地面高度和房间中心"
- 
--#: src/ui/pimax_pages.rs:2118
-+#: src/ui/pimax_pages.rs:2148
- msgid ""
- "First launch: put the headset on and look around the room for ~60 seconds "
- "while the map builds automatically. Every later launch recognizes your room "
-@@ -3077,11 +3087,11 @@ msgstr ""
- "首次启动：戴上头显并环顾房间约 60 秒，系统会自动构建地图。之后每次启动都会识"
- "别您的房间，并将地面和中心保持在原位置。"
- 
--#: src/ui/pimax_pages.rs:2124
-+#: src/ui/pimax_pages.rs:2154
- msgid "Saved room map"
- msgstr "已保存的房间地图"
- 
--#: src/ui/pimax_pages.rs:2129
-+#: src/ui/pimax_pages.rs:2159
- msgid ""
- "Shows your saved visual room map used to restore floor height and room "
- "center. Clear it if you rearranged your room or want to rebuild from scratch "
-@@ -3090,40 +3100,61 @@ msgstr ""
- "显示用于恢复地面高度和房间中心的已保存视觉地图。如果重新布置了房间，或想在下"
- "次启动 VR 时从头重新构建，请清除地图。"
- 
--#: src/ui/pimax_pages.rs:2133
-+#: src/ui/pimax_pages.rs:2163
- msgid "Clear map"
- msgstr "清除地图"
- 
--#: src/ui/pimax_pages.rs:2149
-+#: src/ui/pimax_pages.rs:2179
- msgid "Manual room controls"
- msgstr "手动房间设置"
- 
--#: src/ui/pimax_pages.rs:2151 src/ui/pimax_pages.rs:2696
-+#: src/ui/pimax_pages.rs:2181 src/ui/pimax_pages.rs:2754
- msgid ""
- "While VR is running, set the play-area center and forward or recognize the "
- "saved room again."
- msgstr "VR 运行时，可设置游玩区中心和朝向，或重新识别已保存的房间。"
- 
--#: src/ui/pimax_pages.rs:2156
-+#: src/ui/pimax_pages.rs:2186
- msgid ""
- "Set center runs p3c-roommap setup capture --apply: look around first, then "
- "stand still in the center and look straight ahead. Relocalize runs live-"
- "apply --apply using the saved map and room setup."
- msgstr ""
--"“设置中心”运行 p3c-roommap setup capture --apply：先环顾房间，再在中央站定并直"
--"视前方。“手动重定位”使用已保存的地图和房间设置运行 live-apply --apply。"
-+"“设置中心”运行 p3c-roommap setup capture --apply：先环顾房间，再在中央站定并"
-+"直视前方。“手动重定位”使用已保存的地图和房间设置运行 live-apply --apply。"
-+
-+#: src/ui/pimax_pages.rs:2203
++#: src/ui/pimax_pages.rs:2240
 +msgid "Play-area width (m)"
 +msgstr "游玩区宽度（米）"
 +
-+#: src/ui/pimax_pages.rs:2204 src/ui/pimax_pages.rs:2218
-+msgid ""
-+"Set center: 0 = automatic detection; otherwise 0.3–50 m; set both dimensions"
-+msgstr "设置中心：0 = 自动检测；否则为 0.3–50 米；需同时设置两边"
++#: src/ui/pimax_pages.rs:2241 src/ui/pimax_pages.rs:2256
++msgid "Capture: 0 = automatic detection; otherwise 0.3–50 m; set both dimensions"
++msgstr "捕获：0 = 自动检测；否则为 0.3–50 米；需同时设置两边"
 +
-+#: src/ui/pimax_pages.rs:2211 src/ui/pimax_pages.rs:2225
++#: src/ui/pimax_pages.rs:2249 src/ui/pimax_pages.rs:2264
 +msgid ""
 +"If automatic free-space detection fails, measure your clear play area and "
-+"set both width and depth. The explicit size is used only by Set center."
-+msgstr ""
-+"自动空闲区域检测失败时，请测量无遮挡的游玩区域并同时设置宽度和深度。显式尺寸"
-+"仅用于“设置中心”。"
- 
--#: src/ui/pimax_pages.rs:2173
-+#: src/ui/pimax_pages.rs:2217
++"set both width and depth. The explicit size is used only by Capture."
++msgstr "自动空闲区域检测失败时，请测量无遮挡的游玩区域并同时设置宽度和深度。显式尺寸仅用于“捕获”。"
++
++#: src/ui/pimax_pages.rs:2255
 +msgid "Play-area depth (m)"
 +msgstr "游玩区深度（米）"
 +
-+#: src/ui/pimax_pages.rs:2231
++
+ #: src/ui/pimax_pages.rs:1941
  msgid "Inside-out tracking (SLAM)"
  msgstr "内向外追踪（SLAM）"
- 
--#: src/ui/pimax_pages.rs:2174
-+#: src/ui/pimax_pages.rs:2232
- msgid ""
- "Uses the headset cameras (turns off automatically if a lighthouse faceplate "
- "is attached)"
- msgstr "使用头显摄像头（安装 Lighthouse 面板时自动关闭）"
- 
--#: src/ui/pimax_pages.rs:2177
-+#: src/ui/pimax_pages.rs:2235
- msgid ""
- "Tracks head position visually using the 4 cameras. Requires normal room "
- "lighting or an IR illuminator so the cameras can see room features."
-@@ -3131,16 +3162,16 @@ msgstr ""
- "使用 4 个摄像头以视觉方式追踪头部位置。需要正常室内照明或红外补光，以便摄像头"
- "识别房间特征。"
- 
--#: src/ui/pimax_pages.rs:2194
-+#: src/ui/pimax_pages.rs:2252
- msgid "Tracking camera rate"
- msgstr "追踪摄像头帧率"
- 
--#: src/ui/pimax_pages.rs:2195
-+#: src/ui/pimax_pages.rs:2253
- msgid ""
- "Total sensor rate split 50/50 between HMD SLAM and controller IR tracking"
- msgstr "传感器总帧率按 50/50 分配给 HMD SLAM 与手柄红外追踪"
- 
--#: src/ui/pimax_pages.rs:2198
-+#: src/ui/pimax_pages.rs:2256
- msgid ""
- "60 Hz gives 20% faster optical updates for both head and controller "
- "tracking. Switch to 50 Hz if indoor AC lighting causes brightness banding in "
-@@ -3149,104 +3180,104 @@ msgstr ""
- "60 Hz 可让头部和手柄追踪的光学更新速度提高 20%。如果室内交流电照明导致透视或 "
- "SLAM 出现亮度条纹，请切换到 50 Hz（重启 Monado 后生效）。"
- 
--#: src/ui/pimax_pages.rs:2203
-+#: src/ui/pimax_pages.rs:2261
- msgid "Lighthouse faceplate"
- msgstr "Lighthouse 面板"
- 
--#: src/ui/pimax_pages.rs:2204
-+#: src/ui/pimax_pages.rs:2262
- msgid "Use SteamVR base stations when a lighthouse faceplate is attached"
- msgstr "安装 Lighthouse 面板时使用 SteamVR 基站"
- 
--#: src/ui/pimax_pages.rs:2207
-+#: src/ui/pimax_pages.rs:2265
- msgid ""
- "Enables SteamVR Watchman tracking when using a Lighthouse faceplate instead "
- "of inside-out camera tracking."
- msgstr ""
- "使用 Lighthouse 面板而非内向外摄像头追踪时，启用 SteamVR Watchman 追踪。"
- 
--#: src/ui/pimax_pages.rs:2543
-+#: src/ui/pimax_pages.rs:2601
- #, rust-format
- msgid "Passthrough exited ({status})"
- msgstr "透视已退出（{status}）"
- 
--#: src/ui/pimax_pages.rs:2551
-+#: src/ui/pimax_pages.rs:2609
- #, rust-format
- msgid "Passthrough error: {error}"
- msgstr "透视错误：{error}"
- 
--#: src/ui/pimax_pages.rs:2570
-+#: src/ui/pimax_pages.rs:2628
- #, rust-format
- msgid "{path} not found"
- msgstr "未找到 {path}"
- 
--#: src/ui/pimax_pages.rs:2579
-+#: src/ui/pimax_pages.rs:2637
- #, rust-format
- msgid "Failed to start passthrough: {error}"
- msgstr "无法启动透视：{error}"
- 
--#: src/ui/pimax_pages.rs:2646
-+#: src/ui/pimax_pages.rs:2704
- #, rust-format
- msgid "{action} failed (exit {code}): {output}"
- msgstr "{action}失败（退出码 {code}）：{output}"
- 
--#: src/ui/pimax_pages.rs:2671
-+#: src/ui/pimax_pages.rs:2729
- msgid "Passthrough active"
- msgstr "透视已启用"
- 
--#: src/ui/pimax_pages.rs:2789
-+#: src/ui/pimax_pages.rs:2847
- msgid "Connected"
- msgstr "已连接"
- 
--#: src/ui/pimax_pages.rs:2792
-+#: src/ui/pimax_pages.rs:2850
- #, rust-format
- msgid "Battery {percent}%"
- msgstr "电量 {percent}%"
- 
--#: src/ui/pimax_pages.rs:2793 src/ui/pimax_pages.rs:2798
-+#: src/ui/pimax_pages.rs:2851 src/ui/pimax_pages.rs:2856
- msgid "Battery: Not reported"
- msgstr "电量：未报告"
- 
--#: src/ui/pimax_pages.rs:2796
-+#: src/ui/pimax_pages.rs:2854
- msgid "Not connected"
- msgstr "未连接"
- 
--#: src/ui/pimax_pages.rs:2830
-+#: src/ui/pimax_pages.rs:2888
- msgid "Left controller"
- msgstr "左手柄"
- 
--#: src/ui/pimax_pages.rs:2831
-+#: src/ui/pimax_pages.rs:2889
- msgid "Right controller"
- msgstr "右手柄"
- 
--#: src/ui/pimax_pages.rs:2845
-+#: src/ui/pimax_pages.rs:2903
- msgid "Thumbstick dead zone (%)"
- msgstr "摇杆死区（%）"
- 
--#: src/ui/pimax_pages.rs:2846
-+#: src/ui/pimax_pages.rs:2904
- msgid "Ignores tiny stick drift near center (0 = off). Applies live"
- msgstr "忽略摇杆中心附近的轻微漂移（0 = 关闭）。即时生效"
- 
--#: src/ui/pimax_pages.rs:2852
-+#: src/ui/pimax_pages.rs:2910
- msgid ""
- "Raise this slightly (e.g. 5–15%) if your character or menu cursor drifts "
- "when the thumbsticks are untouched."
- msgstr "如果未触碰摇杆时角色或菜单光标仍会漂移，请稍微调高此值（例如 5–15%）。"
- 
--#: src/ui/pimax_pages.rs:2861
-+#: src/ui/pimax_pages.rs:2919
- msgid ""
- "Scales controller vibration strength from 0% (muted) to 150% (boosted). "
- "Applies live while VR is running."
- msgstr "将手柄振动强度调整为 0%（静音）至 150%（增强）。VR 运行时即时生效。"
- 
--#: src/ui/pimax_pages.rs:2867
-+#: src/ui/pimax_pages.rs:2925
- msgid "Controller tracking"
- msgstr "手柄追踪"
- 
--#: src/ui/pimax_pages.rs:2868
-+#: src/ui/pimax_pages.rs:2926
- msgid "Tracks controller LEDs with the headset cameras"
- msgstr "使用头显摄像头追踪手柄 LED"
- 
--#: src/ui/pimax_pages.rs:2871
-+#: src/ui/pimax_pages.rs:2929
- msgid ""
- "Inside-out controller ring LED tracking using the headset cameras. Turn off "
- "if you use SteamVR / Lighthouse controllers."
-@@ -3254,17 +3285,17 @@ msgstr ""
- "使用头显摄像头进行手柄圆环 LED 的内向外追踪。若使用 SteamVR / Lighthouse 手"
- "柄，请关闭此功能。"
- 
--#: src/ui/pimax_pages.rs:2876
-+#: src/ui/pimax_pages.rs:2934
- msgid "Controller tracker"
- msgstr "手柄追踪器"
- 
--#: src/ui/pimax_pages.rs:2877
-+#: src/ui/pimax_pages.rs:2935
- msgid ""
- "Switch between Pimax Extended tuning and stock upstream Beyley constellation "
- "tracking"
- msgstr "在 Pimax Extended 调校与上游 Beyley 原版 Constellation 追踪之间切换"
- 
--#: src/ui/pimax_pages.rs:2880
-+#: src/ui/pimax_pages.rs:2938
- msgid ""
- "Pimax Extended adds anti-steal gates, 2-LED shape splitting, multi-camera "
- "rescue, coast-to-stop dead reckoning, and fixed IMU extrinsics. Upstream "
 diff --git a/src/ui/pimax_pages.rs b/src/ui/pimax_pages.rs
-index bbe58923fa09cb2b1f503acfa512abdcac25af54..7b58427c8a2023b55dee1ce1dbd97ba93a5f9c75 100644
+index 8ea7435..a3e3a20 100644
 --- a/src/ui/pimax_pages.rs
 +++ b/src/ui/pimax_pages.rs
-@@ -1816,6 +1816,24 @@ fn find_roommap_binary(name: &str) -> Option<String> {
+@@ -1777,6 +1777,24 @@ fn find_roommap_binary(name: &str) -> Option<String> {
      })
  }
  
@@ -902,130 +108,163 @@ index bbe58923fa09cb2b1f503acfa512abdcac25af54..7b58427c8a2023b55dee1ce1dbd97ba9
 +    Ok(value)
 +}
 +
- fn roommap_command<F>(action: RoomMapAction, get: F) -> Result<RoomMapCommand, String>
+ fn roommap_base_command<F>(subcommand: &[&str], get: F) -> Result<RoomMapCommand, String>
  where
      F: Fn(&str) -> Option<String>,
-@@ -1859,13 +1877,25 @@ where
+@@ -1816,7 +1834,7 @@ where
          .iter()
          .map(|part| (*part).to_string())
          .collect::<Vec<_>>();
--    args.extend([
--        "--map".into(),
--        map,
--        "--calib".into(),
--        calib,
--        "--apply".into(),
--    ]);
+-    args.extend(["--map".into(), map, "--calib".into(), calib, "--apply".into()]);
 +    args.extend(["--map".into(), map, "--calib".into(), calib]);
-+    if action == RoomMapAction::SetCenter {
-+        let width = roommap_dimension(get("PIMAX_ROOMMAP_WIDTH"))?;
-+        let depth = roommap_dimension(get("PIMAX_ROOMMAP_DEPTH"))?;
-+        if (width == 0.0) != (depth == 0.0) {
-+            return Err(gettext(
-+                "Set both play-area width and depth, or leave both at 0 for automatic detection",
-+            ));
-+        }
-+        if width > 0.0 {
-+            args.extend([
-+                "--width".into(),
-+                width.to_string(),
-+                "--depth".into(),
-+                depth.to_string(),
-+            ]);
-+        }
-+    }
-+    args.push("--apply".into());
      Ok(RoomMapCommand { program, args })
  }
  
-@@ -2239,6 +2269,34 @@ impl SimpleComponent for EnvironmentPage {
-         roommap_controls_row.add_suffix(&roommap_relocalize_btn);
-         roommap_controls_row.add_suffix(&roommap_setup_btn);
-         room_group.add(&roommap_controls_row);
+@@ -1824,14 +1842,33 @@ fn capture_roommap_command<F>(get: F) -> Result<RoomMapCommand, String>
+ where
+     F: Fn(&str) -> Option<String>,
+ {
+-    roommap_base_command(&["setup", "capture"], get)
++    let mut command = roommap_base_command(&["setup", "capture"], &get)?;
++    let width = roommap_dimension(get("PIMAX_ROOMMAP_WIDTH"))?;
++    let depth = roommap_dimension(get("PIMAX_ROOMMAP_DEPTH"))?;
++    if (width == 0.0) != (depth == 0.0) {
++        return Err(gettext(
++            "Set both play-area width and depth, or leave both at 0 for automatic detection",
++        ));
++    }
++    if width > 0.0 {
++        command.args.extend([
++            "--width".into(),
++            width.to_string(),
++            "--depth".into(),
++            depth.to_string(),
++        ]);
++    }
++    command.args.push("--apply".into());
++    Ok(command)
+ }
+ 
+ fn relocalize_roommap_command<F>(get: F) -> Result<RoomMapCommand, String>
+ where
+     F: Fn(&str) -> Option<String>,
+ {
+-    roommap_base_command(&["live-apply"], get)
++    let mut command = roommap_base_command(&["live-apply"], get)?;
++    command.args.push("--apply".into());
++    Ok(command)
+ }
+ 
+ fn relocalize_button(sender: &relm4::Sender<EnvironmentMsg>) -> gtk::Button {
+@@ -2165,6 +2202,30 @@ impl SimpleComponent for EnvironmentPage {
+         });
+         setup_row.add_suffix(&setup_btn);
+         room_group.add(&setup_row);
 +        room_group.add(&with_tooltip(
 +            ctx.num_row(
 +                "PIMAX_ROOMMAP_WIDTH",
 +                &gettext("Play-area width (m)"),
-+                &gettext("Set center: 0 = automatic detection; otherwise 0.3–50 m; set both dimensions"),
++                &gettext("Capture: 0 = automatic detection; otherwise 0.3\u{2013}50 m; set both dimensions"),
 +                0.0,
 +                0.0,
 +                50.0,
 +                0.1,
 +            ),
-+            &gettext(
-+                "If automatic free-space detection fails, measure your clear play area and set both width and depth. The explicit size is used only by Set center.",
-+            ),
++            &gettext("If automatic free-space detection fails, measure your clear play area and set both width and depth. The explicit size is used only by Capture."),
 +        ));
 +        room_group.add(&with_tooltip(
 +            ctx.num_row(
 +                "PIMAX_ROOMMAP_DEPTH",
 +                &gettext("Play-area depth (m)"),
-+                &gettext("Set center: 0 = automatic detection; otherwise 0.3–50 m; set both dimensions"),
++                &gettext("Capture: 0 = automatic detection; otherwise 0.3\u{2013}50 m; set both dimensions"),
 +                0.0,
 +                0.0,
 +                50.0,
 +                0.1,
 +            ),
-+            &gettext(
-+                "If automatic free-space detection fails, measure your clear play area and set both width and depth. The explicit size is used only by Set center.",
-+            ),
++            &gettext("If automatic free-space detection fails, measure your clear play area and set both width and depth. The explicit size is used only by Capture."),
 +        ));
          room_group.add(&with_tooltip(
-             ctx.explicit_bool_row(
-                 "PIMAX_SLAM",
-@@ -3139,6 +3197,55 @@ mod roommap_tests {
-         );
+             ctx.num_row(
+                 "PIMAX_ROOMMAP_MIN_POINTS",
+@@ -3112,6 +3173,80 @@ mod roommap_tests {
+         }
      }
  
 +    #[test]
-+    fn set_center_passes_explicit_safe_dimensions() {
++    fn capture_uses_explicit_dimensions_only_when_both_are_set() {
 +        let (program, mut env) = configured_environment();
 +        env.insert("PIMAX_ROOMMAP_WIDTH".into(), "1.7".into());
 +        env.insert("PIMAX_ROOMMAP_DEPTH".into(), "2.3".into());
-+        let command =
-+            roommap_command(RoomMapAction::SetCenter, |key| env.get(key).cloned()).unwrap();
-+        assert_eq!(command.program, program);
-+        assert!(command.args.ends_with(&[
-+            "--width".into(),
-+            "1.7".into(),
-+            "--depth".into(),
-+            "2.3".into(),
-+            "--apply".into(),
-+        ]));
-+    }
++        let get = |key: &str| env.get(key).cloned();
++        assert_eq!(
++            capture_roommap_command(get).unwrap(),
++            RoomMapCommand {
++                program,
++                args: vec![
++                    "setup".into(),
++                    "capture".into(),
++                    "--map".into(),
++                    "/tmp/map with spaces/room".into(),
++                    "--calib".into(),
++                    "/tmp/calibration with spaces.json".into(),
++                    "--width".into(),
++                    "1.7".into(),
++                    "--depth".into(),
++                    "2.3".into(),
++                    "--apply".into(),
++                ],
++            }
++        );
 +
-+    #[test]
-+    fn set_center_validates_dimension_pairs_and_ranges() {
-+        let (_, mut env) = configured_environment();
 +        for (width, depth) in [
-+            (Some("1.5"), None),
-+            (Some("0"), Some("2.0")),
-+            (Some("0.2"), Some("2.0")),
-+            (Some("NaN"), Some("2.0")),
++            (Some("1.7"), None),
++            (None, Some("2.3")),
++            (Some("0"), Some("2.3")),
++            (Some("2.3"), Some("0")),
++            (Some("0.2"), Some("2.3")),
++            (Some("50.1"), Some("2.3")),
++            (Some("NaN"), Some("2.3")),
 +        ] {
++            let mut env = env.clone();
++            env.remove("PIMAX_ROOMMAP_WIDTH");
++            env.remove("PIMAX_ROOMMAP_DEPTH");
 +            if let Some(width) = width {
 +                env.insert("PIMAX_ROOMMAP_WIDTH".into(), width.into());
-+            } else {
-+                env.remove("PIMAX_ROOMMAP_WIDTH");
 +            }
 +            if let Some(depth) = depth {
 +                env.insert("PIMAX_ROOMMAP_DEPTH".into(), depth.into());
-+            } else {
-+                env.remove("PIMAX_ROOMMAP_DEPTH");
 +            }
 +            assert!(
-+                roommap_command(RoomMapAction::SetCenter, |key| env.get(key).cloned()).is_err()
++                capture_roommap_command(|key: &str| env.get(key).cloned()).is_err(),
++                "dimensions {width:?}/{depth:?} must be rejected"
 +            );
 +        }
-+        env.insert("PIMAX_ROOMMAP_WIDTH".into(), "not used".into());
-+        assert!(roommap_command(RoomMapAction::Relocalize, |key| env.get(key).cloned()).is_ok());
-+        env.insert("PIMAX_ROOMMAP_WIDTH".into(), "0".into());
-+        env.insert("PIMAX_ROOMMAP_DEPTH".into(), "0".into());
-+        let command =
-+            roommap_command(RoomMapAction::SetCenter, |key| env.get(key).cloned()).unwrap();
-+        assert!(!command.args.iter().any(|arg| arg == "--width"));
 +    }
 +
-     #[test]
-     fn manual_commands_report_a_missing_configured_binary() {
-         let missing = std::env::temp_dir()
++    #[test]
++    fn relocalize_ignores_play_area_dimensions() {
++        let (program, mut env) = configured_environment();
++        env.insert("PIMAX_ROOMMAP_WIDTH".into(), "not used".into());
++        env.insert("PIMAX_ROOMMAP_DEPTH".into(), "2.3".into());
++        let get = |key: &str| env.get(key).cloned();
++        assert_eq!(
++            relocalize_roommap_command(get).unwrap(),
++            RoomMapCommand {
++                program,
++                args: vec![
++                    "live-apply".into(),
++                    "--map".into(),
++                    "/tmp/map with spaces/room".into(),
++                    "--calib".into(),
++                    "/tmp/calibration with spaces.json".into(),
++                    "--apply".into(),
++                ],
++            }
++        );
++        assert!(capture_roommap_command(get).is_err());
++    }
++
+ }
+ 
+ #[cfg(test)]

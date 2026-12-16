@@ -63,7 +63,7 @@ Overview of **recently landed features** alongside **planned features not yet im
   - Upgraded stitching from single-camera cuts to 2-camera feathered border blending with per-camera exposure-matched tone curves.
 - **Room Map Enabled by Default (`scripts/install.sh`, `roommap/`)**:
   - `Anchor`, `FrameTap`, and Envision's room-map hook run automatically out of the box (`PIMAX_ROOMMAP=1`), exporting `calibration.json` atomically to `$XDG_RUNTIME_DIR/pimax-p3c/` and building `p3c-roommap` during `install.sh`.
-  - **Environment → Room & Tracking** provides background **Set center** (`setup capture --apply`) and **Relocalize** (`live-apply --apply`) buttons with progress/result feedback and configured path overrides (Envision `0010`). Optional width/depth inputs provide an explicit safe-area fallback when automatic inference fails (Envision `0011`).
+  - **Environment → Room & Tracking** uses the upstream **Floor & room center** **Capture** (`setup capture --apply`) with configured path overrides and optional width/depth inputs (Envision `0010`–`0011`), plus a local **Relocalize** (`live-apply --apply`) action with progress/result feedback; automatic inference remains the default and explicit width/depth provide a safe fallback (Envision `0011`).
 - **Envision UI Reorganization & Tooltips**:
   - Added dedicated **Environment** sidebar page (Passthrough, Double-tap, Room Map, Inside-out tracking, Lighthouse faceplate).
   - Unified On/Off dropdowns into switches, collapsed expert optical overrides, and added plain-English hover tooltips across settings.

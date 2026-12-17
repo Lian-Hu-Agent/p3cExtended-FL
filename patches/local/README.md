@@ -82,7 +82,13 @@ full-chain build after the series applied cleanly; no full CTest run was made
 for this audit change. `0021` applied cleanly after `0001–0020`; its five
 files matched the shared tree, `monado-service` rebuilt incrementally, the
 shared Pimax Rust suite passed **47/47**, and CTest `constellation|clock|inertial`
-passed **8/8** on the shared tree.
+passed **8/8** on the shared tree. A 2026-12-17 package-148 real-headset
+capture at `PIMAX_CAMERA_HZ=50` returned 919/919 valid head poses and produced
+Basalt bias parameters with the corrected signs. Controlled replay of the same
+real IMU/vision data over 251 stationary 40 ms visual intervals reduced the
+median orientation correction from 0.046185° to 0.011199° (75.75%) and the
+median position correction from 0.314474 to 0.196567 mm (37.49%). CTest
+`constellation|clock|inertial` passed **8/8** again after this capture.
 
 `0022` applied cleanly to the `0001–0021` chain base, and its five changed files
 matched the independently compiled chain source exactly. That chain build's

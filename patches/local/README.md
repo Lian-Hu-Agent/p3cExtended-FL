@@ -53,7 +53,8 @@ subsequent numbered fixes, applied in filename order on top of Monado commit
 | `0025-constellation-prioritize-reacquisition-over-stale-fallback.patch` | Discard the `0022` orientation-only fallback when the next IMU sample or the query is more than `CONSTELLATION_ORIENTATION_FALLBACK_GAP_MS` (default 250 ms; `0` disables) beyond its stamped time, so a controller that slept or an IMU stream that stalled cannot keep vetoing recovery with an unmeasured attitude. Give confirmed jumps inside the 6 cm other-controller exclusion radius the same `REACQUIRE_AGREE_DEG` fallback/trusted-prior exemption already used by `solve_steals_other_device`. Adds IMU-gap invalidation and corroborated/disagreeing confirmed-jump proximity regressions. |
 | `0026-constellation-bound-orientation-fallback-age.patch` | Bound the `0022` orientation fallback by the age of its last accepted optical anchor (`CONSTELLATION_ORIENTATION_FALLBACK_MAX_AGE_MS`, default 15 s; `0` disables). Continuous IMU samples still propagate the attitude but no longer keep an older optical anchor authoritative, so a long idle or occluded controller cannot veto optical re-acquisition forever. Adds a continuous-sample anchor-expiry regression; chain recovery passes 14 cases / 114 assertions and all 14 deterministic replays match `0025` byte-for-byte at the adopted 15 s default. |
 | `0027-controller-guard-unconfirmed-pose-jumps.patch` | Guard visible controller flights in two layers. While continuously tracked, an orientation-verified translation recovery more than twice the prior-gate maximum (90 cm at defaults) from a plausible fused prior must now pass the normal independent-exposure jump confirmation instead of bypassing it; re-acquisition after a real gap and a prior that has already flown beyond twice arm's reach keep their immediate position recovery. At the output boundary, raw pose steps over 20 cm or 1 rad no longer reseed the One-Euro filter immediately: the last stable pose is held until the same far pose persists for 20 ms, so inconsistent single-frame optical outliers cannot teleport the controller. Adds C++ regression coverage and updates the Rust pose-filter tests. |
-The complete `0001–0027` series applies in order to clean exports of
+| `0028-constellation-experimental-optimizations-master-switch.patch` | Add `CONSTELLATION_EXPERIMENTAL_OPTIMIZATIONS` (default `1`) to control independent default-on temporal hypotheses, few-point matching, independent rescue, orientation fallback, raw-peak recovery, P3P caching, prior-lost timeout and reset-pose hold, overriding legacy per-option `1` values. Options already managed by `CONSTELLATION_TRACKER_PROFILE` remain exclusively under that Pimax Extended/upstream choice; disabling the master does not select upstream. Default-off experiments keep independent environment controls. Adds default-on, explicitly disabled and profile-separation recovery coverage. |
+The complete `0001–0028` series applies in order to clean exports of
 the pin above. Each of `0015`, `0016` and `0017` was independently reviewed,
 built with the required service/replay/test targets, passed `constellation|clock`
 7/7, and reproduced its evaluated candidate byte-for-byte with the tuning
@@ -111,6 +112,9 @@ for the 43.8 s lockout case remains pending.
 `0026` applies cleanly after `0001–0025` and its two changed files match the compiled chain source. The chain recovery suite passes **14 cases / 114 assertions** (the new anchor-expiry assertion fails on the `0025` fusion). At the adopted 15 s bound, all 14 deterministic replay outputs stay byte-identical to `0025`; exploratory 5 s and 10 s bounds changed existing replays and introduced an additional IMU-inconsistent acceptance (`session-20261208-142921` device 1), so they were not adopted. The 2026-12-16 12:56 session log that motivated the patch has no `samples.ctdat`/`imu.csv`/`blobs.csv`, so real-headset A/B and capture replay remain pending.
 
 `0027` applies cleanly after `0001–0026` and its three changed files match the compiled chain source (SHA-256 `640ea5c8dbcc639582e09bb29f4f2c11dd88c80513e9f70d05cb5c7ed22f204b`). The chain recovery suite passes **15 cases / 120 assertions**; the new in-gate jump regression fails two assertions against the pre-`0027` tracker. Against `0026`, 9 of 14 deterministic replay outputs stay byte-identical and 5 change slightly (`session-20261208-132734`, `session-20261208-142102` and its dynamic-mask variant, and `session-rawpeak-20261208-170449` and its 1.2 s masked variant), with per-hand line/tick/gap deltas recorded in `追踪测试结果.md`. The Rust pose-filter tests pass **5/5** with unrelated FFI stubs, and `cargo check --offline -p drv-pimax-p3c --tests` passes. Driver/output scores are not part of the tracker replay CSV, so the visible-jump guard still needs real-headset A/B; the 2026-12-17 10:28 session has only a service log.
+
+`0028` applies cleanly in the complete `0001–0028` chain, whose eight changed files match the independently tested tree byte-for-byte. The replay-tree recovery suite passes **16 cases / 125 assertions** with defaults and **5/5 assertions** in a separate process with `CONSTELLATION_EXPERIMENTAL_OPTIMIZATIONS=0`, a legacy default-on option explicitly `1` and a default-off option explicitly `1`. The disabled case also verifies that the Pimax Extended profile remains selected. `cargo check --offline -p drv-pimax-p3c --tests` passes on the replay tree. This verifies the master-control and profile-separation paths, not a tracking-quality A/B; no real-headset comparison was run.
+
 ## Feature notes
 
 Patch identifiers in the historical notes below refer to the pre-consolidation
@@ -231,13 +235,14 @@ controls and UI fixes.
 | `0011` | Add optional play-area width/depth inputs beside the upstream Floor & room center Capture and pass them to `setup capture` as `--width`/`--depth`. Both zero preserves automatic detection; positive 0.3–50 m values must be supplied together, providing a safe fallback without weakening obstacle checks. Includes validation regressions and Chinese translations. |
 | `0012` | Finish Simplified Chinese coverage for the remaining UI strings: wrap the Pimax pages (room setup/Capture, room-map/SLAM options, controller buttons), optical-flow controls, gaze-steered VRS settings, room-map saved summary, Monado UI preference and profile name-placeholder in gettext, and refresh `envision.pot`/`zh_CN.po` with the changed Smart Smoothing wording (814 translated messages). |
 | `0013` | Remove the Environment page Lab menu, experimental rows, reset control, Lab-only bilingual state and UI tests. Keep experimental environment keys managed/audited and retain room-map GTK coverage. |
+| `0014` | Add “实验性追踪优化” below Controllers → Settings → Controller tracker. The default-on switch writes `CONSTELLATION_EXPERIMENTAL_OPTIMIZATIONS=0` when disabled and removes the override when re-enabled. It controls only independent default-on experiments through Monado `0028`; Pimax Extended-managed options remain under Controller tracker. Default-off experiments, individual values and the tracker profile stay independent. The same-thread GTK regression covers both switch transitions, value/profile preservation and the existing room-map action; managed-key registration and Simplified Chinese translations are included. |
 
-The final `0001–0013` series applies patch by patch on the pin above. Direct
+The final `0001–0014` series applies patch by patch on the pin above. Direct
 `cargo test --offline` passes 35/35 on the final tree, and the changed files match
-the independently applied chain byte-for-byte. The earlier `0001–0012` series
-passed 42/42 before its Lab-specific tests were removed. The Meson release build
-was not rerun for `0013`; `0012` had already passed `msgfmt --check` and retained
-that check on the final tree.
+the independently applied chain byte-for-byte. `msgfmt --check` passes with the
+new translations. The earlier `0001–0012` series passed 42/42 before its
+Lab-specific tests were removed. The Meson release build was not rerun for
+`0013`–`0014`.
 
 ### Slow path
 
@@ -254,6 +259,7 @@ option.
 
 | Option | Default | Area |
 |---|---|---|
+| `CONSTELLATION_EXPERIMENTAL_OPTIMIZATIONS` | 1 | master switch for independent default-on experiments; `0` overrides legacy per-option `1` values but never selects the upstream profile or overrides Pimax Extended-managed options; default-off experiments remain independently opt-in (0028; restart Monado) |
 | `CONSTELLATION_JUMP_IMU_DEG` | 60 | gyro veto angle |
 | `CONSTELLATION_JUMP_IMU_MAX_SIGMA_DEG` | 10 | both gyro vetoes skipped above this prior sigma |
 | `CONSTELLATION_PRIOR_LOST_TIMEOUT_MS` | 1000 | optical-fix gap before per-frame gate-sigma inflation starts (0010; 0 = off; +30°/s and +50cm/s after the boundary, veto ends only above the 10° rotation-sigma confidence bound) |

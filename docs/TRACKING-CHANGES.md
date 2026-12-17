@@ -338,6 +338,16 @@ single-purpose, troubleshooting-free counterparts under
 
 ---
 
+## Default-on experimental optimization master switch (local `monado/0028`, `envision/0014`, 2026-12-17)
+
+* **Independent control:** `CONSTELLATION_EXPERIMENTAL_OPTIMIZATIONS` defaults to `1`. Setting it to `0` disables only independent default-on temporal hypotheses, few-point matching, independent rescue, orientation fallback, raw-peak recovery, P3P caching, prior-lost timeout and reset-pose hold. It overrides legacy per-option `1` values; re-enabling restores normal individual `0`/`1` overrides after restart.
+* **Pimax Extended boundary:** options already managed by `CONSTELLATION_TRACKER_PROFILE` remain exclusively under that choice, including calibrated IMU, multiview, anti-steal, coast/dead-reckoning and output-filter paths. The experimental master never selects the upstream profile.
+* **Default-off boundary:** options including `CONSTELLATION_ASSOC_RADIUS_PX`, `CONSTELLATION_FAST_ICP_REFINE`, `CONSTELLATION_JUMP_IMU_COMPENSATE`, `CONSTELLATION_GAP_CLUSTER_PX`, `CONSTELLATION_GAP_IMU_SELECT`, `CONSTELLATION_RESCUE_UNCLAIMED` and `CONSTELLATION_DROPOUT_TRACE` do not pass through the master gate and remain independently opt-in.
+* **Envision:** “实验性追踪优化” is immediately below **Controllers → Settings → Controller tracker**. The switch defaults on, writes explicit `0` when disabled and removes the override when re-enabled. The GTK regression checks both transitions and confirms that individual, default-off and `CONSTELLATION_TRACKER_PROFILE=pimax` values are not rewritten. The new key is managed and audited, with Simplified Chinese catalog entries.
+* **Verification:** the full `0001–0028` Monado and `0001–0014` Envision chains apply to their pinned bases and match the tested files byte-for-byte. The replay-tree recovery suite passes **16 cases / 125 assertions** by default and **5/5 assertions** with the master disabled, conflicting per-option values present and the Pimax profile explicitly checked to remain active. Rust driver cargo check, Envision **35/35**, `msgfmt --check` and `git diff --check` pass. No real-headset A/B was performed for the master-switch control path.
+
+---
+
 ## Default-on raw-peak fallback and P3P cache (local `monado/0019`, `envision/0009`)
 
 * **Raw-peak fallback:** ordinary-search failures now use secondary raw IR observations by default, retaining the replay-selected threshold 75 and the existing acceptance guards. Explicit `CONSTELLATION_RAW_PEAK_FALLBACK=0` restores the previous opt-out behavior. The earlier raw-peak event comparison added 375 final accepts at threshold 75 with zero removals; real-headset coverage and jitter A/B remains pending.

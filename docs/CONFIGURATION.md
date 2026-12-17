@@ -88,6 +88,7 @@ Do **not** set `XRT_COMPOSITOR_DESIRED_MODE`.
 | `PIMAX_BTN_LEFT_PI`, `PIMAX_BTN_RIGHT_PI`, `PIMAX_BTN_LEFT_MENU`, `PIMAX_BTN_RIGHT_MENU` | Custom controller button actions: `none`, `screenshot`, `screenshot_double_tap`, `passthrough`, `passthrough_double_tap`, `panel_sleep`, `auto_ipd`, `mute_mic`, `mute_mic_double_tap` — **Applies live**. Right Pi defaults to `screenshot_double_tap`; the others default to `none`. Remapping Menu may break games that use it for pause | `none` except right Pi |
 | `PIMAX_MIC_SOURCE` | PulseAudio/PipeWire source toggled by the `mute_mic` controller action | `@DEFAULT_SOURCE@` |
 | `CONSTELLATION_TRACKER_PROFILE` | Controller tracker mode (`pimax` = Pimax Extended tuning, `upstream` / `stock` / `beyley` = upstream Beyley constellation defaults; case and surrounding whitespace are ignored) | `pimax` |
+| `CONSTELLATION_EXPERIMENTAL_OPTIMIZATIONS` | Master switch for independent default-on experiments: temporal hypotheses, few-point matching, independent rescue, orientation fallback, raw-peak recovery, P3P caching, prior-lost timeout and reset-pose hold. Options already managed by `CONSTELLATION_TRACKER_PROFILE` remain exclusively under that Pimax Extended/upstream choice. `0` wins over legacy per-option `1` values; re-enabling restores normal individual overrides. Default-off experiments remain independent; restart Monado | `1` |
 | `CONSTELLATION_TEMPORAL_HYPOTHESES` | Bounded IMU-carried optical candidate retries (`1` / `0`) | `1` |
 | `CONSTELLATION_FEW_POINT_PRIOR` | Covariance-gated 3–4 LED prior matches (`1` / `0`; `0` = legacy ratio-only behavior) | `1` |
 | `CONSTELLATION_DEEP_SEARCH_DELAY_MS` | Delay before deep search after shallow failures | `0 ms` |
@@ -120,6 +121,14 @@ disables fixed gyro calibration by default.
 
 Envision patch `0013` removes the Lab menu and its reset button. Existing
 experimental values remain in the configuration and retain their driver defaults.
+Patch `0014` adds **Experimental tracking optimizations** under **Controllers →
+Settings → Controller tracker**. It defaults on, writes `0` when disabled and
+removes the master override when re-enabled. It controls only independent
+default-on experiments; options already managed by Pimax Extended remain under
+**Controller tracker**. Default-off options such as
+`CONSTELLATION_ASSOC_RADIUS_PX`, `CONSTELLATION_FAST_ICP_REFINE`, `CONSTELLATION_JUMP_IMU_COMPENSATE`,
+`CONSTELLATION_GAP_CLUSTER_PX` and `CONSTELLATION_DROPOUT_TRACE` remain
+independent opt-in environment variables.
 
 Timeout inflation is gradual: only after the gap is strictly greater than the
 configured timeout does the driver add `+30°/s` rotation and `+50 cm/s` position

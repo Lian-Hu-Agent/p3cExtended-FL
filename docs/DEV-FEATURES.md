@@ -5,6 +5,11 @@ Overview of **recently landed features** alongside **planned features not yet im
 ---
 
 ## 1. Recently Landed
+- **Independent default-on experimental optimization master switch (local `monado/0028`, `envision/0014`)**:
+  - `CONSTELLATION_EXPERIMENTAL_OPTIMIZATIONS=0` disables independent default-on temporal hypotheses, few-point matching, independent rescue, orientation fallback, raw-peak recovery, P3P caching, prior-lost timeout and reset-pose hold. The master wins over legacy per-option `1` values; when enabled, individual options retain their existing overrides.
+  - Options already managed by `CONSTELLATION_TRACKER_PROFILE` remain exclusively under that Pimax Extended/upstream choice, including calibrated IMU, multiview, anti-steal, coast/dead-reckoning and output-filter paths. Disabling the experimental master does not select the upstream profile.
+  - Default-off experiments such as `CONSTELLATION_ASSOC_RADIUS_PX`, `CONSTELLATION_FAST_ICP_REFINE`, `CONSTELLATION_JUMP_IMU_COMPENSATE`, `CONSTELLATION_GAP_CLUSTER_PX` and `CONSTELLATION_DROPOUT_TRACE` are independent and can still be enabled with their own environment variables.
+  - Envision adds “实验性追踪优化” immediately below **Controllers → Settings → Controller tracker**. It defaults on, writes `0` when disabled and removes the override when re-enabled without rewriting individual, default-off or tracker-profile values. The full replay chains pass Envision **35/35**, Monado recovery **16 cases / 125 assertions**, and the disabled-master/profile-separation case **5/5 assertions**; Rust driver cargo check passes.
 - **Lab menu removal (local `envision/0013`)**:
   - Remove the Environment page's Lab expander, all 21 experimental option rows, the reset control and Lab-only bilingual UI state.
   - Keep the driver features, saved environment values and managed-key precedence/auditing intact. Retain room-map GTK coverage; the final `0001–0013` Envision chain passes 35/35 tests.
@@ -51,7 +56,7 @@ Overview of **recently landed features** alongside **planned features not yet im
   - Transient HID read errors no longer terminate the HMD/controller status threads. Retry waits 10 ms, logs at a bounded rate and reports recovery when reads succeed.
   - Controller buttons, stick, trigger and battery state are published even when IMU timestamp conversion is unavailable. Clean full-chain Rust 49/49 and shared-tree Rust 45/45 pass; fixed internal behavior, with no environment variable or Lab item.
 - **Pinned GitLab fork baselines plus local patch series**:
-  - `scripts/install.sh` checks out the fork commits recorded in `sources.lock`, then applies `patches/local/basalt/0001`, `patches/local/monado/0001–0027`, and `patches/local/envision/0001–0013` in filename order on managed `local-patches` branches. The local patch queues were **not** replaced by the forks; both layers are required to reconstruct the tested trees.
+  - `scripts/install.sh` checks out the fork commits recorded in `sources.lock`, then applies `patches/local/basalt/0001`, `patches/local/monado/0001–0028`, and `patches/local/envision/0001–0014` in filename order on managed `local-patches` branches. The local patch queues were **not** replaced by the forks; both layers are required to reconstruct the tested trees.
 - **Smart Smoothing Stage 1 (`XRT_SMART_SMOOTHING`)**:
   - Generic half-rate ATW reprojection pacer (`Off`, `Auto` with 6-frame engage / 45-frame disengage hysteresis, and `Always On (Half-Rate)` e.g. 45→90 Hz, 36→72 Hz, 60→120 Hz). Controls live in Envision's **Debug** tab.
   - Phase-locked `predict_display_time` stepping so intermediate ATW vsyncs never slip cadence.

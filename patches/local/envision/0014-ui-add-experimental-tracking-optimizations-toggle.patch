@@ -1,0 +1,180 @@
+Add the experimental tracking optimizations toggle.
+
+Add a single Experimental tracking optimizations switch below Controller tracker in Controllers > Settings. It defaults on, writes an explicit 0 when disabled and removes the override when re-enabled. It controls only independent default-on experiments; Pimax Extended-managed options remain under Controller tracker. Preserve individual, default-off and tracker-profile values, register the managed key and add Simplified Chinese translations.
+
+diff --git a/src/ui/pimax_common.rs b/src/ui/pimax_common.rs
+index c3a7eec..7c349c2 100644
+--- a/src/ui/pimax_common.rs
++++ b/src/ui/pimax_common.rs
+@@ -655,6 +655,7 @@ pub const EXPERIMENTAL_OPTION_KEYS: &[&str] = &[
+ /// Other environment variables the Pimax pages own. The generic Environment Variables list must not offer a
+ /// second editor for them: two editors for one value is how a leftover experiment silently cancels a GUI setting.
+ pub const MANAGED_KEYS: &[&str] = &[
++    "CONSTELLATION_EXPERIMENTAL_OPTIMIZATIONS",
+     "CONSTELLATION_TRACKER_PROFILE",
+     "PIMAX_AUDIO_INPUT",
+     "PIMAX_AUDIO_OUTPUT",
+@@ -794,5 +795,6 @@ mod managed_environment_tests {
+         for key in EXPERIMENTAL_OPTION_KEYS {
+             assert!(is_managed_key(key), "unmanaged experimental option: {key}");
+         }
++        assert!(is_managed_key("CONSTELLATION_EXPERIMENTAL_OPTIMIZATIONS"));
+     }
+ }
+
+diff --git a/src/ui/pimax_pages.rs b/src/ui/pimax_pages.rs
+index d01a01f..9c3a6b0 100644
+--- a/src/ui/pimax_pages.rs
++++ b/src/ui/pimax_pages.rs
+@@ -2513,6 +2513,15 @@ impl ControllerCard {
+     }
+ }
+ 
++fn experimental_optimizations_row(ctx: &Ctx) -> adw::SwitchRow {
++    ctx.bool_row(
++        "CONSTELLATION_EXPERIMENTAL_OPTIMIZATIONS",
++        &gettext("Experimental tracking optimizations"),
++        &gettext("Enable independent default-on experiments; Pimax Extended-managed tracking stays under Controller tracker"),
++        true,
++    )
++}
++
+ impl SimpleComponent for ControllersPage {
+     type Init = PimaxPageInit;
+     type Input = ControllersMsg;
+@@ -2592,6 +2601,10 @@ impl SimpleComponent for ControllersPage {
+             ),
+             &gettext("Pimax Extended adds anti-steal gates, 2-LED shape splitting, multi-camera rescue, coast-to-stop dead reckoning, and fixed IMU extrinsics. Upstream (Beyley stock) runs unmodified upstream constellation behaviour for A/B testing (restart Monado to apply)."),
+         ));
++        g.add(&with_tooltip(
++            experimental_optimizations_row(&ctx),
++            &gettext("Controls independent default-on experiments: temporal hypotheses, few-point matching, rescue, orientation fallback, raw-peak recovery, P3P caching, prior-lost timeout and reset-pose hold. Options already managed by Pimax Extended remain under Controller tracker. Default-off experiments use their own environment variables. Restart Monado to apply."),
++        ));
+         content.append(&g);
+ 
+         let bg = group(
+@@ -2803,7 +2816,7 @@ mod roommap_tests {
+     }
+ 
+     #[test]
+-    fn relocalize_button_emits_action() {
++    fn gtk_rows_emit_actions_and_preserve_experimental_options() {
+         adw::init().expect("failed to initialize libadwaita");
+         let (sender, receiver) = relm4::channel();
+         let button = relocalize_button(&sender);
+@@ -2812,5 +2825,49 @@ mod roommap_tests {
+             receiver.recv_sync().expect("missing button action"),
+             EnvironmentMsg::RelocalizeRoomMap
+         ));
++
++        let master = "CONSTELLATION_EXPERIMENTAL_OPTIMIZATIONS";
++        let default_on = "CONSTELLATION_TEMPORAL_HYPOTHESES";
++        let default_off = "CONSTELLATION_FAST_ICP_REFINE";
++        let tracker_profile = "CONSTELLATION_TRACKER_PROFILE";
++        let env = std::rc::Rc::new(std::cell::RefCell::new(std::collections::HashMap::from([
++            (default_on.to_string(), "1".to_string()),
++            (default_off.to_string(), "1".to_string()),
++            (tracker_profile.to_string(), "pimax".to_string()),
++        ])));
++        let init = PimaxPageInit {
++            env_vars: env.clone(),
++            ..Default::default()
++        };
++        let (sender, receiver) = relm4::channel();
++        let ctx = Ctx::new(&init, &sender);
++        let row = experimental_optimizations_row(&ctx);
++        assert!(row.is_active());
++
++        row.set_active(false);
++        assert_eq!(env.borrow().get(master).map(String::as_str), Some("0"));
++        assert_eq!(env.borrow().get(default_on).map(String::as_str), Some("1"));
++        assert_eq!(env.borrow().get(default_off).map(String::as_str), Some("1"));
++        assert_eq!(env.borrow().get(tracker_profile).map(String::as_str), Some("pimax"));
++        match receiver.recv_sync().expect("missing disable update") {
++            PimaxOutMsg::SetEnvVar(key, value) => {
++                assert_eq!(key, master);
++                assert_eq!(value.as_deref(), Some("0"));
++            }
++            _ => panic!("unexpected page output"),
++        }
++
++        row.set_active(true);
++        assert!(!env.borrow().contains_key(master));
++        assert_eq!(env.borrow().get(default_on).map(String::as_str), Some("1"));
++        assert_eq!(env.borrow().get(default_off).map(String::as_str), Some("1"));
++        assert_eq!(env.borrow().get(tracker_profile).map(String::as_str), Some("pimax"));
++        match receiver.recv_sync().expect("missing restore update") {
++            PimaxOutMsg::SetEnvVar(key, value) => {
++                assert_eq!(key, master);
++                assert_eq!(value, None);
++            }
++            _ => panic!("unexpected page output"),
++        }
+     }
+ }
+
+diff --git a/po/envision.pot b/po/envision.pot
+index 5d47977..1315745 100644
+--- a/po/envision.pot
++++ b/po/envision.pot
+@@ -3081,6 +3081,25 @@ msgid ""
+ "testing (restart Monado to apply)."
+ msgstr ""
+ 
++#: src/ui/pimax_pages.rs:2519
++msgid "Experimental tracking optimizations"
++msgstr ""
++
++#: src/ui/pimax_pages.rs:2520
++msgid ""
++"Enable independent default-on experiments; Pimax Extended-managed tracking "
++"stays under Controller tracker"
++msgstr ""
++
++#: src/ui/pimax_pages.rs:2606
++msgid ""
++"Controls independent default-on experiments: temporal hypotheses, few-point "
++"matching, rescue, orientation fallback, raw-peak recovery, P3P caching, "
++"prior-lost timeout and reset-pose hold. Options already managed by Pimax "
++"Extended remain under Controller tracker. Default-off experiments use their "
++"own environment variables. Restart Monado to apply."
++msgstr ""
++
+ #: src/ui/preference_rows.rs:41
+ msgid "Clear"
+ msgstr ""
+
+diff --git a/po/zh_CN.po b/po/zh_CN.po
+index fe7d47b..00c555f 100644
+--- a/po/zh_CN.po
++++ b/po/zh_CN.po
+@@ -3261,6 +3261,29 @@ msgstr ""
+ "算和固定 IMU 外参。上游（Beyley 原版）运行未经修改的上游 Constellation 行为，"
+ "用于 A/B 测试（重启 Monado 后生效）。"
+ 
++#: src/ui/pimax_pages.rs:2519
++msgid "Experimental tracking optimizations"
++msgstr "实验性追踪优化"
++
++#: src/ui/pimax_pages.rs:2520
++msgid ""
++"Enable independent default-on experiments; Pimax Extended-managed tracking "
++"stays under Controller tracker"
++msgstr "启用独立的默认开启实验项；Pimax Extended 管理的追踪仍由“手柄追踪器”控制"
++
++#: src/ui/pimax_pages.rs:2606
++msgid ""
++"Controls independent default-on experiments: temporal hypotheses, few-point "
++"matching, rescue, orientation fallback, raw-peak recovery, P3P caching, "
++"prior-lost timeout and reset-pose hold. Options already managed by Pimax "
++"Extended remain under Controller tracker. Default-off experiments use their "
++"own environment variables. Restart Monado to apply."
++msgstr ""
++"控制独立的默认开启实验项：时序假设、少点匹配、独立 rescue、姿态回退、原始"
++"峰值恢复、P3P 缓存、先验丢失超时和重置姿态保持。Pimax Extended 已管理的选"
++"项仍由“手柄追踪器”控制。默认关闭的实验项使用各自环境变量。重启 Monado 后"
++"生效。"
++
+ #: src/ui/preference_rows.rs:41
+ msgid "Clear"
+ msgstr "清除"

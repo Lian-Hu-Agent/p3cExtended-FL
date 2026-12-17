@@ -96,7 +96,7 @@ Do **not** set `XRT_COMPOSITOR_DESIRED_MODE`.
 | `CONSTELLATION_PRIOR_LOST_TIMEOUT_MS` | Optical-fix gap after which per-frame gate-sigma inflation starts; `0` disables inflation | `1000 ms` |
 | `CONSTELLATION_ORIENTATION_FALLBACK` | Internal long-gap recovery: keep a gyro-only orientation fallback across fusion resets and use it to corroborate prior-less re-acquisition after the prior-lost timeout; explicit `0` disables it and restores the old path | `1` |
 | `CONSTELLATION_ORIENTATION_FALLBACK_GAP_MS` | Maximum IMU silence or query age before the orientation fallback is discarded as stale (`0` disables the bound); longer gaps leave recovery to the optical path | `250 ms` |
-| `CONSTELLATION_ORIENTATION_FALLBACK_MAX_AGE_MS` | Maximum time since the orientation fallback's last accepted optical anchor before it is discarded as stale (`0` disables the bound); continuous IMU samples no longer keep an older anchor authoritative | `15000 ms` |
+| `CONSTELLATION_ORIENTATION_FALLBACK_MAX_AGE_MS` | Maximum time since the orientation fallback's last accepted optical anchor before it stops vetoing (`0` disables the bound); an expired fallback still corroborates positive recovery checks while its IMU stream is continuous, and an accepted solve refreshes the anchor | `15000 ms` |
 | `CONSTELLATION_RESCUE_MIN_FINAL_BLOBS` | Minimum finally reassociated LEDs for independent rescue; ordinary optical paths are unchanged | `6` |
 | `CONSTELLATION_MULTICAM_MAX_REPROJ_PX` | Ordinary same-exposure cross-camera seed RMS limit | `9 px` |
 | `CONSTELLATION_MULTICAM_JOINT_MAX_REPROJ_PX` | Per-view RMS limit after joint same-exposure refinement | `6 px` |

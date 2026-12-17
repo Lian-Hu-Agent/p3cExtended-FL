@@ -1,7 +1,71 @@
 Add the experimental tracking optimizations toggle.
 
-Add a single Experimental tracking optimizations switch below Controller tracker in Controllers > Settings. It defaults on, writes an explicit 0 when disabled and removes the override when re-enabled. It controls only independent default-on experiments; Pimax Extended-managed options remain under Controller tracker. Preserve individual, default-off and tracker-profile values, register the managed key and add Simplified Chinese translations.
+Add a single Experimental tracking optimizations switch below Controller tracker in Controllers > Settings. It defaults on, writes an explicit 0 when disabled and removes the override when re-enabled. It controls only independent default-on experiments; Pimax Extended-managed options remain under Controller tracker. Preserve individual, default-off and tracker-profile values, register the managed key and add Simplified Chinese translations. Formerly 0014.
 
+diff --git a/po/envision.pot b/po/envision.pot
+index 5d47977..1315745 100644
+--- a/po/envision.pot
++++ b/po/envision.pot
+@@ -3081,6 +3081,25 @@ msgid ""
+ "testing (restart Monado to apply)."
+ msgstr ""
+ 
++#: src/ui/pimax_pages.rs:2519
++msgid "Experimental tracking optimizations"
++msgstr ""
++
++#: src/ui/pimax_pages.rs:2520
++msgid ""
++"Enable independent default-on experiments; Pimax Extended-managed tracking "
++"stays under Controller tracker"
++msgstr ""
++
++#: src/ui/pimax_pages.rs:2606
++msgid ""
++"Controls independent default-on experiments: temporal hypotheses, few-point "
++"matching, rescue, orientation fallback, raw-peak recovery, P3P caching, "
++"prior-lost timeout and reset-pose hold. Options already managed by Pimax "
++"Extended remain under Controller tracker. Default-off experiments use their "
++"own environment variables. Restart Monado to apply."
++msgstr ""
++
+ #: src/ui/preference_rows.rs:41
+ msgid "Clear"
+ msgstr ""
+diff --git a/po/zh_CN.po b/po/zh_CN.po
+index fe7d47b..00c555f 100644
+--- a/po/zh_CN.po
++++ b/po/zh_CN.po
+@@ -3261,6 +3261,29 @@ msgstr ""
+ "算和固定 IMU 外参。上游（Beyley 原版）运行未经修改的上游 Constellation 行为，"
+ "用于 A/B 测试（重启 Monado 后生效）。"
+ 
++#: src/ui/pimax_pages.rs:2519
++msgid "Experimental tracking optimizations"
++msgstr "实验性追踪优化"
++
++#: src/ui/pimax_pages.rs:2520
++msgid ""
++"Enable independent default-on experiments; Pimax Extended-managed tracking "
++"stays under Controller tracker"
++msgstr "启用独立的默认开启实验项；Pimax Extended 管理的追踪仍由“手柄追踪器”控制"
++
++#: src/ui/pimax_pages.rs:2606
++msgid ""
++"Controls independent default-on experiments: temporal hypotheses, few-point "
++"matching, rescue, orientation fallback, raw-peak recovery, P3P caching, "
++"prior-lost timeout and reset-pose hold. Options already managed by Pimax "
++"Extended remain under Controller tracker. Default-off experiments use their "
++"own environment variables. Restart Monado to apply."
++msgstr ""
++"控制独立的默认开启实验项：时序假设、少点匹配、独立 rescue、姿态回退、原始"
++"峰值恢复、P3P 缓存、先验丢失超时和重置姿态保持。Pimax Extended 已管理的选"
++"项仍由“手柄追踪器”控制。默认关闭的实验项使用各自环境变量。重启 Monado 后"
++"生效。"
++
+ #: src/ui/preference_rows.rs:41
+ msgid "Clear"
+ msgstr "清除"
 diff --git a/src/ui/pimax_common.rs b/src/ui/pimax_common.rs
 index c3a7eec..7c349c2 100644
 --- a/src/ui/pimax_common.rs
@@ -21,7 +85,6 @@ index c3a7eec..7c349c2 100644
 +        assert!(is_managed_key("CONSTELLATION_EXPERIMENTAL_OPTIMIZATIONS"));
      }
  }
-
 diff --git a/src/ui/pimax_pages.rs b/src/ui/pimax_pages.rs
 index d01a01f..9c3a6b0 100644
 --- a/src/ui/pimax_pages.rs
@@ -112,69 +175,3 @@ index d01a01f..9c3a6b0 100644
 +        }
      }
  }
-
-diff --git a/po/envision.pot b/po/envision.pot
-index 5d47977..1315745 100644
---- a/po/envision.pot
-+++ b/po/envision.pot
-@@ -3081,6 +3081,25 @@ msgid ""
- "testing (restart Monado to apply)."
- msgstr ""
- 
-+#: src/ui/pimax_pages.rs:2519
-+msgid "Experimental tracking optimizations"
-+msgstr ""
-+
-+#: src/ui/pimax_pages.rs:2520
-+msgid ""
-+"Enable independent default-on experiments; Pimax Extended-managed tracking "
-+"stays under Controller tracker"
-+msgstr ""
-+
-+#: src/ui/pimax_pages.rs:2606
-+msgid ""
-+"Controls independent default-on experiments: temporal hypotheses, few-point "
-+"matching, rescue, orientation fallback, raw-peak recovery, P3P caching, "
-+"prior-lost timeout and reset-pose hold. Options already managed by Pimax "
-+"Extended remain under Controller tracker. Default-off experiments use their "
-+"own environment variables. Restart Monado to apply."
-+msgstr ""
-+
- #: src/ui/preference_rows.rs:41
- msgid "Clear"
- msgstr ""
-
-diff --git a/po/zh_CN.po b/po/zh_CN.po
-index fe7d47b..00c555f 100644
---- a/po/zh_CN.po
-+++ b/po/zh_CN.po
-@@ -3261,6 +3261,29 @@ msgstr ""
- "算和固定 IMU 外参。上游（Beyley 原版）运行未经修改的上游 Constellation 行为，"
- "用于 A/B 测试（重启 Monado 后生效）。"
- 
-+#: src/ui/pimax_pages.rs:2519
-+msgid "Experimental tracking optimizations"
-+msgstr "实验性追踪优化"
-+
-+#: src/ui/pimax_pages.rs:2520
-+msgid ""
-+"Enable independent default-on experiments; Pimax Extended-managed tracking "
-+"stays under Controller tracker"
-+msgstr "启用独立的默认开启实验项；Pimax Extended 管理的追踪仍由“手柄追踪器”控制"
-+
-+#: src/ui/pimax_pages.rs:2606
-+msgid ""
-+"Controls independent default-on experiments: temporal hypotheses, few-point "
-+"matching, rescue, orientation fallback, raw-peak recovery, P3P caching, "
-+"prior-lost timeout and reset-pose hold. Options already managed by Pimax "
-+"Extended remain under Controller tracker. Default-off experiments use their "
-+"own environment variables. Restart Monado to apply."
-+msgstr ""
-+"控制独立的默认开启实验项：时序假设、少点匹配、独立 rescue、姿态回退、原始"
-+"峰值恢复、P3P 缓存、先验丢失超时和重置姿态保持。Pimax Extended 已管理的选"
-+"项仍由“手柄追踪器”控制。默认关闭的实验项使用各自环境变量。重启 Monado 后"
-+"生效。"
-+
- #: src/ui/preference_rows.rs:41
- msgid "Clear"
- msgstr "清除"

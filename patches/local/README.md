@@ -214,35 +214,22 @@ calibration evidence and tunables remain applicable.
 ### Envision
 
 The standalone series applies on top of upstream commit `2f0150443064be9938b2c3454b2ebb6ebe3c7e41`
-from `DByte308/envision-p-3-c-extended`. The first five patches replay every additional
-code change needed to reconstruct the UI state previously identified by local
-commit `1783c7c`; the upstream base already includes the Min SLAM landmark-distance
-setting, so that change is not duplicated. `0006`–`0012` are subsequent tracking
-controls and UI fixes.
+from `DByte308/envision-p-3-c-extended`. It was consolidated from the former
+`0001–0014` series to three net-change patches: the retired Lab menu's
+add-then-remove UI churn is folded out, and historical sections below keep the
+old numbers.
 
 | Patch | What it does |
 |---|---|
-| `0001` | Replay `3018631`: add the controller tracking lab with a Chinese toggle. Final defaults match the driver: temporal hypotheses/few-point prior `1`, deep-search delay/min-fails `0/1`; explicit 200/2 is saved rather than treated as unset. |
-| `0002` | Replay `ef2b244` and fix effective-environment handling: selected profile > global preferences/Lab > inherited session. Existing managed profile overrides stay visible and deletable; new/edit attempts are blocked with a warning to remove the override before using the global Pimax page. |
-| `0003` | Replay `469cce0`: add application-wide Simplified Chinese translation, message catalog and translation maintenance updates. |
-| `0004` | Replay `cf7d80c`: add the raw-peak threshold editor to the tracking lab, including its option-list regression test. |
-| `0005` | Replay `17f6b7d`: add the P3P result-cache toggle, register it as a managed environment variable, and cover it with an option-list regression test. |
-| `0006` | Add the `PIMAX_CTRL_IMU_CALIBRATED` controller-IMU calibration switch to Lab. It displays the profile-aware default (Pimax Extended 1; upstream/stock/beyley 0), always writes explicit 0/1, and has option-list/default regressions. |
-| `0007` | Add the existing `CONSTELLATION_PRIOR_LOST_TIMEOUT_MS` control (default 1000 ms, UI 0–5000, 0 off) with gradual-inflation wording. A shared Lab-key list automatically manages/audits every Lab option, including this one. |
-| `0008` | Add a one-click reset button to the Lab header. Every switch and numeric row restores its own default through the existing save callback, including profile-aware controller IMU calibration. A GTK clicked-signal regression checks both row values and saved environment updates. |
-| `0009` | Enable raw-peak fallback and P3P caching by default in the Lab, matching Monado `0019`. Reset restores both to enabled and explicit `0` remains available; the GTK reset regression now starts raw-peak from explicit `0`. |
-| `0010` | Adapt upstream's `Floor & room center` Capture to the configured binary/map/calibration paths, and keep only a local Relocalize action (`live-apply --apply`) in Environment → Room & Tracking through JobWorker with progress/results and duplicate-run protection, preserve the page during reloads, and include command/GTK regressions plus Chinese translations. |
-| `0011` | Add optional play-area width/depth inputs beside the upstream Floor & room center Capture and pass them to `setup capture` as `--width`/`--depth`. Both zero preserves automatic detection; positive 0.3–50 m values must be supplied together, providing a safe fallback without weakening obstacle checks. Includes validation regressions and Chinese translations. |
-| `0012` | Finish Simplified Chinese coverage for the remaining UI strings: wrap the Pimax pages (room setup/Capture, room-map/SLAM options, controller buttons), optical-flow controls, gaze-steered VRS settings, room-map saved summary, Monado UI preference and profile name-placeholder in gettext, and refresh `envision.pot`/`zh_CN.po` with the changed Smart Smoothing wording (814 translated messages). |
-| `0013` | Remove the Environment page Lab menu, experimental rows, reset control, Lab-only bilingual state and UI tests. Keep experimental environment keys managed/audited and retain room-map GTK coverage. |
-| `0014` | Add “实验性追踪优化” below Controllers → Settings → Controller tracker. The default-on switch writes `CONSTELLATION_EXPERIMENTAL_OPTIMIZATIONS=0` when disabled and removes the override when re-enabled. It controls only independent default-on experiments through Monado `0028`; Pimax Extended-managed options remain under Controller tracker. Default-off experiments, individual values and the tracker profile stay independent. The same-thread GTK regression covers both switch transitions, value/profile preservation and the existing room-map action; managed-key registration and Simplified Chinese translations are included. |
+| `0001` | Consolidated UI, environment and localization base: effective-environment precedence (selected profile > global preferences > inherited session) with profile-shadowing warnings, managed experimental-key registration/audit, and the application-wide Simplified Chinese catalog including the remaining Pimax, optical-flow, VRS and room-setup strings (814 translated messages). The Lab menu is not present; driver defaults, saved values and start-up audits remain. |
+| `0002` | Adapt upstream's `Floor & room center` Capture to the configured binary/map/calibration paths, keep a local Relocalize action (`live-apply --apply`) in Environment → Room & Tracking through JobWorker with progress/results and duplicate-run protection, and add optional play-area width/depth inputs beside the Capture passed as `--width`/`--depth`. Both zero preserves automatic detection; positive 0.3–50 m values must be supplied together. Includes command/GTK regressions and Chinese translations. |
+| `0003` | Add “实验性追踪优化” below Controllers → Settings → Controller tracker. The default-on switch writes `CONSTELLATION_EXPERIMENTAL_OPTIMIZATIONS=0` when disabled and removes the override when re-enabled. It controls only independent default-on experiments through Monado `0028`; Pimax Extended-managed options remain under Controller tracker. Default-off experiments, individual values and the tracker profile stay independent. The same-thread GTK regression covers both switch transitions, value/profile preservation and the existing room-map action; managed-key registration and Simplified Chinese translations are included. |
 
-The final `0001–0014` series applies patch by patch on the pin above. Direct
+The final `0001–0003` series applies patch by patch on the pin above. Direct
 `cargo test --offline` passes 35/35 on the final tree, and the changed files match
 the independently applied chain byte-for-byte. `msgfmt --check` passes with the
-new translations. The earlier `0001–0012` series passed 42/42 before its
-Lab-specific tests were removed. The Meson release build was not rerun for
-`0013`–`0014`.
+translations. The consolidation reproduces the previous `0001–0014` final tree
+byte-for-byte; the Meson release build was not rerun for it.
 
 ### Slow path
 
@@ -323,7 +310,9 @@ option.
 ## Adding a patch
 
 1. Take the next free number; never renumber existing files (the history and this
-   index refer to them). Order matters: the PKGBUILD applies them by name.
+   index refer to them) unless performing an explicit series consolidation, which
+   must update this index and the current documentation. Order matters: the PKGBUILD
+   applies them by name.
 2. Verify on a clean worktree of the pinned Monado
    (`969661530f520560aca61727ec4e6330768ffdc6`):
    `git apply --check <patch>`, then apply the whole series in order.

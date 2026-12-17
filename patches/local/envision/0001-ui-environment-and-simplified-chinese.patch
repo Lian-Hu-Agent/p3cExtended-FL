@@ -1,55 +1,16 @@
-From 4672671703bee9d9512c73fb72fb81bde024eb30 Mon Sep 17 00:00:00 2001
-From: Lian-Hu-Agent <318825373+Lian-Hu-Agent@users.noreply.github.com>
-Date: Wed, 9 Dec 2026 03:04:22 +0800
-Subject: [PATCH 3/5] i18n: add application-wide Simplified Chinese translation
+Tidy the Envision UI base: effective-environment handling and Simplified Chinese.
 
-Route the generic and Pimax interfaces through gettext, add a persistent application language preference, and ship a complete zh_CN catalog. Lab follows the loaded application language; Monado service environment and production tracking defaults are unchanged.
----
- po/LINGUAS                              |    2 +-
- po/POTFILES.in                          |   26 +
- po/envision.pot                         | 3364 ++++++++++++++++++++-
- po/meson.build                          |    1 +
- po/update_potfiles.sh                   |   11 +-
- po/zh_CN.po                             | 3582 +++++++++++++++++++++++
- src/config.rs                           |   81 +-
- src/env_var_descriptions.rs             |   54 +-
- src/main.rs                             |   33 +-
- src/profile.rs                          |   34 +-
- src/ui/about_dialog.rs                  |   74 +-
- src/ui/alert.rs                         |    7 +-
- src/ui/app.rs                           |  200 +-
- src/ui/build_window.rs                  |   14 +-
- src/ui/cmdline_opts.rs                  |   15 +-
- src/ui/debug_view.rs                    |  165 +-
- src/ui/devices_box.rs                   |   18 +-
- src/ui/factories/device_row_factory.rs  |   37 +-
- src/ui/factories/env_var_row_factory.rs |    3 +-
- src/ui/libsurvive_setup_window.rs       |   90 +-
- src/ui/main_view.rs                     |  109 +-
- src/ui/openhmd_calibration_box.rs       |   12 +-
- src/ui/pimax_common.rs                  |   57 +-
- src/ui/pimax_eye.rs                     |  492 +++-
- src/ui/pimax_pages.rs                   | 1107 +++++--
- src/ui/preference_rows.rs               |   16 +-
- src/ui/preferences_window.rs            |   44 +-
- src/ui/profile_editor.rs                |  127 +-
- src/ui/shell.rs                         |   57 +-
- src/ui/steam_launch_options_box.rs      |   12 +-
- src/ui/steamvr_calibration_box.rs       |   28 +-
- src/ui/term_widget.rs                   |    5 +-
- src/ui/util.rs                          |   11 +-
- 33 files changed, 8878 insertions(+), 1010 deletions(-)
- create mode 100644 po/zh_CN.po
+Replay the effective-environment precedence fixes (selected profile > global preferences > inherited session) and the session-shadowing warning, keep the experimental option keys managed and audited, and include the application-wide Simplified Chinese catalog with the previously untranslated Pimax, optical-flow, VRS and room-setup strings. The retired Lab menu is not part of this series; its managed-key precedence, driver defaults and startup audit behavior remain. Consolidates the former 0002, 0003 and 0012 plus the surviving environment/audit pieces of the former 0005-0009, with the former 0013 Lab removal folded in.
 
 diff --git a/po/LINGUAS b/po/LINGUAS
-index 378755f844d3fac34844dfdfaa35ef4ba06016d9..187dffbf8ea441e46e1274bbb509510ba06d80ac 100644
+index 378755f..187dffb 100644
 --- a/po/LINGUAS
 +++ b/po/LINGUAS
 @@ -1 +1 @@
 -# it
 +zh_CN
 diff --git a/po/POTFILES.in b/po/POTFILES.in
-index 8aa65fbd80eea914557a98b6a780d3d2e99eb2b1..7d54e5e46b411316b971e47aaa5302d8b94913b6 100644
+index 8aa65fb..7d54e5e 100644
 --- a/po/POTFILES.in
 +++ b/po/POTFILES.in
 @@ -1,2 +1,28 @@
@@ -82,10 +43,10 @@ index 8aa65fbd80eea914557a98b6a780d3d2e99eb2b1..7d54e5e46b411316b971e47aaa5302d8
 +src/ui/term_widget.rs
 +src/ui/util.rs
 diff --git a/po/envision.pot b/po/envision.pot
-index 9ec7fb334be7f762c991cb7c7111e6be1e7bd5b2..cc014dbc0bbbb4a6851b1c01388fc9803e550597 100644
+index 9ec7fb3..6ad154d 100644
 --- a/po/envision.pot
 +++ b/po/envision.pot
-@@ -8,27 +8,3377 @@ msgid ""
+@@ -8,27 +8,3717 @@ msgid ""
  msgstr ""
  "Project-Id-Version: envision\n"
  "Report-Msgid-Bugs-To: \n"
@@ -1316,19 +1277,6 @@ index 9ec7fb334be7f762c991cb7c7111e6be1e7bd5b2..cc014dbc0bbbb4a6851b1c01388fc980
 +
 +#: src/ui/debug_view.rs:365
 +msgid "Optical-flow motion vectors (heavily experimental)"
-+msgstr ""
-+
-+#: src/ui/debug_view.rs:366
-+msgid ""
-+"Currently buggy — can cause wavy/stretched UI and pulsing. Off by default. "
-+"Applies live"
-+msgstr ""
-+
-+#: src/ui/debug_view.rs:368
-+msgid ""
-+"Heavily experimental Stage 2 optical-flow extrapolation for Smart Smoothing. "
-+"Known issues in current state: wavy/stretched UI and pulsing on repeated "
-+"frames. Leave off for clean pure-ATW Smart Smoothing; toggle live to test."
 +msgstr ""
 +
 +#: src/ui/debug_view.rs:383
@@ -3470,8 +3418,361 @@ index 9ec7fb334be7f762c991cb7c7111e6be1e7bd5b2..cc014dbc0bbbb4a6851b1c01388fc980
 +#: src/ui/term_widget.rs:67
 +msgid "Select all"
 +msgstr ""
++
++#: src/ui/debug_view.rs:387
++msgid ""
++"Heavily experimental Stage 2 motion extrapolation for Smart Smoothing. Off "
++"by default. Applies live"
++msgstr ""
++
++#: src/ui/debug_view.rs:389
++msgid ""
++"Heavily experimental Stage 2 optical-flow extrapolation for Smart Smoothing. "
++"Uses NVIDIA hardware OFA (VK_NV_optical_flow) when available or compute "
++"shader fallback, with cockpit/UI consistency guarding."
++msgstr ""
++
++#: src/ui/debug_view.rs:397
++msgid "Optical-flow backend (heavily experimental)"
++msgstr ""
++
++#: src/ui/debug_view.rs:398
++msgid ""
++"Choose NVIDIA hardware OFA (VK_NV_optical_flow) or compute shader. Falls "
++"back to compute if unavailable. Applies live"
++msgstr ""
++
++#: src/ui/debug_view.rs:400
++msgid ""
++"Heavily experimental: Auto uses NVIDIA Optical Flow Accelerator "
++"(VK_NV_optical_flow) when supported and falls back to the compute shader on "
++"AMD or older GPUs."
++msgstr ""
++
++#: src/ui/debug_view.rs:402
++msgid "Auto (NVIDIA OFA → Compute)"
++msgstr ""
++
++#: src/ui/debug_view.rs:403
++msgid "Compute shader (all GPUs)"
++msgstr ""
++
++#: src/ui/debug_view.rs:404
++msgid "NVIDIA Hardware OFA (VK_NV_optical_flow)"
++msgstr ""
++
++#: src/ui/debug_view.rs:413
++msgid "Optical-flow cockpit/UI guard (heavily experimental)"
++msgstr ""
++
++#: src/ui/debug_view.rs:414
++msgid ""
++"Forward-backward consistency &amp; edge gating — falls back to ATW on HUDs/"
++"cockpit edges. Applies live"
++msgstr ""
++
++#: src/ui/debug_view.rs:416
++msgid ""
++"Heavily experimental: checks forward-backward flow agreement and luma edges "
++"so static cockpits, pillars, and HUD text fall back to clean ATW instead of "
++"smearing."
++msgstr ""
++
++#: src/ui/pimax_common.rs:627
++msgid "Start the session to see live headset data."
++msgstr ""
++
++#: src/ui/pimax_eye.rs:563
++msgid "Gaze-steered VRS foveation (heavily experimental)"
++msgstr ""
++
++#: src/ui/pimax_eye.rs:564
++msgid ""
++"Heavily experimental Vulkan fragment shading rate for 2-view games (e.g. "
++"Star Citizen). Off by default"
++msgstr ""
++
++#: src/ui/pimax_eye.rs:566
++msgid ""
++"Heavily experimental: enables VK_LAYER_P3C_vrs "
++"(VK_KHR_fragment_shading_rate) steered by 120 Hz Tobii gaze for games that "
++"do not support quad views. Must be enabled before starting VR/game; radius "
++"sliders apply live once active."
++msgstr ""
++
++#: src/ui/pimax_eye.rs:571
++msgid "Enable gaze-steered VRS layer"
++msgstr ""
++
++#: src/ui/pimax_eye.rs:572
++msgid ""
++"Activates VK_LAYER_P3C_vrs for newly launched Vulkan/Proton games (or pass "
++"P3C_VRS=1)"
++msgstr ""
++
++#: src/ui/pimax_eye.rs:575
++msgid ""
++"Off by default. Loads a standard Khronos Vulkan implicit layer (bypassed on "
++"Monado itself). Outer rings use 2x2 / 4x4 shading rate around your gaze "
++"point."
++msgstr ""
++
++#: src/ui/pimax_eye.rs:580
++msgid "Sharp zone radius"
++msgstr ""
++
++#: src/ui/pimax_eye.rs:581
++msgid ""
++"Full 1x1 detail radius around gaze in NDC units (default 0.30 — applies live)"
++msgstr ""
++
++#: src/ui/pimax_eye.rs:587
++msgid ""
++"Normalized radius around your gaze rendered at full 1x1 native shading rate."
++msgstr ""
++
++#: src/ui/pimax_eye.rs:592
++msgid "Mid ring radius"
++msgstr ""
++
++#: src/ui/pimax_eye.rs:593
++msgid ""
++"2x2 medium-detail ring radius before outer 4x4 periphery (default 0.55 — "
++"applies live)"
++msgstr ""
++
++#: src/ui/pimax_eye.rs:599
++msgid ""
++"Normalized radius for the 2x2 transition ring. Everything outside uses 4x4 "
++"shading rate (or 2x2 when capped)."
++msgstr ""
++
++#: src/ui/pimax_eye.rs:604
++msgid "3D passes only (keep 2D UI sharp)"
++msgstr ""
++
++#: src/ui/pimax_eye.rs:605
++msgid ""
++"Skip VRS on passes without a depth buffer so 2D HUDs and visor UI stay crisp "
++"(applies live)"
++msgstr ""
++
++#: src/ui/pimax_eye.rs:608
++msgid ""
++"Skips VRS on passes without a bound depth attachment so 2D HUD overlays stay "
++"at native 1x1."
++msgstr ""
++
++#: src/ui/pimax_eye.rs:613
++msgid "Cap outer ring at 2x2"
++msgstr ""
++
++#: src/ui/pimax_eye.rs:614
++msgid ""
++"Limit outer shading rate to 2x2 instead of 4x4 for cleaner cockpit text "
++"(applies live)"
++msgstr ""
++
++#: src/ui/pimax_eye.rs:617
++msgid ""
++"Replaces outer 4x4 shading with 2x2 so 3D cockpit panels and distant details "
++"remain sharper."
++msgstr ""
++
++#: src/ui/pimax_pages.rs:1290
++msgid "Auto-compact NVIDIA display heads (experimental)"
++msgstr ""
++
++#: src/ui/pimax_pages.rs:1291
++msgid ""
++"Before starting VR, briefly bounce one monitor if non-adjacent CRTC heads "
++"block 2Heads1OR. Off by default"
++msgstr ""
++
++#: src/ui/pimax_pages.rs:1294
++msgid ""
++"Experimental: checks NVIDIA DRM heads via drm_info before starting VR and "
++"briefly toggles one monitor (kscreen-doctor / wlr-randr / xrandr) if 2 "
++"desktop displays are occupying non-adjacent heads (e.g. Head 0 and Head 2)."
++msgstr ""
++
++#: src/ui/pimax_pages.rs:1971
++msgid ""
++"Not set — start VR with a saved map, position at center and click Capture"
++msgstr ""
++
++#: src/ui/pimax_pages.rs:1981
++#, rust-format
++msgid "Floor &amp; center saved (head {head} m)"
++msgstr ""
++
++#: src/ui/pimax_pages.rs:1983
++msgid "Floor &amp; center saved"
++msgstr ""
++
++#: src/ui/pimax_pages.rs:2187
++msgid "Floor &amp; room center"
++msgstr ""
++
++#: src/ui/pimax_pages.rs:2191
++msgid ""
++"Runs p3c-roommap setup capture --apply while VR is running to detect your "
++"physical floor from the saved room map and store your standing/seated play-"
++"area center and forward direction."
++msgstr ""
++
++#: src/ui/pimax_pages.rs:2194 src/ui/pimax_pages.rs:2837
++msgid "Recapture"
++msgstr ""
++
++#: src/ui/pimax_pages.rs:2196 src/ui/pimax_pages.rs:2839
++msgid "Capture"
++msgstr ""
++
++#: src/ui/pimax_pages.rs:2240
++msgid "Min room map points"
++msgstr ""
++
++#: src/ui/pimax_pages.rs:2241
++msgid "Minimum 3D points required to save and accept a room map (default 100)"
++msgstr ""
++
++#: src/ui/pimax_pages.rs:2247
++msgid ""
++"Minimum number of triangulated 3D visual landmarks required when building or "
++"loading a room map. Lower (e.g. 30–60) for dim or sparse rooms; higher (e.g. "
++"150–300) to require a denser map before relocalizing. Takes effect on next "
++"VR start."
++msgstr ""
++
++#: src/ui/pimax_pages.rs:2279
++msgid "Min SLAM landmark distance (m)"
++msgstr ""
++
++#: src/ui/pimax_pages.rs:2280
++msgid ""
++"Ignore triangulated landmarks closer than this distance (default 0.33 m — "
++"applies live)"
++msgstr ""
++
++#: src/ui/pimax_pages.rs:2286
++msgid ""
++"Minimum distance from the headset cameras for Basalt SLAM to accept newly "
++"triangulated 3D landmarks. Higher values (0.33–0.60 m) reject nearby hands "
++"and controllers; lower values (0.12–0.25 m) allow tracking very close desk "
++"surfaces. Changes apply live without restarting Monado."
++msgstr ""
++
++#: src/ui/pimax_pages.rs:2728
++msgid "room setup capture failed"
++msgstr ""
++
++#: src/ui/pimax_pages.rs:2731
++#, rust-format
++msgid "Failed to run {program}: {error}"
++msgstr ""
++
++#: src/ui/pimax_pages.rs:2835
++msgid "Capturing..."
++msgstr ""
++
++#: src/ui/pimax_pages.rs:2844
++msgid "Capturing floor &amp; center (look around, then hold still ~5 s)..."
++msgstr ""
++
++#: src/ui/pimax_pages.rs:3056
++msgid "Controller Buttons"
++msgstr ""
++
++#: src/ui/pimax_pages.rs:3057
++msgid ""
++"Assign custom actions to the Pi logo and Menu buttons (applies live). "
++"Warning: remapping the Menu buttons may break games that use them for in-"
++"game menus."
++msgstr ""
++
++#: src/ui/pimax_pages.rs:3060 src/ui/pimax_pages.rs:3072
++msgid "OpenXR default (none)"
++msgstr ""
++
++#: src/ui/pimax_pages.rs:3061
++msgid "Double-tap: Screenshot"
++msgstr ""
++
++#: src/ui/pimax_pages.rs:3062 src/ui/pimax_pages.rs:3073
++msgid "Single-press: Screenshot"
++msgstr ""
++
++#: src/ui/pimax_pages.rs:3063 src/ui/pimax_pages.rs:3074
++msgid "Single-press: Toggle Passthrough"
++msgstr ""
++
++#: src/ui/pimax_pages.rs:3064 src/ui/pimax_pages.rs:3075
++msgid "Double-tap: Toggle Passthrough"
++msgstr ""
++
++#: src/ui/pimax_pages.rs:3065 src/ui/pimax_pages.rs:3076
++msgid "Single-press: Panel Sleep/Wake"
++msgstr ""
++
++#: src/ui/pimax_pages.rs:3066 src/ui/pimax_pages.rs:3077
++msgid "Single-press: Auto-IPD"
++msgstr ""
++
++#: src/ui/pimax_pages.rs:3067 src/ui/pimax_pages.rs:3078
++msgid "Single-press: Mute/Unmute Mic"
++msgstr ""
++
++#: src/ui/pimax_pages.rs:3068 src/ui/pimax_pages.rs:3079
++msgid "Double-tap: Mute/Unmute Mic"
++msgstr ""
++
++#: src/ui/pimax_pages.rs:3071
++msgid "Double-tap: Screenshot (default)"
++msgstr ""
++
++#: src/ui/pimax_pages.rs:3082
++msgid "Left Pi button"
++msgstr ""
++
++#: src/ui/pimax_pages.rs:3082
++msgid "Pi logo button on left controller"
++msgstr ""
++
++#: src/ui/pimax_pages.rs:3083
++msgid "Right Pi button"
++msgstr ""
++
++#: src/ui/pimax_pages.rs:3083
++msgid "Pi logo button on right controller (default: double-tap screenshot)"
++msgstr ""
++
++#: src/ui/pimax_pages.rs:3084
++msgid "Left Menu button"
++msgstr ""
++
++#: src/ui/pimax_pages.rs:3084
++msgid "Warning: may break games that use Menu for pause"
++msgstr ""
++
++#: src/ui/pimax_pages.rs:3085
++msgid "Right Menu button"
++msgstr ""
++
++#: src/ui/pimax_pages.rs:3085
++msgid "Warning: may break games that use Menu"
++msgstr ""
++
++#: src/ui/preferences_window.rs:131
++msgid "Monado UI"
++msgstr ""
++
++#: src/ui/profile_editor.rs:464
++#, rust-format
++msgid "{name} Name..."
++msgstr ""
 diff --git a/po/meson.build b/po/meson.build
-index c74cae2df42ccefcb61f7daea4469e26de9a04df..d3707eaf296b6e50a717ae498889b6f506281b94 100644
+index c74cae2..d3707ea 100644
 --- a/po/meson.build
 +++ b/po/meson.build
 @@ -7,6 +7,7 @@ i18n.gettext(
@@ -3483,7 +3784,7 @@ index c74cae2df42ccefcb61f7daea4469e26de9a04df..d3707eaf296b6e50a717ae498889b6f5
      '--keyword=ni18n_f:1,2',
      '--keyword=ni18n_k:1,2',
 diff --git a/po/update_potfiles.sh b/po/update_potfiles.sh
-index 714095da87450d5117d6dd79928966d3ea646d25..51d7ed92f457dfd8fc1ec8a9451a763f33580578 100755
+index 714095d..51d7ed9 100755
 --- a/po/update_potfiles.sh
 +++ b/po/update_potfiles.sh
 @@ -1,15 +1,10 @@
@@ -3507,10 +3808,10 @@ index 714095da87450d5117d6dd79928966d3ea646d25..51d7ed92f457dfd8fc1ec8a9451a763f
 +} | sort -u > po/POTFILES.in
 diff --git a/po/zh_CN.po b/po/zh_CN.po
 new file mode 100644
-index 0000000000000000000000000000000000000000..908e5ba78b7f24c4d4811128c3e88b92e5d3e8c8
+index 0000000..99ff8db
 --- /dev/null
 +++ b/po/zh_CN.po
-@@ -0,0 +1,3582 @@
+@@ -0,0 +1,3920 @@
 +msgid ""
 +msgstr ""
 +"Project-Id-Version: envision\n"
@@ -4804,21 +5105,6 @@ index 0000000000000000000000000000000000000000..908e5ba78b7f24c4d4811128c3e88b92
 +#: src/ui/debug_view.rs:365
 +msgid "Optical-flow motion vectors (heavily experimental)"
 +msgstr "光流运动矢量（高度实验性）"
-+
-+#: src/ui/debug_view.rs:366
-+msgid ""
-+"Currently buggy — can cause wavy/stretched UI and pulsing. Off by default. "
-+"Applies live"
-+msgstr "目前存在问题——可能导致界面波动/拉伸和画面脉动。默认关闭。即时生效"
-+
-+#: src/ui/debug_view.rs:368
-+msgid ""
-+"Heavily experimental Stage 2 optical-flow extrapolation for Smart Smoothing. "
-+"Known issues in current state: wavy/stretched UI and pulsing on repeated "
-+"frames. Leave off for clean pure-ATW Smart Smoothing; toggle live to test."
-+msgstr ""
-+"用于智能平滑的第二阶段光流外推，高度实验性。当前已知问题：界面波动/拉伸，以及"
-+"重复帧出现脉动。如需纯净的 ATW 智能平滑，请保持关闭；可即时切换以进行测试。"
 +
 +#: src/ui/debug_view.rs:383
 +msgid "Use development profiles"
@@ -7093,19 +7379,364 @@ index 0000000000000000000000000000000000000000..908e5ba78b7f24c4d4811128c3e88b92
 +#: src/ui/term_widget.rs:67
 +msgid "Select all"
 +msgstr "全选"
++
++#: src/ui/debug_view.rs:387
++msgid ""
++"Heavily experimental Stage 2 motion extrapolation for Smart Smoothing. Off "
++"by default. Applies live"
++msgstr "用于智能平滑的第二阶段运动外推，高度实验性。默认关闭。即时生效"
++
++#: src/ui/debug_view.rs:389
++msgid ""
++"Heavily experimental Stage 2 optical-flow extrapolation for Smart Smoothing. "
++"Uses NVIDIA hardware OFA (VK_NV_optical_flow) when available or compute "
++"shader fallback, with cockpit/UI consistency guarding."
++msgstr "用于智能平滑的第二阶段光流外推，高度实验性。在支持时使用 NVIDIA 硬件 OFA（VK_NV_optical_flow），否则回退到计算着色器，并带有座舱/界面一致性防护。"
++
++#: src/ui/debug_view.rs:397
++msgid "Optical-flow backend (heavily experimental)"
++msgstr "光流后端（高度实验性）"
++
++#: src/ui/debug_view.rs:398
++msgid ""
++"Choose NVIDIA hardware OFA (VK_NV_optical_flow) or compute shader. Falls "
++"back to compute if unavailable. Applies live"
++msgstr "选择 NVIDIA 硬件 OFA（VK_NV_optical_flow）或计算着色器。不可用时回退到计算着色器。即时生效"
++
++#: src/ui/debug_view.rs:400
++msgid ""
++"Heavily experimental: Auto uses NVIDIA Optical Flow Accelerator "
++"(VK_NV_optical_flow) when supported and falls back to the compute shader on "
++"AMD or older GPUs."
++msgstr "高度实验性：“自动”在受支持时使用 NVIDIA Optical Flow Accelerator（VK_NV_optical_flow），在 AMD 或较旧 GPU 上回退到计算着色器。"
++
++#: src/ui/debug_view.rs:402
++msgid "Auto (NVIDIA OFA → Compute)"
++msgstr "自动（NVIDIA OFA → 计算着色器）"
++
++#: src/ui/debug_view.rs:403
++msgid "Compute shader (all GPUs)"
++msgstr "计算着色器（所有 GPU）"
++
++#: src/ui/debug_view.rs:404
++msgid "NVIDIA Hardware OFA (VK_NV_optical_flow)"
++msgstr "NVIDIA 硬件 OFA（VK_NV_optical_flow）"
++
++#: src/ui/debug_view.rs:413
++msgid "Optical-flow cockpit/UI guard (heavily experimental)"
++msgstr "光流座舱/界面防护（高度实验性）"
++
++#: src/ui/debug_view.rs:414
++msgid ""
++"Forward-backward consistency &amp; edge gating — falls back to ATW on HUDs/"
++"cockpit edges. Applies live"
++msgstr "前向-后向一致性与边缘门控——在 HUD/座舱边缘回退到 ATW。即时生效"
++
++#: src/ui/debug_view.rs:416
++msgid ""
++"Heavily experimental: checks forward-backward flow agreement and luma edges "
++"so static cockpits, pillars, and HUD text fall back to clean ATW instead of "
++"smearing."
++msgstr "高度实验性：检查前向-后向光流一致性和亮度边缘，使静态座舱、支柱和 HUD 文字回退到干净的 ATW，而不是出现拖影。"
++
++#: src/ui/pimax_common.rs:627
++msgid "Start the session to see live headset data."
++msgstr "启动会话即可查看实时头显数据。"
++
++#: src/ui/pimax_eye.rs:563
++msgid "Gaze-steered VRS foveation (heavily experimental)"
++msgstr "视线引导的 VRS 注视点渲染（高度实验性）"
++
++#: src/ui/pimax_eye.rs:564
++msgid ""
++"Heavily experimental Vulkan fragment shading rate for 2-view games (e.g. "
++"Star Citizen). Off by default"
++msgstr "面向双视图游戏（例如 Star Citizen）的高度实验性 Vulkan 片段着色率功能。默认关闭"
++
++#: src/ui/pimax_eye.rs:566
++msgid ""
++"Heavily experimental: enables VK_LAYER_P3C_vrs "
++"(VK_KHR_fragment_shading_rate) steered by 120 Hz Tobii gaze for games that "
++"do not support quad views. Must be enabled before starting VR/game; radius "
++"sliders apply live once active."
++msgstr "高度实验性：启用 VK_LAYER_P3C_vrs（VK_KHR_fragment_shading_rate），由 120 Hz Tobii 视线引导，适用于不支持四视图的游戏。必须在启动 VR/游戏前启用；激活后半径滑块即时生效。"
++
++#: src/ui/pimax_eye.rs:571
++msgid "Enable gaze-steered VRS layer"
++msgstr "启用视线引导的 VRS 层"
++
++#: src/ui/pimax_eye.rs:572
++msgid ""
++"Activates VK_LAYER_P3C_vrs for newly launched Vulkan/Proton games (or pass "
++"P3C_VRS=1)"
++msgstr "为新启动的 Vulkan/Proton 游戏激活 VK_LAYER_P3C_vrs（或传入 P3C_VRS=1）"
++
++#: src/ui/pimax_eye.rs:575
++msgid ""
++"Off by default. Loads a standard Khronos Vulkan implicit layer (bypassed on "
++"Monado itself). Outer rings use 2x2 / 4x4 shading rate around your gaze "
++"point."
++msgstr "默认关闭。加载标准 Khronos Vulkan 隐式层（在 Monado 自身上会被绕过）。外环在注视点周围使用 2x2 / 4x4 着色率。"
++
++#: src/ui/pimax_eye.rs:580
++msgid "Sharp zone radius"
++msgstr "清晰区域半径"
++
++#: src/ui/pimax_eye.rs:581
++msgid ""
++"Full 1x1 detail radius around gaze in NDC units (default 0.30 — applies live)"
++msgstr "注视点周围完整 1x1 细节半径（NDC 单位，默认 0.30——即时生效）"
++
++#: src/ui/pimax_eye.rs:587
++msgid ""
++"Normalized radius around your gaze rendered at full 1x1 native shading rate."
++msgstr "注视点周围以完整 1x1 原生着色率渲染的归一化半径。"
++
++#: src/ui/pimax_eye.rs:592
++msgid "Mid ring radius"
++msgstr "中间环半径"
++
++#: src/ui/pimax_eye.rs:593
++msgid ""
++"2x2 medium-detail ring radius before outer 4x4 periphery (default 0.55 — "
++"applies live)"
++msgstr "外围 4x4 区域之前的 2x2 中等细节环半径（默认 0.55——即时生效）"
++
++#: src/ui/pimax_eye.rs:599
++msgid ""
++"Normalized radius for the 2x2 transition ring. Everything outside uses 4x4 "
++"shading rate (or 2x2 when capped)."
++msgstr "2x2 过渡环的归一化半径。环外区域使用 4x4 着色率（受上限限制时为 2x2）。"
++
++#: src/ui/pimax_eye.rs:604
++msgid "3D passes only (keep 2D UI sharp)"
++msgstr "仅 3D 通道（保持 2D 界面清晰）"
++
++#: src/ui/pimax_eye.rs:605
++msgid ""
++"Skip VRS on passes without a depth buffer so 2D HUDs and visor UI stay crisp "
++"(applies live)"
++msgstr "跳过没有深度缓冲的通道的 VRS，使 2D HUD 和面罩界面保持清晰（即时生效）"
++
++#: src/ui/pimax_eye.rs:608
++msgid ""
++"Skips VRS on passes without a bound depth attachment so 2D HUD overlays stay "
++"at native 1x1."
++msgstr "对未绑定深度附件的通道跳过 VRS，使 2D HUD 叠层保持原生 1x1。"
++
++#: src/ui/pimax_eye.rs:613
++msgid "Cap outer ring at 2x2"
++msgstr "将外环上限设为 2x2"
++
++#: src/ui/pimax_eye.rs:614
++msgid ""
++"Limit outer shading rate to 2x2 instead of 4x4 for cleaner cockpit text "
++"(applies live)"
++msgstr "将外环着色率限制为 2x2 而非 4x4，使座舱文字更清晰（即时生效）"
++
++#: src/ui/pimax_eye.rs:617
++msgid ""
++"Replaces outer 4x4 shading with 2x2 so 3D cockpit panels and distant details "
++"remain sharper."
++msgstr "将外围 4x4 着色替换为 2x2，使 3D 座舱面板和远处细节保持更清晰。"
++
++#: src/ui/pimax_pages.rs:1290
++msgid "Auto-compact NVIDIA display heads (experimental)"
++msgstr "自动整理 NVIDIA 显示头（实验性）"
++
++#: src/ui/pimax_pages.rs:1291
++msgid ""
++"Before starting VR, briefly bounce one monitor if non-adjacent CRTC heads "
++"block 2Heads1OR. Off by default"
++msgstr "如果非相邻的 CRTC 显示头阻塞 2Heads1OR，在启动 VR 前短暂开关一个显示器。默认关闭"
++
++#: src/ui/pimax_pages.rs:1294
++msgid ""
++"Experimental: checks NVIDIA DRM heads via drm_info before starting VR and "
++"briefly toggles one monitor (kscreen-doctor / wlr-randr / xrandr) if 2 "
++"desktop displays are occupying non-adjacent heads (e.g. Head 0 and Head 2)."
++msgstr "实验性功能：启动 VR 前通过 drm_info 检查 NVIDIA DRM 显示头；若两个桌面显示器占用非相邻显示头（例如 Head 0 和 Head 2），则短暂开关一个显示器（kscreen-doctor / wlr-randr / xrandr）。"
++
++#: src/ui/pimax_pages.rs:1971
++msgid ""
++"Not set — start VR with a saved map, position at center and click Capture"
++msgstr "未设置——请使用已保存的地图启动 VR，站到中心后点击“捕获”"
++
++#: src/ui/pimax_pages.rs:1981
++#, rust-format
++msgid "Floor &amp; center saved (head {head} m)"
++msgstr "已保存地面与中心（头顶高度 {head} 米）"
++
++#: src/ui/pimax_pages.rs:1983
++msgid "Floor &amp; center saved"
++msgstr "已保存地面与中心"
++
++#: src/ui/pimax_pages.rs:2187
++msgid "Floor &amp; room center"
++msgstr "地面与房间中心"
++
++#: src/ui/pimax_pages.rs:2191
++msgid ""
++"Runs p3c-roommap setup capture --apply while VR is running to detect your "
++"physical floor from the saved room map and store your standing/seated play-"
++"area center and forward direction."
++msgstr "在 VR 运行时运行 p3c-roommap setup capture --apply，根据已保存的房间地图检测物理地面，并保存您的站立/坐姿游玩区中心和朝向。"
++
++#: src/ui/pimax_pages.rs:2194 src/ui/pimax_pages.rs:2837
++msgid "Recapture"
++msgstr "重新捕获"
++
++#: src/ui/pimax_pages.rs:2196 src/ui/pimax_pages.rs:2839
++msgid "Capture"
++msgstr "捕获"
++
++#: src/ui/pimax_pages.rs:2240
++msgid "Min room map points"
++msgstr "房间地图最少点数"
++
++#: src/ui/pimax_pages.rs:2241
++msgid "Minimum 3D points required to save and accept a room map (default 100)"
++msgstr "保存并接受房间地图所需的最少 3D 点数（默认 100）"
++
++#: src/ui/pimax_pages.rs:2247
++msgid ""
++"Minimum number of triangulated 3D visual landmarks required when building or "
++"loading a room map. Lower (e.g. 30–60) for dim or sparse rooms; higher (e.g. "
++"150–300) to require a denser map before relocalizing. Takes effect on next "
++"VR start."
++msgstr "构建或加载房间地图时所需的三角化 3D 视觉地标最少数量。昏暗或稀疏的房间可调低（例如 30–60）；希望重定位前要求更密集的地图可调高（例如 150–300）。下次启动 VR 时生效。"
++
++#: src/ui/pimax_pages.rs:2279
++msgid "Min SLAM landmark distance (m)"
++msgstr "SLAM 地标最小距离（米）"
++
++#: src/ui/pimax_pages.rs:2280
++msgid ""
++"Ignore triangulated landmarks closer than this distance (default 0.33 m — "
++"applies live)"
++msgstr "忽略比该距离更近的三角化地标（默认 0.33 米——即时生效）"
++
++#: src/ui/pimax_pages.rs:2286
++msgid ""
++"Minimum distance from the headset cameras for Basalt SLAM to accept newly "
++"triangulated 3D landmarks. Higher values (0.33–0.60 m) reject nearby hands "
++"and controllers; lower values (0.12–0.25 m) allow tracking very close desk "
++"surfaces. Changes apply live without restarting Monado."
++msgstr "Basalt SLAM 接受新三角化的 3D 地标时，距头显摄像头的最小距离。较高值（0.33–0.60 米）会拒绝附近的手和手柄；较低值（0.12–0.25 米）可追踪距离很近的桌面。更改即时生效，无需重启 Monado。"
++
++#: src/ui/pimax_pages.rs:2728
++msgid "room setup capture failed"
++msgstr "房间设置捕获失败"
++
++#: src/ui/pimax_pages.rs:2731
++#, rust-format
++msgid "Failed to run {program}: {error}"
++msgstr "运行 {program} 失败：{error}"
++
++#: src/ui/pimax_pages.rs:2835
++msgid "Capturing..."
++msgstr "正在捕获..."
++
++#: src/ui/pimax_pages.rs:2844
++msgid "Capturing floor &amp; center (look around, then hold still ~5 s)..."
++msgstr "正在捕获地面与中心（请环顾四周，然后保持静止约 5 秒）..."
++
++#: src/ui/pimax_pages.rs:3056
++msgid "Controller Buttons"
++msgstr "手柄按键"
++
++#: src/ui/pimax_pages.rs:3057
++msgid ""
++"Assign custom actions to the Pi logo and Menu buttons (applies live). "
++"Warning: remapping the Menu buttons may break games that use them for in-"
++"game menus."
++msgstr "为 Pi 徽标键和菜单键指定自定义操作（即时生效）。警告：重新映射菜单键可能导致依赖菜单键打开游戏内菜单的游戏出现问题。"
++
++#: src/ui/pimax_pages.rs:3060 src/ui/pimax_pages.rs:3072
++msgid "OpenXR default (none)"
++msgstr "OpenXR 默认（无）"
++
++#: src/ui/pimax_pages.rs:3061
++msgid "Double-tap: Screenshot"
++msgstr "轻点两次：截图"
++
++#: src/ui/pimax_pages.rs:3062 src/ui/pimax_pages.rs:3073
++msgid "Single-press: Screenshot"
++msgstr "按一次：截图"
++
++#: src/ui/pimax_pages.rs:3063 src/ui/pimax_pages.rs:3074
++msgid "Single-press: Toggle Passthrough"
++msgstr "按一次：切换透视"
++
++#: src/ui/pimax_pages.rs:3064 src/ui/pimax_pages.rs:3075
++msgid "Double-tap: Toggle Passthrough"
++msgstr "轻点两次：切换透视"
++
++#: src/ui/pimax_pages.rs:3065 src/ui/pimax_pages.rs:3076
++msgid "Single-press: Panel Sleep/Wake"
++msgstr "按一次：面板休眠/唤醒"
++
++#: src/ui/pimax_pages.rs:3066 src/ui/pimax_pages.rs:3077
++msgid "Single-press: Auto-IPD"
++msgstr "按一次：自动瞳距"
++
++#: src/ui/pimax_pages.rs:3067 src/ui/pimax_pages.rs:3078
++msgid "Single-press: Mute/Unmute Mic"
++msgstr "按一次：静音/取消静音麦克风"
++
++#: src/ui/pimax_pages.rs:3068 src/ui/pimax_pages.rs:3079
++msgid "Double-tap: Mute/Unmute Mic"
++msgstr "轻点两次：静音/取消静音麦克风"
++
++#: src/ui/pimax_pages.rs:3071
++msgid "Double-tap: Screenshot (default)"
++msgstr "轻点两次：截图（默认）"
++
++#: src/ui/pimax_pages.rs:3082
++msgid "Left Pi button"
++msgstr "左侧 Pi 键"
++
++#: src/ui/pimax_pages.rs:3082
++msgid "Pi logo button on left controller"
++msgstr "左手柄上的 Pi 徽标键"
++
++#: src/ui/pimax_pages.rs:3083
++msgid "Right Pi button"
++msgstr "右侧 Pi 键"
++
++#: src/ui/pimax_pages.rs:3083
++msgid "Pi logo button on right controller (default: double-tap screenshot)"
++msgstr "右手柄上的 Pi 徽标键（默认：轻点两次截图）"
++
++#: src/ui/pimax_pages.rs:3084
++msgid "Left Menu button"
++msgstr "左侧菜单键"
++
++#: src/ui/pimax_pages.rs:3084
++msgid "Warning: may break games that use Menu for pause"
++msgstr "警告：可能导致使用菜单键暂停的游戏出现问题"
++
++#: src/ui/pimax_pages.rs:3085
++msgid "Right Menu button"
++msgstr "右侧菜单键"
++
++#: src/ui/pimax_pages.rs:3085
++msgid "Warning: may break games that use Menu"
++msgstr "警告：可能导致使用菜单键的游戏出现问题"
++
++#: src/ui/preferences_window.rs:131
++msgid "Monado UI"
++msgstr "Monado 界面"
++
++#: src/ui/profile_editor.rs:464
++#, rust-format
++msgid "{name} Name..."
++msgstr "{name}名称..."
 diff --git a/src/config.rs b/src/config.rs
-index 32474c691db1b8800ce5f1fb13fa5272db74a568..f6ebc12724b6398b130f2a8c8e1f8ba641b21b1d 100644
+index 32474c6..34f1bca 100644
 --- a/src/config.rs
 +++ b/src/config.rs
-@@ -16,6 +16,7 @@ use std::{
-     fs::File,
-     io::BufReader,
-     path::{Path, PathBuf},
-+    sync::atomic::{AtomicBool, Ordering},
- };
- 
- const DEFAULT_WIN_SIZE: [i32; 2] = [360, 400];
-@@ -28,6 +29,57 @@ fn default_theme_name() -> String {
+@@ -28,6 +28,45 @@ fn default_theme_name() -> String {
      "Follow system".into()
  }
  
@@ -7148,22 +7779,10 @@ index 32474c691db1b8800ce5f1fb13fa5272db74a568..f6ebc12724b6398b130f2a8c8e1f8ba6
 +    }
 +}
 +
-+static CHINESE_UI: AtomicBool = AtomicBool::new(false);
-+
-+/// Set once during startup, after applying the saved language preference.
-+pub fn set_chinese_ui(chinese: bool) {
-+    CHINESE_UI.store(chinese, Ordering::Relaxed);
-+}
-+
-+/// Used by the legacy Pimax Lab bilingual UI. New UI uses gettext directly.
-+pub fn using_chinese_ui() -> bool {
-+    CHINESE_UI.load(Ordering::Relaxed)
-+}
-+
  fn xrservicetype_deserializer_with_fallback<'de, D>(
      deserializer: D,
  ) -> Result<XRServiceType, D::Error>
-@@ -125,6 +177,8 @@ pub struct Config {
+@@ -125,6 +164,8 @@ pub struct Config {
      #[serde(default = "default_theme_name")]
      pub theme_name: String,
      #[serde(default)]
@@ -7172,7 +7791,7 @@ index 32474c691db1b8800ce5f1fb13fa5272db74a568..f6ebc12724b6398b130f2a8c8e1f8ba6
      pub global_preferences: GlobalPreferences,
      #[serde(default)]
      pub profiles_enabled: bool,
-@@ -143,6 +197,7 @@ impl Default for Config {
+@@ -143,6 +184,7 @@ impl Default for Config {
              user_profiles: Vec::default(),
              win_size: DEFAULT_WIN_SIZE,
              theme_name: default_theme_name(),
@@ -7180,7 +7799,7 @@ index 32474c691db1b8800ce5f1fb13fa5272db74a568..f6ebc12724b6398b130f2a8c8e1f8ba6
              global_preferences: GlobalPreferences::default(),
              profiles_enabled: false,
              xr_plugins: HashSet::default(),
-@@ -262,7 +317,10 @@ impl Config {
+@@ -262,7 +304,10 @@ impl Config {
  
  #[cfg(test)]
  mod tests {
@@ -7192,7 +7811,7 @@ index 32474c691db1b8800ce5f1fb13fa5272db74a568..f6ebc12724b6398b130f2a8c8e1f8ba6
      use std::path::Path;
  
      #[test]
-@@ -291,4 +349,25 @@ mod tests {
+@@ -291,4 +336,25 @@ mod tests {
              XRServiceType::Monado
          );
      }
@@ -7219,7 +7838,7 @@ index 32474c691db1b8800ce5f1fb13fa5272db74a568..f6ebc12724b6398b130f2a8c8e1f8ba6
 +    }
  }
 diff --git a/src/env_var_descriptions.rs b/src/env_var_descriptions.rs
-index 3ab5112b9e1b5dfafffbb1427553062fc5bbfac0..2de8faa48d1bff1c846092a315a3a96e06bc5892 100644
+index 3ab5112..2de8faa 100644
 --- a/src/env_var_descriptions.rs
 +++ b/src/env_var_descriptions.rs
 @@ -1,60 +1,86 @@
@@ -7324,12 +7943,12 @@ index 3ab5112b9e1b5dfafffbb1427553062fc5bbfac0..2de8faa48d1bff1c846092a315a3a96e
      ]
  }
 diff --git a/src/main.rs b/src/main.rs
-index 88a4e884d9a1c1911a972680b14c3496921510a3..d1aaa200f4cf629eae3b2e74ab2b0c863985d7d5 100644
+index 88a4e88..d29c438 100644
 --- a/src/main.rs
 +++ b/src/main.rs
 @@ -1,4 +1,5 @@
  use anyhow::Result;
-+use config::{Config, UiLanguage, set_chinese_ui};
++use config::{Config, UiLanguage};
  use constants::{APP_ID, APP_NAME, GETTEXT_PACKAGE, LOCALE_DIR, RESOURCES_BASE_PATH, resources};
  use file_builders::{
      active_runtime_json::restore_active_runtime_backup,
@@ -7361,7 +7980,7 @@ index 88a4e884d9a1c1911a972680b14c3496921510a3..d1aaa200f4cf629eae3b2e74ab2b0c86
  fn restore_steam_xr_files() {
      if let Err(e) = restore_active_runtime_backup() {
          warn!("failed to restore active runtime: {e}");
-@@ -145,12 +153,29 @@ fn main() -> Result<()> {
+@@ -145,12 +153,26 @@ fn main() -> Result<()> {
          error!("Failed to remove old log files: {e}");
      }
  
@@ -7386,16 +8005,13 @@ index 88a4e884d9a1c1911a972680b14c3496921510a3..d1aaa200f4cf629eae3b2e74ab2b0c86
 +    }
      gettextrs::bindtextdomain(GETTEXT_PACKAGE, LOCALE_DIR).expect("Unable to bind the text domain");
      gettextrs::textdomain(GETTEXT_PACKAGE).expect("Unable to switch to the text domain");
-+    // Base the legacy Lab widgets on the catalog that actually loaded, not on
-+    // a best-effort parsing of LANGUAGE/LC_ALL/LANG precedence.
-+    set_chinese_ui(gettextrs::gettext("Follow system") == "跟随系统");
  
 -    gtk::init()?;
      glib::set_application_name(APP_NAME);
  
      {
 diff --git a/src/profile.rs b/src/profile.rs
-index c32342f15a7d9ab78f07e5fe2a8416555ddacc4f..779fadfb0e03c78a14a426644a36d8b5ad8e0f76 100644
+index c32342f..779fadf 100644
 --- a/src/profile.rs
 +++ b/src/profile.rs
 @@ -8,6 +8,7 @@ use crate::{
@@ -7493,7 +8109,7 @@ index c32342f15a7d9ab78f07e5fe2a8416555ddacc4f..779fadfb0e03c78a14a426644a36d8b5
                      let p = home.join(".local").join(sub).join(slug);
                      if has_vrclient(&p) {
 diff --git a/src/ui/about_dialog.rs b/src/ui/about_dialog.rs
-index 09fef6db6167a264afdd4790014d624509d4bdfc..a8d13b1bc3741071db0ccec04468ca4b2820cedc 100644
+index 09fef6d..a8d13b1 100644
 --- a/src/ui/about_dialog.rs
 +++ b/src/ui/about_dialog.rs
 @@ -8,6 +8,7 @@ use crate::{
@@ -7616,7 +8232,7 @@ index 09fef6db6167a264afdd4790014d624509d4bdfc..a8d13b1bc3741071db0ccec04468ca4b
          ]
          .map(|s| format!("- {s}"))
 diff --git a/src/ui/alert.rs b/src/ui/alert.rs
-index 1bce4b80428b58f50d3c46317f9b92b6e4030e0c..b990acd67f12810725279ef3dbf75449c26246c7 100644
+index 1bce4b8..b990acd 100644
 --- a/src/ui/alert.rs
 +++ b/src/ui/alert.rs
 @@ -1,4 +1,5 @@
@@ -7646,7 +8262,7 @@ index 1bce4b80428b58f50d3c46317f9b92b6e4030e0c..b990acd67f12810725279ef3dbf75449
          if res == "yes" {
              on_yes();
 diff --git a/src/ui/app.rs b/src/ui/app.rs
-index c9c01228846ab0add5727b5139432378b0c923b6..7cb28e4b52d535135ed488832da881bcd8001c62 100644
+index c9c0122..7cb28e4 100644
 --- a/src/ui/app.rs
 +++ b/src/ui/app.rs
 @@ -61,6 +61,7 @@ use crate::{
@@ -8043,7 +8659,7 @@ index c9c01228846ab0add5727b5139432378b0c923b6..7cb28e4b52d535135ed488832da881bc
          setcap_confirm_dialog.set_response_appearance("yes", ResponseAppearance::Suggested);
  
 diff --git a/src/ui/build_window.rs b/src/ui/build_window.rs
-index e2332b42d39a38b57c0cc0ed2ba9ea11b9cc94e9..711d6c9351e3aafb3abcc28ed5d4719c5e1b3abf 100644
+index e2332b4..711d6c9 100644
 --- a/src/ui/build_window.rs
 +++ b/src/ui/build_window.rs
 @@ -3,6 +3,7 @@
@@ -8101,7 +8717,7 @@ index e2332b42d39a38b57c0cc0ed2ba9ea11b9cc94e9..711d6c9351e3aafb3abcc28ed5d4719c
                      }
                      _ => {}
 diff --git a/src/ui/cmdline_opts.rs b/src/ui/cmdline_opts.rs
-index 57e5c1eda097dfeb9e219b1d38cb0339c8af4305..2f795635821e713760ef25b6885b65c98a303838 100644
+index 57e5c1e..2f79563 100644
 --- a/src/ui/cmdline_opts.rs
 +++ b/src/ui/cmdline_opts.rs
 @@ -2,6 +2,7 @@ use crate::{
@@ -8176,7 +8792,7 @@ index 57e5c1eda097dfeb9e219b1d38cb0339c8af4305..2f795635821e713760ef25b6885b65c9
              profiles.iter().for_each(|p| {
                  println!("{}: \"{}\"", p.uuid, p.name);
 diff --git a/src/ui/debug_view.rs b/src/ui/debug_view.rs
-index 88a832d1c525fd263841fe0fad443703901d9ef8..fa697946cd99ee349d3d7c696c22d38946a1f58b 100644
+index 88a832d..13b0ab3 100644
 --- a/src/ui/debug_view.rs
 +++ b/src/ui/debug_view.rs
 @@ -21,6 +21,7 @@ use crate::{
@@ -8388,6 +9004,41 @@ index 88a832d1c525fd263841fe0fad443703901d9ef8..fa697946cd99ee349d3d7c696c22d389
                          #[track = "model.changed(Self::smart_smoothing_flow())"]
                          set_active: model.smart_smoothing_flow,
                          connect_active_notify[sender] => move |row| {
+@@ -365,14 +394,14 @@ impl AsyncComponent for DebugView {
+                         },
+                     },
+                     adw::ComboRow {
+-                        set_title: "Optical-flow backend (heavily experimental)",
+-                        set_subtitle: "Choose NVIDIA hardware OFA (VK_NV_optical_flow) or compute shader. Falls back to compute if unavailable. Applies live",
++                        set_title: &gettext("Optical-flow backend (heavily experimental)"),
++                        set_subtitle: &gettext("Choose NVIDIA hardware OFA (VK_NV_optical_flow) or compute shader. Falls back to compute if unavailable. Applies live"),
+                         set_subtitle_lines: 0,
+-                        set_tooltip_text: Some("Heavily experimental: Auto uses NVIDIA Optical Flow Accelerator (VK_NV_optical_flow) when supported and falls back to the compute shader on AMD or older GPUs."),
++                        set_tooltip_text: Some(&gettext("Heavily experimental: Auto uses NVIDIA Optical Flow Accelerator (VK_NV_optical_flow) when supported and falls back to the compute shader on AMD or older GPUs.")),
+                         set_model: Some(&gtk::StringList::new(&[
+-                            "Auto (NVIDIA OFA \u{2192} Compute)",
+-                            "Compute shader (all GPUs)",
+-                            "NVIDIA Hardware OFA (VK_NV_optical_flow)",
++                            gettext("Auto (NVIDIA OFA \u{2192} Compute)").as_str(),
++                            gettext("Compute shader (all GPUs)").as_str(),
++                            gettext("NVIDIA Hardware OFA (VK_NV_optical_flow)").as_str(),
+                         ])),
+                         #[track = "model.changed(Self::smart_smoothing_flow_backend())"]
+                         set_selected: model.smart_smoothing_flow_backend,
+@@ -381,10 +410,10 @@ impl AsyncComponent for DebugView {
+                         },
+                     },
+                     adw::SwitchRow {
+-                        set_title: "Optical-flow cockpit/UI guard (heavily experimental)",
+-                        set_subtitle: "Forward-backward consistency &amp; edge gating \u{2014} falls back to ATW on HUDs/cockpit edges. Applies live",
++                        set_title: &gettext("Optical-flow cockpit/UI guard (heavily experimental)"),
++                        set_subtitle: &gettext("Forward-backward consistency &amp; edge gating \u{2014} falls back to ATW on HUDs/cockpit edges. Applies live"),
+                         set_subtitle_lines: 0,
+-                        set_tooltip_text: Some("Heavily experimental: checks forward-backward flow agreement and luma edges so static cockpits, pillars, and HUD text fall back to clean ATW instead of smearing."),
++                        set_tooltip_text: Some(&gettext("Heavily experimental: checks forward-backward flow agreement and luma edges so static cockpits, pillars, and HUD text fall back to clean ATW instead of smearing.")),
+                         #[track = "model.changed(Self::smart_smoothing_flow_fb_check())"]
+                         set_active: model.smart_smoothing_flow_fb_check,
+                         connect_active_notify[sender] => move |row| {
 @@ -399,7 +428,7 @@ impl AsyncComponent for DebugView {
                  set_selection_mode: gtk::SelectionMode::None,
                  add_css_class: "background",
@@ -8578,7 +9229,7 @@ index 88a832d1c525fd263841fe0fad443703901d9ef8..fa697946cd99ee349d3d7c696c22d389
                  .build(),
              profile: init.profile,
 diff --git a/src/ui/devices_box.rs b/src/ui/devices_box.rs
-index 2cad01a255e81f2f0277e04fb05fdfa310ed6386..406bd69a836943c049d27c6058dd6c7f504a3c25 100644
+index 2cad01a..406bd69 100644
 --- a/src/ui/devices_box.rs
 +++ b/src/ui/devices_box.rs
 @@ -4,6 +4,7 @@ use crate::{
@@ -8626,7 +9277,7 @@ index 2cad01a255e81f2f0277e04fb05fdfa310ed6386..406bd69a836943c049d27c6058dd6c7f
                      }
                      models.push(row_model);
 diff --git a/src/ui/factories/device_row_factory.rs b/src/ui/factories/device_row_factory.rs
-index 217389ad820e45bff4e855ee259f8c1c5aeb36e9..5ebb29aeddaed498f3be322585076fc9f4e4b63f 100644
+index 217389a..5ebb29a 100644
 --- a/src/ui/factories/device_row_factory.rs
 +++ b/src/ui/factories/device_row_factory.rs
 @@ -5,9 +5,36 @@ use crate::{
@@ -8701,7 +9352,7 @@ index 217389ad820e45bff4e855ee259f8c1c5aeb36e9..5ebb29aeddaed498f3be322585076fc9
                  set_popover: brightness_popover = &gtk::Popover {
                      gtk::Box {
 diff --git a/src/ui/factories/env_var_row_factory.rs b/src/ui/factories/env_var_row_factory.rs
-index 23b7bb259db4fc3b52d0139645eee6a224975e90..fa3366bd3650dc6af30265d07c2ca7a3f002e93a 100644
+index 23b7bb2..fa3366b 100644
 --- a/src/ui/factories/env_var_row_factory.rs
 +++ b/src/ui/factories/env_var_row_factory.rs
 @@ -1,6 +1,7 @@
@@ -8722,7 +9373,7 @@ index 23b7bb259db4fc3b52d0139645eee6a224975e90..fa3366bd3650dc6af30265d07c2ca7a3
                  add_css_class: "flat",
                  add_css_class: "circular",
 diff --git a/src/ui/libsurvive_setup_window.rs b/src/ui/libsurvive_setup_window.rs
-index 148767355bc36e859f1524a96a7b08dde18a0d05..3b532f5f3046e87661498f6a0c16de8a032e08ff 100644
+index 1487673..3b532f5 100644
 --- a/src/ui/libsurvive_setup_window.rs
 +++ b/src/ui/libsurvive_setup_window.rs
 @@ -6,11 +6,15 @@ use crate::{
@@ -8971,7 +9622,7 @@ index 148767355bc36e859f1524a96a7b08dde18a0d05..3b532f5f3046e87661498f6a0c16de8a
                  .item_type(gtk::FileFilter::static_type())
                  .build(),
 diff --git a/src/ui/main_view.rs b/src/ui/main_view.rs
-index 770b404acb995a3cfc7d353810f811fa85d70715..69bd7435b270d0c006aba24ddc5cf123fa3af0dd 100644
+index 3c118e9..eb8261c 100644
 --- a/src/ui/main_view.rs
 +++ b/src/ui/main_view.rs
 @@ -36,6 +36,7 @@ use crate::{
@@ -9229,7 +9880,23 @@ index 770b404acb995a3cfc7d353810f811fa85d70715..69bd7435b270d0c006aba24ddc5cf123
                              Some(&copiable_code_snippet(&format!(
                                  "sudo {}",
                                  setcap_cap_sys_nice_eip_cmd(&executable).join(" ")
-@@ -645,7 +636,7 @@ impl AsyncComponent for MainView {
+@@ -607,6 +598,15 @@ impl AsyncComponent for MainView {
+                 init.selected_profile.features.openhmd.enabled,
+             ));
+ 
++        // Explain managed-value precedence once at start-up. The selected profile overrides global preferences,
++        // and Command::envs gives that resulting map precedence over the inherited session environment.
++        for line in crate::ui::pimax_common::audit_managed_keys(
++            &init.config.global_preferences.env_vars,
++            &init.selected_profile.environment,
++        ) {
++            tracing::warn!("{line}");
++        }
++
+         // Pimax pages: Home summary + Headset / Eye Tracking / Controllers pages in the shell's slots.
+         let pimax_init = PimaxPageInit {
+             env_vars: std::rc::Rc::new(std::cell::RefCell::new(init.config.global_preferences.env_vars.clone())),
+@@ -636,7 +636,7 @@ impl AsyncComponent for MainView {
          let devices_box = DevicesBox::builder().launch(()).detach();
          let clients_box = ClientsBox::builder().launch(()).detach();
          let monado_gui_btn = gtk::Button::builder()
@@ -9239,7 +9906,7 @@ index 770b404acb995a3cfc7d353810f811fa85d70715..69bd7435b270d0c006aba24ddc5cf123
              .build();
          monado_gui_btn.connect_clicked(clone!(
 diff --git a/src/ui/openhmd_calibration_box.rs b/src/ui/openhmd_calibration_box.rs
-index e95cdc27e1483bbb7f1e47f65456e54d6d7568ac..7a0e24500a60ed33551e8e4caa843b83ac0232e7 100644
+index e95cdc2..7a0e245 100644
 --- a/src/ui/openhmd_calibration_box.rs
 +++ b/src/ui/openhmd_calibration_box.rs
 @@ -1,4 +1,5 @@
@@ -9278,7 +9945,7 @@ index e95cdc27e1483bbb7f1e47f65456e54d6d7568ac..7a0e24500a60ed33551e8e4caa843b83
                  #[track = "model.changed(Self::xrservice_active())"]
                  set_sensitive: !model.xrservice_active,
 diff --git a/src/ui/pimax_common.rs b/src/ui/pimax_common.rs
-index 5d41c3d5a4c9e0ee6032d9378161dbb21f4df505..20ac3a9b04869ea527bd0cb73300752a6cd81e39 100644
+index 24342c5..f9de0e5 100644
 --- a/src/ui/pimax_common.rs
 +++ b/src/ui/pimax_common.rs
 @@ -4,6 +4,7 @@
@@ -9408,20 +10075,187 @@ index 5d41c3d5a4c9e0ee6032d9378161dbb21f4df505..20ac3a9b04869ea527bd0cb73300752a
              move |row| {
                  let v = choices.get(row.selected() as usize).and_then(|(_, v)| *v);
                  c.set(k, v.map(String::from));
-@@ -614,6 +622,11 @@ pub fn hint_label(text: &str) -> gtk::Label {
+@@ -612,4 +620,177 @@ pub fn hint_label(text: &str) -> gtk::Label {
+         .build()
+ }
  
- pub const STALE_HINT: &str = "Start the session to see live headset data.";
- 
+-pub const STALE_HINT: &str = "Start the session to see live headset data.";
 +/// Translated stale-status hint for callers building Pimax UI text.
 +pub fn stale_hint() -> String {
-+    gettext(STALE_HINT)
++    gettext("Start the session to see live headset data.")
 +}
 +
- /// Environment variables the Pimax pages own. The generic Environment Variables list must not offer a second
- /// editor for them: two editors for one value is how a leftover experiment silently cancels a GUI setting.
- pub const MANAGED_KEYS: &[&str] = &[
++/// Experimental driver options remain managed so profile and session overrides stay visible and auditable.
++pub const EXPERIMENTAL_OPTION_KEYS: &[&str] = &[
++    "CONSTELLATION_RAW_PEAK_FALLBACK",
++    "CONSTELLATION_RAW_PEAK_THRESHOLD",
++    "CONSTELLATION_TEMPORAL_HYPOTHESES",
++    "CONSTELLATION_TEMPORAL_HYPOTHESES_MAX",
++    "CONSTELLATION_TEMPORAL_HYPOTHESES_AGE_MS",
++    "CONSTELLATION_TEMPORAL_HYPOTHESES_ASSOC_PX",
++    "CONSTELLATION_TEMPORAL_HYPOTHESES_MAX_RMS_PX",
++    "CONSTELLATION_FEW_POINT_PRIOR",
++    "CONSTELLATION_FEW_POINT_MIN_SPREAD_PX",
++    "CONSTELLATION_FEW_POINT_MIN_BLOBS",
++    "CONSTELLATION_FEW_POINT_MAX_POS_SIGMA_CM",
++    "CONSTELLATION_FEW_POINT_MAX_ROT_SIGMA_DEG",
++    "CONSTELLATION_ASSOC_RADIUS_PX",
++    "CONSTELLATION_FAST_ICP_REFINE",
++    "CONSTELLATION_GAP_CLUSTER_PX",
++    "CONSTELLATION_DEEP_SEARCH_DELAY_MS",
++    "CONSTELLATION_DEEP_SEARCH_MIN_FAILS",
++    "CONSTELLATION_DROPOUT_TRACE",
++    "CONSTELLATION_P3P_CACHE",
++    "PIMAX_CTRL_IMU_CALIBRATED",
++    "CONSTELLATION_PRIOR_LOST_TIMEOUT_MS",
++];
++
++/// Other environment variables the Pimax pages own. The generic Environment Variables list must not offer a
++/// second editor for them: two editors for one value is how a leftover experiment silently cancels a GUI setting.
++pub const MANAGED_KEYS: &[&str] = &[
++    "CONSTELLATION_TRACKER_PROFILE",
++    "PIMAX_AUDIO_INPUT",
++    "PIMAX_AUDIO_OUTPUT",
++    "PIMAX_AUTO_IPD_AT",
++    "PIMAX_BRIGHTNESS",
++    "PIMAX_CAMERA_HZ",
++    "PIMAX_CA_SCALE",
++    "PIMAX_CONSTELLATION",
++    "PIMAX_DISTORTION_ZOOM",
++    "PIMAX_DOUBLE_TAP_PASSTHROUGH",
++    "PIMAX_EYE_CALIB",
++    "PIMAX_EYE_FLIP",
++    "PIMAX_EYE_TRACKING",
++    "PIMAX_FOVEATION",
++    "PIMAX_FOV_H_PERCENT",
++    "PIMAX_FOV_PERCENT",
++    "PIMAX_FOV_V_PERCENT",
++    "PIMAX_GPU",
++    "PIMAX_HAPTIC_INTENSITY",
++    "PIMAX_HIDDEN_AREA",
++    "PIMAX_IPD_MM",
++    "PIMAX_IPD_OFFSET_MM",
++    "PIMAX_LENS_SEP_MM",
++    "PIMAX_LIGHTHOUSE",
++    "PIMAX_LOCAL_DIMMING",
++    "PIMAX_REFRESH_HZ",
++    "PIMAX_RESTART_AT",
++    "PIMAX_ROOMMAP",
++    "PIMAX_SLAM",
++    "PIMAX_STICK_DEADZONE",
++    "PIMAX_UPSCALE",
++    "PIMAX_VOLUME_KEYS",
++    "XRT_COMPOSITOR_COLOR_B",
++    "XRT_COMPOSITOR_COLOR_G",
++    "XRT_COMPOSITOR_COLOR_R",
++    "XRT_COMPOSITOR_CONTRAST",
++    "XRT_COMPOSITOR_DYNAMIC_LENS",
++    "XRT_COMPOSITOR_GAZE_CA",
++    "XRT_COMPOSITOR_RADIAL_MTF",
++    "XRT_COMPOSITOR_SATURATION",
++    "XRT_COMPOSITOR_SCALE_PERCENTAGE",
++    "XRT_COMPOSITOR_SHARPNESS",
++    "XRT_FOVEATION_CONTEXT_PERCENT",
++    "XRT_FOVEATION_INSET_DEG",
++    "XRT_FOVEATION_INSET_DENSITY_PERCENT",
++    "XRT_SMART_SMOOTHING_FLOW",
++];
++
++pub fn is_managed_key(k: &str) -> bool {
++    MANAGED_KEYS.contains(&k) || EXPERIMENTAL_OPTION_KEYS.contains(&k)
++}
++
++/// Return the value the XR service receives: the selected profile overrides global preferences, and the
++/// configured map passed to Command::envs overrides the inherited session environment.
++fn effective_environment_value<'a>(
++    global: Option<&'a String>,
++    profile: Option<&'a String>,
++    session: Option<&'a String>,
++) -> Option<&'a String> {
++    profile.or(global).or(session)
++}
++
++fn audit_managed_key(
++    k: &str,
++    global: Option<&String>,
++    profile: Option<&String>,
++    session: Option<&String>,
++) -> Vec<String> {
++    let mut out = Vec::new();
++    let effective = effective_environment_value(global, profile, session);
++    if let Some(p) = profile {
++        if global != Some(p) {
++            let global_value = global.map(|v| format!("{v:?}")).unwrap_or_else(|| "the driver default".into());
++            out.push(format!(
++                "{k}: selected profile value {p:?} overrides the global value {global_value} and, through Command::envs, any inherited session value"
++            ));
++            return out;
++        }
++    }
++    match (global, session) {
++        (Some(g), Some(i)) if g != i => out.push(format!(
++            "{k}: configured value {g:?} overrides inherited session value {i:?}; Command::envs gives the configured map precedence"
++        )),
++        (None, Some(_)) if profile.is_none() => out.push(format!(
++            "{k}={:?} comes from the inherited session; neither global preferences nor the selected profile overrides it",
++            effective.unwrap()
++        )),
++        _ => {}
++    }
++    out
++}
++
++/// Warn about managed values that differ between global preferences, the selected profile and the inherited session.
++pub fn audit_managed_keys(
++    global: &std::collections::HashMap<String, String>,
++    profile: &std::collections::HashMap<String, String>,
++) -> Vec<String> {
++    let mut out = Vec::new();
++    for k in MANAGED_KEYS.iter().chain(EXPERIMENTAL_OPTION_KEYS.iter()) {
++        let inherited = std::env::var(k).ok().filter(|v| !v.is_empty());
++        out.extend(audit_managed_key(k, global.get(*k), profile.get(*k), inherited.as_ref()));
++    }
++    out
++}
++
++#[cfg(test)]
++mod managed_environment_tests {
++    use super::*;
++
++    #[test]
++    fn precedence_is_profile_then_global_then_session() {
++        let global = "global".to_string();
++        let profile = "profile".to_string();
++        let session = "session".to_string();
++        assert_eq!(
++            effective_environment_value(Some(&global), Some(&profile), Some(&session)),
++            Some(&profile)
++        );
++        assert_eq!(effective_environment_value(Some(&global), None, Some(&session)), Some(&global));
++        assert_eq!(effective_environment_value(None, None, Some(&session)), Some(&session));
++        assert_eq!(effective_environment_value(None, None, None), None);
++
++        let profile_warning = audit_managed_key("MANAGED", Some(&global), Some(&profile), Some(&session));
++        assert_eq!(profile_warning.len(), 1);
++        assert!(profile_warning[0].contains("selected profile"));
++        assert!(profile_warning[0].contains("global value"));
++        assert!(profile_warning[0].contains("Command::envs"));
++
++        let global_warning = audit_managed_key("MANAGED", Some(&global), None, Some(&session));
++        assert_eq!(global_warning.len(), 1);
++        assert!(global_warning[0].contains("overrides inherited session"));
++        assert!(global_warning[0].contains("Command::envs"));
++    }
++
++    #[test]
++    fn every_experimental_option_is_managed() {
++        for key in EXPERIMENTAL_OPTION_KEYS {
++            assert!(is_managed_key(key), "unmanaged experimental option: {key}");
++        }
++    }
++}
 diff --git a/src/ui/pimax_eye.rs b/src/ui/pimax_eye.rs
-index f931e5477714cd82b2ca866b067456b3751edb9d..09771c44ebbc97c13582760dad41240c7c3f7eca 100644
+index f931e54..d3ee97f 100644
 --- a/src/ui/pimax_eye.rs
 +++ b/src/ui/pimax_eye.rs
 @@ -3,15 +3,31 @@
@@ -9840,7 +10674,7 @@ index f931e5477714cd82b2ca866b067456b3751edb9d..09771c44ebbc97c13582760dad41240c
                  },
              )
          };
-@@ -345,69 +480,81 @@ impl SimpleComponent for EyeTrackingPage {
+@@ -345,198 +480,219 @@ impl SimpleComponent for EyeTrackingPage {
          ipd_group.add(&with_tooltip(
              ctx.num_row(
                  "PIMAX_IPD_OFFSET_MM",
@@ -9941,7 +10775,83 @@ index f931e5477714cd82b2ca866b067456b3751edb9d..09771c44ebbc97c13582760dad41240c
          ));
          settings.add(&fov_detail);
          // HEAVILY EXPERIMENTAL: gaze-steered Vulkan VRS layer (VK_KHR_fragment_shading_rate) for non-quad-view games.
-@@ -473,70 +620,79 @@ impl SimpleComponent for EyeTrackingPage {
+         let vrs = with_tooltip(
+             adw::ExpanderRow::builder()
+-                .title("Gaze-steered VRS foveation (heavily experimental)")
+-                .subtitle("Heavily experimental Vulkan fragment shading rate for 2-view games (e.g. Star Citizen). Off by default")
++                .title(gettext("Gaze-steered VRS foveation (heavily experimental)"))
++                .subtitle(gettext("Heavily experimental Vulkan fragment shading rate for 2-view games (e.g. Star Citizen). Off by default"))
+                 .build(),
+-            "Heavily experimental: enables VK_LAYER_P3C_vrs (VK_KHR_fragment_shading_rate) steered by 120 Hz Tobii gaze for games that do not support quad views. Must be enabled before starting VR/game; radius sliders apply live once active.",
++            &gettext("Heavily experimental: enables VK_LAYER_P3C_vrs (VK_KHR_fragment_shading_rate) steered by 120 Hz Tobii gaze for games that do not support quad views. Must be enabled before starting VR/game; radius sliders apply live once active."),
+         );
+         vrs.add_row(&with_tooltip(
+             ctx.bool_row(
+                 "P3C_VRS",
+-                "Enable gaze-steered VRS layer",
+-                "Activates VK_LAYER_P3C_vrs for newly launched Vulkan/Proton games (or pass P3C_VRS=1)",
++                &gettext("Enable gaze-steered VRS layer"),
++                &gettext("Activates VK_LAYER_P3C_vrs for newly launched Vulkan/Proton games (or pass P3C_VRS=1)"),
+                 false,
+             ),
+-            "Off by default. Loads a standard Khronos Vulkan implicit layer (bypassed on Monado itself). Outer rings use 2x2 / 4x4 shading rate around your gaze point.",
++            &gettext("Off by default. Loads a standard Khronos Vulkan implicit layer (bypassed on Monado itself). Outer rings use 2x2 / 4x4 shading rate around your gaze point."),
+         ));
+         vrs.add_row(&with_tooltip(
+             ctx.num_row(
+                 "P3C_VRS_INNER",
+-                "Sharp zone radius",
+-                "Full 1x1 detail radius around gaze in NDC units (default 0.30 — applies live)",
++                &gettext("Sharp zone radius"),
++                &gettext("Full 1x1 detail radius around gaze in NDC units (default 0.30 — applies live)"),
+                 0.30,
+                 0.15,
+                 0.60,
+                 0.05,
+             ),
+-            "Normalized radius around your gaze rendered at full 1x1 native shading rate.",
++            &gettext("Normalized radius around your gaze rendered at full 1x1 native shading rate."),
+         ));
+         vrs.add_row(&with_tooltip(
+             ctx.num_row(
+                 "P3C_VRS_MID",
+-                "Mid ring radius",
+-                "2x2 medium-detail ring radius before outer 4x4 periphery (default 0.55 — applies live)",
++                &gettext("Mid ring radius"),
++                &gettext("2x2 medium-detail ring radius before outer 4x4 periphery (default 0.55 — applies live)"),
+                 0.55,
+                 0.35,
+                 0.90,
+                 0.05,
+             ),
+-            "Normalized radius for the 2x2 transition ring. Everything outside uses 4x4 shading rate (or 2x2 when capped).",
++            &gettext("Normalized radius for the 2x2 transition ring. Everything outside uses 4x4 shading rate (or 2x2 when capped)."),
+         ));
+         vrs.add_row(&with_tooltip(
+             ctx.bool_row(
+                 "P3C_VRS_3D_ONLY",
+-                "3D passes only (keep 2D UI sharp)",
+-                "Skip VRS on passes without a depth buffer so 2D HUDs and visor UI stay crisp (applies live)",
++                &gettext("3D passes only (keep 2D UI sharp)"),
++                &gettext("Skip VRS on passes without a depth buffer so 2D HUDs and visor UI stay crisp (applies live)"),
+                 true,
+             ),
+-            "Skips VRS on passes without a bound depth attachment so 2D HUD overlays stay at native 1x1.",
++            &gettext("Skips VRS on passes without a bound depth attachment so 2D HUD overlays stay at native 1x1."),
+         ));
+         vrs.add_row(&with_tooltip(
+             ctx.bool_row(
+                 "P3C_VRS_MAX_2X2",
+-                "Cap outer ring at 2x2",
+-                "Limit outer shading rate to 2x2 instead of 4x4 for cleaner cockpit text (applies live)",
++                &gettext("Cap outer ring at 2x2"),
++                &gettext("Limit outer shading rate to 2x2 instead of 4x4 for cleaner cockpit text (applies live)"),
+                 false,
+             ),
+-            "Replaces outer 4x4 shading with 2x2 so 3D cockpit panels and distant details remain sharper.",
++            &gettext("Replaces outer 4x4 shading with 2x2 so 3D cockpit panels and distant details remain sharper."),
+         ));
+         settings.add(&vrs);
          // HEAVILY EXPERIMENTAL: gaze-dependent CA and radial edge MTF boost.
          let dlc = with_tooltip(
              adw::ExpanderRow::builder()
@@ -10232,10 +11142,10 @@ index f931e5477714cd82b2ca866b067456b3751edb9d..09771c44ebbc97c13582760dad41240c
      }
  }
 diff --git a/src/ui/pimax_pages.rs b/src/ui/pimax_pages.rs
-index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf3121a3dfd1 100644
+index 5d1b7fb..28dd6d9 100644
 --- a/src/ui/pimax_pages.rs
 +++ b/src/ui/pimax_pages.rs
-@@ -2,11 +2,13 @@
+@@ -2,27 +2,59 @@
  //! (The Eye Tracking page lives in pimax_eye.rs.) All components share `PimaxOutMsg` / `PimaxPageInit`.
  
  use super::pimax_common::{
@@ -10250,11 +11160,13 @@ index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf31
 +use gettextrs::gettext;
  use relm4::{ComponentParts, ComponentSender, SimpleComponent, gtk};
  
- use std::{
-@@ -16,6 +18,31 @@ use std::{
+-use std::{cell::Cell, rc::Rc};
++use std::{
++    cell::Cell,
++    rc::Rc,
++};
  
  const DASH: &str = "\u{2014}";
- const LAB_DISCLAIMER_ZH: &str = "这些选项未必会增加追踪质量，一般情况下为开发使用";
 +const REFRESH_RATE_CHOICES: &[(&str, Option<u32>)] = &[
 +    (msgid("Headset default"), None),
 +    ("72 Hz", Some(72)),
@@ -10280,35 +11192,9 @@ index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf31
 +    (msgid("Pimax Extended (default)"), None),
 +    (msgid("Upstream (Beyley stock)"), Some("upstream")),
 +];
- #[cfg(test)]
- const LAB_OPTION_KEYS: &[&str] = &[
-     "CONSTELLATION_RAW_PEAK_FALLBACK",
-@@ -67,7 +94,6 @@ impl LabText for adw::ExpanderRow {
- }
  
- fn lab_i18n<T: LabText + Clone + 'static>(
--
-     row: T,
-     en_title: &'static str,
-     zh_title: &'static str,
-@@ -102,7 +128,15 @@ fn lab_bool(
-     language: Rc<RefCell<bool>>,
-     callbacks: LabCallbacks,
- ) -> adw::SwitchRow {
--    lab_i18n(ctx.bool_row(key, en_title, en_desc, false), en_title, zh_title, en_desc, zh_desc, language, callbacks)
-+    lab_i18n(
-+        ctx.bool_row(key, en_title, en_desc, false),
-+        en_title,
-+        zh_title,
-+        en_desc,
-+        zh_desc,
-+        language,
-+        callbacks,
-+    )
- }
- 
- #[allow(clippy::too_many_arguments)]
-@@ -136,11 +170,13 @@ fn lab_num(
+ /// Render resolution slider: 1.00× = the panel's native resolution, lower values render fewer pixels.
+ /// The factor applies per axis (width and height), so the pixel count goes with its square.
  fn render_resolution_row<F: Fn(f64) + 'static>(percent: f64, on_change: F) -> adw::ActionRow {
      fn caption(pct: f64) -> String {
          let f = pct / 100.0;
@@ -10324,7 +11210,7 @@ index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf31
          .subtitle(caption(percent))
          .build();
      let adj = gtk::Adjustment::new(percent, 30.0, 150.0, 5.0, 10.0, 0.0);
-@@ -151,10 +187,10 @@ fn render_resolution_row<F: Fn(f64) + 'static>(percent: f64, on_change: F) -> ad
+@@ -33,10 +65,10 @@ fn render_resolution_row<F: Fn(f64) + 'static>(percent: f64, on_change: F) -> ad
          .width_request(260)
          .valign(gtk::Align::Center)
          .build();
@@ -10338,7 +11224,7 @@ index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf31
      {
          let row = row.clone();
          adj.connect_value_changed(move |a| {
-@@ -175,14 +211,14 @@ fn render_resolution_row<F: Fn(f64) + 'static>(percent: f64, on_change: F) -> ad
+@@ -57,14 +89,14 @@ fn render_resolution_row<F: Fn(f64) + 'static>(percent: f64, on_change: F) -> ad
  fn haptic_intensity_row<F: Fn(f64) + 'static>(gain: f64, on_change: F) -> adw::ActionRow {
      fn caption(pct: f64) -> String {
          if pct <= 0.0 {
@@ -10356,7 +11242,7 @@ index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf31
          .subtitle(caption(pct))
          .build();
      let adj = gtk::Adjustment::new(pct, 0.0, 150.0, 5.0, 10.0, 0.0);
-@@ -198,7 +234,7 @@ fn haptic_intensity_row<F: Fn(f64) + 'static>(gain: f64, on_change: F) -> adw::A
+@@ -80,7 +112,7 @@ fn haptic_intensity_row<F: Fn(f64) + 'static>(gain: f64, on_change: F) -> adw::A
          .icon_name("view-refresh-symbolic")
          .css_classes(["flat"])
          .valign(gtk::Align::Center)
@@ -10365,7 +11251,7 @@ index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf31
          .build();
      {
          let adj = adj.clone();
-@@ -222,7 +258,11 @@ fn haptic_intensity_row<F: Fn(f64) + 'static>(gain: f64, on_change: F) -> adw::A
+@@ -104,7 +136,11 @@ fn haptic_intensity_row<F: Fn(f64) + 'static>(gain: f64, on_change: F) -> adw::A
  }
  
  fn page_root() -> gtk::Box {
@@ -10378,7 +11264,7 @@ index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf31
  }
  
  // ---------------------------------------------------------------- Summary
-@@ -253,8 +293,14 @@ impl TileWidgets {
+@@ -135,8 +171,14 @@ impl TileWidgets {
  
  /// Interactive status card with top icon, optional restart-warning pill, dropdown chevron, big value, and caption.
  fn interactive_tile(icon: &str, caption_text: &str, popover: &gtk::Popover) -> TileWidgets {
@@ -10395,7 +11281,7 @@ index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf31
      let spacer = gtk::Box::builder().hexpand(true).build();
  
      let badge = gtk::Box::builder()
-@@ -264,8 +310,13 @@ fn interactive_tile(icon: &str, caption_text: &str, popover: &gtk::Popover) -> T
+@@ -146,8 +188,13 @@ fn interactive_tile(icon: &str, caption_text: &str, popover: &gtk::Popover) -> T
          .css_classes(["pimax-badge-warn"])
          .visible(false)
          .build();
@@ -10411,7 +11297,7 @@ index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf31
      badge.append(&badge_label);
  
      let chevron = gtk::Image::builder()
-@@ -285,7 +336,11 @@ fn interactive_tile(icon: &str, caption_text: &str, popover: &gtk::Popover) -> T
+@@ -167,7 +214,11 @@ fn interactive_tile(icon: &str, caption_text: &str, popover: &gtk::Popover) -> T
          .wrap(true)
          .wrap_mode(gtk::pango::WrapMode::Word)
          .build();
@@ -10424,7 +11310,7 @@ index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf31
  
      let inner = gtk::Box::builder()
          .orientation(gtk::Orientation::Vertical)
-@@ -308,7 +363,13 @@ fn interactive_tile(icon: &str, caption_text: &str, popover: &gtk::Popover) -> T
+@@ -190,7 +241,13 @@ fn interactive_tile(icon: &str, caption_text: &str, popover: &gtk::Popover) -> T
          .valign(gtk::Align::Fill)
          .build();
  
@@ -10439,7 +11325,7 @@ index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf31
  }
  
  fn popover_box(width: i32) -> gtk::Box {
-@@ -321,8 +382,16 @@ fn popover_box(width: i32) -> gtk::Box {
+@@ -203,8 +260,16 @@ fn popover_box(width: i32) -> gtk::Box {
  }
  
  fn popover_hint(needs_restart: bool, text: &str) -> gtk::Box {
@@ -10458,7 +11344,7 @@ index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf31
      let b = gtk::Box::builder()
          .orientation(gtk::Orientation::Horizontal)
          .spacing(6)
-@@ -349,7 +418,11 @@ fn make_pill_row<T: Clone + PartialEq + 'static>(
+@@ -231,7 +296,11 @@ fn make_pill_row<T: Clone + PartialEq + 'static>(
      choices: &[(&str, T)],
      on_pick: impl Fn(T) + 'static,
  ) -> (gtk::Box, Vec<(gtk::Button, T)>) {
@@ -10471,7 +11357,7 @@ index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf31
      let on_pick = Rc::new(on_pick);
      let mut out = Vec::with_capacity(choices.len());
      for (label, val) in choices {
-@@ -394,10 +467,18 @@ impl SimpleComponent for PimaxSummary {
+@@ -276,10 +345,18 @@ impl SimpleComponent for PimaxSummary {
      type Widgets = PimaxSummaryWidgets;
  
      fn init_root() -> Self::Root {
@@ -10492,7 +11378,7 @@ index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf31
          let ctx = Ctx::new(&init, sender.output_sender());
          let flow = gtk::FlowBox::builder()
              .selection_mode(gtk::SelectionMode::None)
-@@ -411,12 +492,27 @@ impl SimpleComponent for PimaxSummary {
+@@ -293,12 +370,27 @@ impl SimpleComponent for PimaxSummary {
          // 1) Headset tile: live panel brightness popover
          let p_headset = gtk::Popover::new();
          let b_headset = popover_box(240);
@@ -10524,7 +11410,7 @@ index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf31
          let br_sync = Rc::new(Cell::new(false));
          {
              let c = ctx.clone();
-@@ -424,7 +520,12 @@ impl SimpleComponent for PimaxSummary {
+@@ -306,7 +398,12 @@ impl SimpleComponent for PimaxSummary {
              let br_val = br_val.clone();
              let br_sync = br_sync.clone();
              br_adj.connect_value_changed(move |a| {
@@ -10538,7 +11424,7 @@ index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf31
                  if (v - a.value()).abs() > f64::EPSILON {
                      a.set_value(v);
                      return;
-@@ -443,8 +544,17 @@ impl SimpleComponent for PimaxSummary {
+@@ -325,8 +422,17 @@ impl SimpleComponent for PimaxSummary {
              let br_sync = br_sync.clone();
              p_headset.connect_visible_notify(move |p| {
                  if p.is_visible() {
@@ -10558,7 +11444,7 @@ index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf31
                      br_sync.set(true);
                      br_adj.set_value(snapped);
                      br_val.set_label(&format!("{snapped:.0} %"));
-@@ -454,17 +564,28 @@ impl SimpleComponent for PimaxSummary {
+@@ -336,17 +442,28 @@ impl SimpleComponent for PimaxSummary {
          }
          b_headset.append(&br_hdr);
          b_headset.append(&br_scale);
@@ -10591,7 +11477,7 @@ index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf31
              {
                  let c = ctx.clone();
                  let s = sender.input_sender().clone();
-@@ -484,7 +605,9 @@ impl SimpleComponent for PimaxSummary {
+@@ -366,7 +483,9 @@ impl SimpleComponent for PimaxSummary {
              let hz_pills_ref = hz_pills_ref.clone();
              p_refresh.connect_visible_notify(move |p| {
                  if p.is_visible() {
@@ -10602,7 +11488,7 @@ index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf31
                      let rates = crate::headset_edid::headset_rates();
                      if let Some(pills) = hz_pills_ref.borrow().as_ref() {
                          sync_pills(pills, &cur);
-@@ -500,17 +623,27 @@ impl SimpleComponent for PimaxSummary {
+@@ -382,17 +501,27 @@ impl SimpleComponent for PimaxSummary {
              });
          }
          b_refresh.append(&hz_row);
@@ -10634,7 +11520,7 @@ index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf31
                  .css_classes(["caption", "dim-label"])
                  .xalign(0.0)
                  .wrap(true)
-@@ -519,8 +652,17 @@ impl SimpleComponent for PimaxSummary {
+@@ -401,8 +530,17 @@ impl SimpleComponent for PimaxSummary {
                  .build(),
          );
          let ipd_adj = gtk::Adjustment::new(64.0, 58.0, 72.0, 0.1, 0.5, 0.0);
@@ -10654,7 +11540,7 @@ index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf31
          let ipd_sync = Rc::new(Cell::new(false));
          {
              let c = ctx.clone();
-@@ -528,7 +670,10 @@ impl SimpleComponent for PimaxSummary {
+@@ -410,7 +548,10 @@ impl SimpleComponent for PimaxSummary {
              let ipd_sync = ipd_sync.clone();
              ipd_adj.connect_value_changed(move |a| {
                  if !ipd_sync.get() {
@@ -10666,7 +11552,7 @@ index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf31
                      let _ = s.send(PimaxSummaryMsg::ConfigChanged);
                  }
              });
-@@ -554,15 +699,25 @@ impl SimpleComponent for PimaxSummary {
+@@ -436,15 +577,25 @@ impl SimpleComponent for PimaxSummary {
          }
          b_ipd.append(&ipd_scale);
          b_ipd.append(&ipd_spin);
@@ -10696,7 +11582,7 @@ index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf31
          let eye_sw = gtk::Switch::builder().valign(gtk::Align::Center).build();
          let eye_sync = Rc::new(Cell::new(false));
          {
-@@ -591,15 +746,25 @@ impl SimpleComponent for PimaxSummary {
+@@ -473,15 +624,25 @@ impl SimpleComponent for PimaxSummary {
          }
          eye_row.append(&eye_sw);
          b_eye.append(&eye_row);
@@ -10726,7 +11612,7 @@ index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf31
          let qv_sw = gtk::Switch::builder().valign(gtk::Align::Center).build();
          let qv_sync = Rc::new(Cell::new(false));
          {
-@@ -616,10 +781,21 @@ impl SimpleComponent for PimaxSummary {
+@@ -498,10 +659,21 @@ impl SimpleComponent for PimaxSummary {
          }
          fov_row.append(&qv_sw);
          b_render.append(&fov_row);
@@ -10750,7 +11636,7 @@ index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf31
              {
                  let c = ctx.clone();
                  let s = sender.input_sender().clone();
-@@ -644,7 +820,8 @@ impl SimpleComponent for PimaxSummary {
+@@ -526,7 +698,8 @@ impl SimpleComponent for PimaxSummary {
                      qv_sync.set(true);
                      qv_sw.set_active(c.bool_var("PIMAX_FOVEATION", true));
                      qv_sync.set(false);
@@ -10760,7 +11646,7 @@ index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf31
                          Some("90") => Some("90"),
                          Some("80") => Some("80"),
                          Some("65") => Some("65"),
-@@ -658,19 +835,38 @@ impl SimpleComponent for PimaxSummary {
+@@ -540,19 +713,38 @@ impl SimpleComponent for PimaxSummary {
              });
          }
          b_render.append(&fov_btn_row);
@@ -10805,7 +11691,7 @@ index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf31
          let dz_sync = Rc::new(Cell::new(false));
          {
              let c = ctx.clone();
-@@ -690,16 +886,36 @@ impl SimpleComponent for PimaxSummary {
+@@ -572,16 +764,36 @@ impl SimpleComponent for PimaxSummary {
                  }
              });
          }
@@ -10847,7 +11733,7 @@ index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf31
          }
          {
              let c = ctx.clone();
-@@ -714,7 +930,10 @@ impl SimpleComponent for PimaxSummary {
+@@ -596,7 +808,10 @@ impl SimpleComponent for PimaxSummary {
                  }
                  vib_val.set_label(&vib_label(v));
                  if !vib_sync.get() {
@@ -10859,7 +11745,7 @@ index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf31
                      let _ = s.send(PimaxSummaryMsg::ConfigChanged);
                  }
              });
-@@ -729,12 +948,25 @@ impl SimpleComponent for PimaxSummary {
+@@ -611,12 +826,25 @@ impl SimpleComponent for PimaxSummary {
              let vib_sync = vib_sync.clone();
              p_ctrl.connect_visible_notify(move |p| {
                  if p.is_visible() {
@@ -10887,7 +11773,7 @@ index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf31
                      vib_sync.set(true);
                      vib_adj.set_value(vib);
                      vib_val.set_label(&vib_label(vib));
-@@ -746,24 +978,37 @@ impl SimpleComponent for PimaxSummary {
+@@ -628,24 +856,37 @@ impl SimpleComponent for PimaxSummary {
          b_ctrl.append(&dz_scale);
          b_ctrl.append(&vib_hdr);
          b_ctrl.append(&vib_scale);
@@ -10930,7 +11816,7 @@ index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf31
          }
      }
  
-@@ -784,53 +1029,104 @@ impl SimpleComponent for PimaxSummary {
+@@ -666,53 +907,104 @@ impl SimpleComponent for PimaxSummary {
          w.hint.set_visible(st.is_none());
  
          w.t_headset.value.set_label(
@@ -11066,7 +11952,7 @@ index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf31
  
          w.t_ctrl.value.set_label(&match st {
              Some(s) => {
-@@ -842,7 +1138,9 @@ impl SimpleComponent for PimaxSummary {
+@@ -724,7 +1016,9 @@ impl SimpleComponent for PimaxSummary {
                          _ => "\u{25cb}".to_string(),
                      }
                  };
@@ -11077,7 +11963,7 @@ index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf31
              }
              None => DASH.into(),
          });
-@@ -882,17 +1180,21 @@ impl SimpleComponent for HeadsetPage {
+@@ -764,17 +1058,21 @@ impl SimpleComponent for HeadsetPage {
          page_root()
      }
  
@@ -11105,7 +11991,7 @@ index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf31
          selftest_row.set_subtitle_selectable(true);
          for r in [&r_model, &r_serial, &r_fw, &selftest_row] {
              device_group.add(r);
-@@ -900,13 +1202,15 @@ impl SimpleComponent for HeadsetPage {
+@@ -782,13 +1080,15 @@ impl SimpleComponent for HeadsetPage {
          content.append(&device_group);
  
          // Display
@@ -11127,7 +12013,7 @@ index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf31
          ));
          // Same setting as Preferences → Render scale (stored there, not as a separate env var).
          display.add(&{
-@@ -915,31 +1219,26 @@ impl SimpleComponent for HeadsetPage {
+@@ -797,48 +1097,48 @@ impl SimpleComponent for HeadsetPage {
                  render_resolution_row(f64::from(init.scale_percentage), move |pct| {
                      c.set("XRT_COMPOSITOR_SCALE_PERCENTAGE", Some(format!("{pct:.0}")))
                  }),
@@ -11168,7 +12054,16 @@ index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf31
          ));
          display.add(&with_tooltip(
              ctx.bool_row(
-@@ -953,10 +1252,15 @@ impl SimpleComponent for HeadsetPage {
+                 "PIMAX_AUTO_COMPACT_HEADS",
+-                "Auto-compact NVIDIA display heads (experimental)",
+-                "Before starting VR, briefly bounce one monitor if non-adjacent CRTC heads block 2Heads1OR. Off by default",
++                &gettext("Auto-compact NVIDIA display heads (experimental)"),
++                &gettext("Before starting VR, briefly bounce one monitor if non-adjacent CRTC heads block 2Heads1OR. Off by default"),
+                 false,
+             ),
+-            "Experimental: checks NVIDIA DRM heads via drm_info before starting VR and briefly toggles one monitor (kscreen-doctor / wlr-randr / xrandr) if 2 desktop displays are occupying non-adjacent heads (e.g. Head 0 and Head 2).",
++            &gettext("Experimental: checks NVIDIA DRM heads via drm_info before starting VR and briefly toggles one monitor (kscreen-doctor / wlr-randr / xrandr) if 2 desktop displays are occupying non-adjacent heads (e.g. Head 0 and Head 2)."),
+         ));
          // Brightness: once touched it is always stored, so going back to 100 is sent too.
          display.add(&{
              let c = ctx.clone();
@@ -11187,7 +12082,7 @@ index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf31
                  cur.clamp(1.0, 100.0),
                  1.0,
                  100.0,
-@@ -969,29 +1273,31 @@ impl SimpleComponent for HeadsetPage {
+@@ -851,29 +1151,31 @@ impl SimpleComponent for HeadsetPage {
              let cur = ctx.get("PIMAX_LOCAL_DIMMING").and_then(|v| v.parse::<f64>().ok()).unwrap_or(50.0);
              with_tooltip(
                  super::preference_rows::spin_row(
@@ -11226,7 +12121,7 @@ index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf31
              };
              update(&row);
              let poll: std::rc::Rc<std::cell::RefCell<Option<gtk::glib::SourceId>>> = Default::default();
-@@ -1022,109 +1328,115 @@ impl SimpleComponent for HeadsetPage {
+@@ -904,109 +1206,115 @@ impl SimpleComponent for HeadsetPage {
          {
              let cs = with_tooltip(
                  adw::ExpanderRow::builder()
@@ -11371,7 +12266,7 @@ index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf31
                  .valign(gtk::Align::Center)
                  .css_classes(["pill", "destructive-action"])
                  .build();
-@@ -1143,102 +1455,123 @@ impl SimpleComponent for HeadsetPage {
+@@ -1025,102 +1333,123 @@ impl SimpleComponent for HeadsetPage {
  
          // Audio
          let audio = group(
@@ -11526,7 +12421,7 @@ index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf31
                      stored.unwrap_or(68.81).clamp(60.0, 76.0),
                      60.0,
                      76.0,
-@@ -1255,12 +1588,17 @@ impl SimpleComponent for HeadsetPage {
+@@ -1137,12 +1466,17 @@ impl SimpleComponent for HeadsetPage {
                  let c = ctx.clone();
                  let spin = spin.clone();
                  super::preference_rows::switch_row(
@@ -11547,7 +12442,7 @@ index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf31
                      },
                  )
              };
-@@ -1272,8 +1610,17 @@ impl SimpleComponent for HeadsetPage {
+@@ -1154,8 +1488,17 @@ impl SimpleComponent for HeadsetPage {
  
          spawn_poll(sender.input_sender(), || HeadsetMsg::Poll);
          ComponentParts {
@@ -11567,7 +12462,7 @@ index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf31
          }
      }
  
-@@ -1286,10 +1633,17 @@ impl SimpleComponent for HeadsetPage {
+@@ -1168,10 +1511,17 @@ impl SimpleComponent for HeadsetPage {
      fn update_view(&self, w: &mut Self::Widgets, _sender: ComponentSender<Self>) {
          let st = self.status.as_ref();
          let s = |o: Option<&Option<String>>| {
@@ -11588,7 +12483,7 @@ index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf31
          w.serial.set_label(&s(st.map(|s| &s.serial)));
          w.firmware.set_label(&s(st.map(|s| &s.firmware)));
          for c in ["success", "warning", "dim-label"] {
-@@ -1297,12 +1651,18 @@ impl SimpleComponent for HeadsetPage {
+@@ -1179,12 +1529,18 @@ impl SimpleComponent for HeadsetPage {
          }
          match st.and_then(|s| s.self_test()) {
              Some((n, failing)) if failing.is_empty() => {
@@ -11609,7 +12504,7 @@ index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf31
                  w.selftest.add_css_class("warning");
                  w.selftest_row.set_subtitle(&failing.join(", "));
              }
-@@ -1317,7 +1677,9 @@ impl SimpleComponent for HeadsetPage {
+@@ -1199,7 +1555,9 @@ impl SimpleComponent for HeadsetPage {
  
  // ---------------------------------------------------------------- Environment
  
@@ -11620,7 +12515,7 @@ index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf31
  
  fn passthrough_pid_path() -> Option<std::path::PathBuf> {
      let rt = std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty())?;
-@@ -1344,6 +1706,14 @@ fn roommap_hook_log_path() -> std::path::PathBuf {
+@@ -1226,6 +1584,14 @@ fn roommap_hook_log_path() -> std::path::PathBuf {
  }
  
  fn read_roommap_summary() -> (bool, String) {
@@ -11635,7 +12530,7 @@ index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf31
      let dir = roommap_dir();
      let map_exists = dir.join("map.bin").exists() || dir.join("room.json").exists();
  
-@@ -1353,37 +1723,59 @@ fn read_roommap_summary() -> (bool, String) {
+@@ -1235,37 +1601,59 @@ fn read_roommap_summary() -> (bool, String) {
          .and_then(|v| {
              let kfs = v.get("keyframes")?.as_u64()?;
              let pts = v.get("points")?.as_u64()?;
@@ -11717,7 +12612,30 @@ index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf31
          None => base,
      };
      (true, subtitle)
-@@ -1434,7 +1826,9 @@ impl EnvironmentPage {
+@@ -1276,7 +1664,9 @@ fn read_roomsetup_summary() -> (bool, String) {
+     let Ok(text) = std::fs::read_to_string(&path) else {
+         return (
+             false,
+-            "Not set \u{2014} start VR with a saved map, position at center and click Capture".to_string(),
++            gettext(
++                "Not set \u{2014} start VR with a saved map, position at center and click Capture",
++            ),
+         );
+     };
+     let head_m = text.lines().find_map(|line| {
+@@ -1285,8 +1675,9 @@ fn read_roomsetup_summary() -> (bool, String) {
+         val.parse::<f64>().ok()
+     });
+     let summary = match head_m {
+-        Some(h) if h.is_finite() => format!("Floor &amp; center saved (head {h:.2} m)"),
+-        _ => "Floor &amp; center saved".to_string(),
++        Some(h) if h.is_finite() => gettext("Floor &amp; center saved (head {head} m)")
++            .replace("{head}", &format!("{h:.2}")),
++        _ => gettext("Floor &amp; center saved"),
+     };
+     (true, summary)
+ }
+@@ -1316,7 +1707,9 @@ impl EnvironmentPage {
  
      fn stop_passthrough(&mut self) {
          if let Some(mut child) = self.passthrough.take() {
@@ -11728,7 +12646,7 @@ index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf31
              let mut exited = false;
              for _ in 0..5 {
                  if matches!(child.try_wait(), Ok(Some(_))) {
-@@ -1449,7 +1843,9 @@ impl EnvironmentPage {
+@@ -1331,7 +1724,9 @@ impl EnvironmentPage {
              }
          }
          if let Some(pid) = external_passthrough_pid() {
@@ -11739,7 +12657,7 @@ index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf31
          }
          if let Some(path) = passthrough_pid_path() {
              let _ = std::fs::remove_file(path);
-@@ -1486,26 +1882,34 @@ impl SimpleComponent for EnvironmentPage {
+@@ -1368,26 +1763,34 @@ impl SimpleComponent for EnvironmentPage {
          page_root()
      }
  
@@ -11781,7 +12699,7 @@ index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf31
              .width_request(110)
              .valign(gtk::Align::Center)
              .css_classes(["pill", "suggested-action"])
-@@ -1521,39 +1925,43 @@ impl SimpleComponent for EnvironmentPage {
+@@ -1403,39 +1806,43 @@ impl SimpleComponent for EnvironmentPage {
          pt_group.add(&with_tooltip(
              ctx.bool_row(
                  "PIMAX_DOUBLE_TAP_PASSTHROUGH",
@@ -11836,7 +12754,45 @@ index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf31
              .width_request(110)
              .valign(gtk::Align::Center)
              .sensitive(has_map)
-@@ -1606,11 +2014,11 @@ impl SimpleComponent for EnvironmentPage {
+@@ -1452,14 +1859,19 @@ impl SimpleComponent for EnvironmentPage {
+         let (has_setup, setup_sub) = read_roomsetup_summary();
+         let setup_row = with_tooltip(
+             adw::ActionRow::builder()
+-                .title("Floor &amp; room center")
++                .title(&gettext("Floor &amp; room center"))
+                 .subtitle(setup_sub)
+                 .subtitle_lines(0)
+                 .build(),
+-            "Runs p3c-roommap setup capture --apply while VR is running to detect your physical floor from the saved room map and store your standing/seated play-area center and forward direction.",
++            &gettext("Runs p3c-roommap setup capture --apply while VR is running to detect your physical floor from the saved room map and store your standing/seated play-area center and forward direction."),
+         );
++        let setup_label = if has_setup {
++            gettext("Recapture")
++        } else {
++            gettext("Capture")
++        };
+         let setup_btn = gtk::Button::builder()
+-            .label(if has_setup { "Recapture" } else { "Capture" })
++            .label(&setup_label)
+             .width_request(110)
+             .valign(gtk::Align::Center)
+             .sensitive(false)
+@@ -1476,56 +1888,53 @@ impl SimpleComponent for EnvironmentPage {
+         room_group.add(&with_tooltip(
+             ctx.num_row(
+                 "PIMAX_ROOMMAP_MIN_POINTS",
+-                "Min room map points",
+-                "Minimum 3D points required to save and accept a room map (default 100)",
++                &gettext("Min room map points"),
++                &gettext("Minimum 3D points required to save and accept a room map (default 100)"),
+                 100.0,
+                 10.0,
+                 1000.0,
+                 10.0,
+             ),
+-            "Minimum number of triangulated 3D visual landmarks required when building or loading a room map. Lower (e.g. 30\u{2013}60) for dim or sparse rooms; higher (e.g. 150\u{2013}300) to require a denser map before relocalizing. Takes effect on next VR start.",
++            &gettext("Minimum number of triangulated 3D visual landmarks required when building or loading a room map. Lower (e.g. 30\u{2013}60) for dim or sparse rooms; higher (e.g. 150\u{2013}300) to require a denser map before relocalizing. Takes effect on next VR start."),
+         ));
          room_group.add(&with_tooltip(
              ctx.explicit_bool_row(
                  "PIMAX_SLAM",
@@ -11851,7 +12807,19 @@ index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf31
          ));
          room_group.add(&with_tooltip(
              ctx.num_row(
-@@ -1627,29 +2035,27 @@ impl SimpleComponent for EnvironmentPage {
+                 "PIMAX_SLAM_MIN_LANDMARK_DIST",
+-                "Min SLAM landmark distance (m)",
+-                "Ignore triangulated landmarks closer than this distance (default 0.33 m — applies live)",
++                &gettext("Min SLAM landmark distance (m)"),
++                &gettext("Ignore triangulated landmarks closer than this distance (default 0.33 m — applies live)"),
+                 0.33,
+                 0.05,
+                 2.0,
+                 0.01,
+             ),
+-            "Minimum distance from the headset cameras for Basalt SLAM to accept newly triangulated 3D landmarks. Higher values (0.33–0.60 m) reject nearby hands and controllers; lower values (0.12–0.25 m) allow tracking very close desk surfaces. Changes apply live without restarting Monado.",
++            &gettext("Minimum distance from the headset cameras for Basalt SLAM to accept newly triangulated 3D landmarks. Higher values (0.33–0.60 m) reject nearby hands and controllers; lower values (0.12–0.25 m) allow tracking very close desk surfaces. Changes apply live without restarting Monado."),
+         ));
          room_group.add(&with_tooltip(
              ctx.choice_row(
                  "PIMAX_CAMERA_HZ",
@@ -11882,29 +12850,7 @@ index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf31
          ));
          content.append(&room_group);
  
-         // Experimental controller-tracking options, isolated from the normal settings. Every switch defaults off;
--        // changing one never changes the production guards or the upstream profile. The language row is UI-only.
--        let language = Rc::new(RefCell::new(ctx.bool_var("PIMAX_LAB_ZH", false)));
-+        // changing one never changes the production guards or the upstream profile. Lab follows the application
-+        // language just like every other page; the old PIMAX_LAB_ZH-only switch is intentionally not retained.
-+        let language = Rc::new(RefCell::new(crate::config::using_chinese_ui()));
-         let callbacks: LabCallbacks = Rc::new(RefCell::new(Vec::new()));
-         let lab = lab_i18n(
-             adw::ExpanderRow::builder()
-@@ -1663,12 +2069,6 @@ impl SimpleComponent for EnvironmentPage {
-             language.clone(),
-             callbacks.clone(),
-         );
--        lab.add_row(&ctx.bool_row(
--            "PIMAX_LAB_ZH",
--            "中文说明",
--            "Show Chinese labels and disclaimer / 显示中文标签和免责声明",
--            false,
--        ));
-         lab.add_row(&lab_bool(
-             &ctx,
-             "CONSTELLATION_RAW_PEAK_FALLBACK",
-@@ -1921,12 +2321,18 @@ impl SimpleComponent for EnvironmentPage {
+@@ -1553,12 +1962,18 @@ impl SimpleComponent for EnvironmentPage {
                          Ok(Some(st)) => {
                              self.passthrough = None;
                              if !st.success() {
@@ -11925,7 +12871,7 @@ index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf31
                          }
                          Ok(None) => {}
                      }
-@@ -1937,9 +2343,13 @@ impl SimpleComponent for EnvironmentPage {
+@@ -1569,9 +1984,13 @@ impl SimpleComponent for EnvironmentPage {
                      self.stop_passthrough();
                      self.passthrough_err = None;
                  } else if self.status.is_some() {
@@ -11941,7 +12887,7 @@ index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf31
                      } else {
                          match std::process::Command::new(&cmd).spawn() {
                              Ok(child) => {
-@@ -1947,7 +2357,10 @@ impl SimpleComponent for EnvironmentPage {
+@@ -1579,7 +1998,10 @@ impl SimpleComponent for EnvironmentPage {
                                  self.passthrough_err = None;
                              }
                              Err(e) => {
@@ -11953,7 +12899,7 @@ index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf31
                              }
                          }
                      }
-@@ -1956,7 +2369,9 @@ impl SimpleComponent for EnvironmentPage {
+@@ -1588,7 +2010,9 @@ impl SimpleComponent for EnvironmentPage {
              EnvironmentMsg::ClearRoomMap => {
                  let _ = std::fs::remove_dir_all(roommap_dir());
                  if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
@@ -11964,7 +12910,24 @@ index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf31
                  }
                  self.setup_err = None;
              }
-@@ -2012,19 +2427,22 @@ impl SimpleComponent for EnvironmentPage {
+@@ -1624,10 +2048,13 @@ impl SimpleComponent for EnvironmentPage {
+                                     .map(str::trim)
+                                     .filter(|l| !l.is_empty())
+                                     .last()
+-                                    .unwrap_or("room setup capture failed");
+-                                Err(line.to_string())
++                                    .map(str::to_string)
++                                    .unwrap_or_else(|| gettext("room setup capture failed"));
++                                Err(line)
+                             }
+-                            Err(e) => Err(format!("Failed to run {}: {e}", bin.display())),
++                            Err(e) => Err(gettext("Failed to run {program}: {error}")
++                                .replace("{program}", &bin.display().to_string())
++                                .replace("{error}", &e.to_string())),
+                         };
+                         let _ = s.send(EnvironmentMsg::RoomSetupDone(res));
+                     });
+@@ -1644,34 +2071,39 @@ impl SimpleComponent for EnvironmentPage {
          let pt_running = self.is_passthrough_running();
          w.pt_btn.set_sensitive(self.status.is_some() || pt_running);
          if pt_running {
@@ -11993,7 +12956,31 @@ index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf31
          let (has_map, roommap_sub) = read_roommap_summary();
          w.roommap_row.set_subtitle(&roommap_sub);
          w.roommap_btn.set_sensitive(has_map && !self.setup_running);
-@@ -2091,10 +2509,30 @@ fn controller_card(title: &str) -> (gtk::Box, ControllerCard) {
+         let (has_setup, setup_sub) = read_roomsetup_summary();
+         w.setup_btn.set_sensitive(self.status.is_some() && has_map && !self.setup_running);
+-        w.setup_btn.set_label(if self.setup_running {
+-            "Capturing..."
++        let setup_label = if self.setup_running {
++            gettext("Capturing...")
+         } else if has_setup {
+-            "Recapture"
++            gettext("Recapture")
+         } else {
+-            "Capture"
+-        });
++            gettext("Capture")
++        };
++        w.setup_btn.set_label(&setup_label);
+         if self.setup_running {
+-            w.setup_row
+-                .set_subtitle("Capturing floor &amp; center (look around, then hold still ~5 s)...");
++            w.setup_row.set_subtitle(&gettext(
++                "Capturing floor &amp; center (look around, then hold still ~5 s)...",
++            ));
+         } else if let Some(err) = self.setup_err.as_deref() {
+             w.setup_row.set_subtitle(&gtk::glib::markup_escape_text(err));
+         } else {
+@@ -1723,10 +2155,30 @@ fn controller_card(title: &str) -> (gtk::Box, ControllerCard) {
          .margin_start(16)
          .margin_end(16)
          .build();
@@ -12028,7 +13015,7 @@ index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf31
      inner.append(&state);
      inner.append(&battery);
      b.append(&inner);
-@@ -2113,16 +2551,16 @@ impl ControllerCard {
+@@ -1745,16 +2197,16 @@ impl ControllerCard {
          };
          let c = st.controller(left);
          if c.connected == Some(true) {
@@ -12050,7 +13037,7 @@ index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf31
          }
      }
  }
-@@ -2138,32 +2576,45 @@ impl SimpleComponent for ControllersPage {
+@@ -1770,32 +2222,45 @@ impl SimpleComponent for ControllersPage {
          page_root()
      }
  
@@ -12105,7 +13092,7 @@ index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf31
          ));
          g.add(&{
              let c = ctx.clone();
-@@ -2172,29 +2623,26 @@ impl SimpleComponent for ControllersPage {
+@@ -1804,70 +2269,72 @@ impl SimpleComponent for ControllersPage {
                  haptic_intensity_row(gain, move |pct| {
                      c.set("PIMAX_HAPTIC_INTENSITY", ((pct - 100.0).abs() > 0.5).then(|| format!("{:.2}", pct / 100.0)));
                  }),
@@ -12143,7 +13130,67 @@ index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf31
          ));
          content.append(&g);
  
-@@ -2235,7 +2683,12 @@ impl SimpleComponent for ControllersPage {
+         let bg = group(
+-            "Controller Buttons",
+-            Some("Assign custom actions to the Pi logo and Menu buttons (applies live). Warning: remapping the Menu buttons may break games that use them for in-game menus."),
++            &gettext("Controller Buttons"),
++            Some(&gettext("Assign custom actions to the Pi logo and Menu buttons (applies live). Warning: remapping the Menu buttons may break games that use them for in-game menus.")),
+         );
+-        let std_opts: &[(&str, Option<&str>)] = &[
+-            ("OpenXR default (none)", None),
+-            ("Double-tap: Screenshot", Some("screenshot_double_tap")),
+-            ("Single-press: Screenshot", Some("screenshot")),
+-            ("Single-press: Toggle Passthrough", Some("passthrough")),
+-            ("Double-tap: Toggle Passthrough", Some("passthrough_double_tap")),
+-            ("Single-press: Panel Sleep/Wake", Some("panel_sleep")),
+-            ("Single-press: Auto-IPD", Some("auto_ipd")),
+-            ("Single-press: Mute/Unmute Mic", Some("mute_mic")),
+-            ("Double-tap: Mute/Unmute Mic", Some("mute_mic_double_tap")),
++        const STD_OPTS: &[(&str, Option<&str>)] = &[
++            (msgid("OpenXR default (none)"), None),
++            (msgid("Double-tap: Screenshot"), Some("screenshot_double_tap")),
++            (msgid("Single-press: Screenshot"), Some("screenshot")),
++            (msgid("Single-press: Toggle Passthrough"), Some("passthrough")),
++            (msgid("Double-tap: Toggle Passthrough"), Some("passthrough_double_tap")),
++            (msgid("Single-press: Panel Sleep/Wake"), Some("panel_sleep")),
++            (msgid("Single-press: Auto-IPD"), Some("auto_ipd")),
++            (msgid("Single-press: Mute/Unmute Mic"), Some("mute_mic")),
++            (msgid("Double-tap: Mute/Unmute Mic"), Some("mute_mic_double_tap")),
+         ];
+-        let right_pi_opts: &[(&str, Option<&str>)] = &[
+-            ("Double-tap: Screenshot (default)", None),
+-            ("OpenXR default (none)", Some("none")),
+-            ("Single-press: Screenshot", Some("screenshot")),
+-            ("Single-press: Toggle Passthrough", Some("passthrough")),
+-            ("Double-tap: Toggle Passthrough", Some("passthrough_double_tap")),
+-            ("Single-press: Panel Sleep/Wake", Some("panel_sleep")),
+-            ("Single-press: Auto-IPD", Some("auto_ipd")),
+-            ("Single-press: Mute/Unmute Mic", Some("mute_mic")),
+-            ("Double-tap: Mute/Unmute Mic", Some("mute_mic_double_tap")),
++        const RIGHT_PI_OPTS: &[(&str, Option<&str>)] = &[
++            (msgid("Double-tap: Screenshot (default)"), None),
++            (msgid("OpenXR default (none)"), Some("none")),
++            (msgid("Single-press: Screenshot"), Some("screenshot")),
++            (msgid("Single-press: Toggle Passthrough"), Some("passthrough")),
++            (msgid("Double-tap: Toggle Passthrough"), Some("passthrough_double_tap")),
++            (msgid("Single-press: Panel Sleep/Wake"), Some("panel_sleep")),
++            (msgid("Single-press: Auto-IPD"), Some("auto_ipd")),
++            (msgid("Single-press: Mute/Unmute Mic"), Some("mute_mic")),
++            (msgid("Double-tap: Mute/Unmute Mic"), Some("mute_mic_double_tap")),
+         ];
+         for (env, title, sub, opts) in [
+-            ("PIMAX_BTN_LEFT_PI", "Left Pi button", "Pi logo button on left controller", std_opts),
+-            ("PIMAX_BTN_RIGHT_PI", "Right Pi button", "Pi logo button on right controller (default: double-tap screenshot)", right_pi_opts),
+-            ("PIMAX_BTN_LEFT_MENU", "Left Menu button", "Warning: may break games that use Menu for pause", std_opts),
+-            ("PIMAX_BTN_RIGHT_MENU", "Right Menu button", "Warning: may break games that use Menu", std_opts),
++            ("PIMAX_BTN_LEFT_PI", msgid("Left Pi button"), msgid("Pi logo button on left controller"), STD_OPTS),
++            ("PIMAX_BTN_RIGHT_PI", msgid("Right Pi button"), msgid("Pi logo button on right controller (default: double-tap screenshot)"), RIGHT_PI_OPTS),
++            ("PIMAX_BTN_LEFT_MENU", msgid("Left Menu button"), msgid("Warning: may break games that use Menu for pause"), STD_OPTS),
++            ("PIMAX_BTN_RIGHT_MENU", msgid("Right Menu button"), msgid("Warning: may break games that use Menu"), STD_OPTS),
+         ] {
+-            bg.add(&ctx.choice_row(env, title, sub, opts));
++            bg.add(&ctx.choice_row(env, &gettext(title), &gettext(sub), opts));
+         }
          content.append(&bg);
  
          spawn_poll(sender.input_sender(), || ControllersMsg::Poll);
@@ -12157,20 +13204,8 @@ index c495b992dc0a500d907f872335cd5a18e7a94c31..befe6c75ebb6c94c797e40c4fb77cf31
      }
  
      fn update(&mut self, msg: Self::Input, _sender: ComponentSender<Self>) {
-@@ -2274,7 +2727,10 @@ mod lab_tests {
- 
-     #[test]
-     fn chinese_disclaimer_is_exact_and_development_focused() {
--        assert_eq!(LAB_DISCLAIMER_ZH, "这些选项未必会增加追踪质量，一般情况下为开发使用");
-+        assert_eq!(
-+            LAB_DISCLAIMER_ZH,
-+            "这些选项未必会增加追踪质量，一般情况下为开发使用"
-+        );
-         assert!(LAB_DISCLAIMER_ZH.contains("未必会增加追踪质量"));
-         assert!(LAB_DISCLAIMER_ZH.contains("开发使用"));
-     }
 diff --git a/src/ui/preference_rows.rs b/src/ui/preference_rows.rs
-index e4206b59c252f7cadf62de7878603dc7c30f1b77..532bb2bcb14c6a1d6d0a9928773036c46d958759 100644
+index e4206b5..532bb2b 100644
 --- a/src/ui/preference_rows.rs
 +++ b/src/ui/preference_rows.rs
 @@ -1,7 +1,8 @@
@@ -12231,7 +13266,7 @@ index e4206b59c252f7cadf62de7878603dc7c30f1b77..532bb2bcb14c6a1d6d0a9928773036c4
  
      row.connect_activated(clone!(
 diff --git a/src/ui/preferences_window.rs b/src/ui/preferences_window.rs
-index b8518e3b74436b52af590683bdee8801826148d5..438d74267dcfca46dd56aa9a8e590c15239d6579 100644
+index 62e636e..be325e6 100644
 --- a/src/ui/preferences_window.rs
 +++ b/src/ui/preferences_window.rs
 @@ -1,7 +1,7 @@
@@ -12298,7 +13333,7 @@ index b8518e3b74436b52af590683bdee8801826148d5..438d74267dcfca46dd56aa9a8e590c15
                          None,
                          model.config.borrow().global_preferences.use_compositor_gpu_compute,
                          clone!(#[strong(rename_to=config)] model.config, move |_, v| {
-@@ -110,8 +120,8 @@ impl AsyncComponent for PreferencesWindow {
+@@ -110,15 +120,15 @@ impl AsyncComponent for PreferencesWindow {
                          })
                      ),
                      add: &switch_row(
@@ -12309,6 +13344,14 @@ index b8518e3b74436b52af590683bdee8801826148d5..438d74267dcfca46dd56aa9a8e590c15
                          model.config.borrow().global_preferences.use_min_frame_period,
                          clone!(#[strong(rename_to=config)] model.config, move |_, v| {
                              config.borrow_mut().global_preferences.use_min_frame_period = v;
+                         })
+                     ),
+                     add: &switch_row(
+-                        "Monado UI",
++                        &gettext("Monado UI"),
+                         None,
+                         model.config.borrow().global_preferences.monado_ui,
+                         clone!(#[strong(rename_to=config)] model.config, move |_, v| {
 @@ -126,8 +136,8 @@ impl AsyncComponent for PreferencesWindow {
                          })
                      ),
@@ -12344,7 +13387,29 @@ index b8518e3b74436b52af590683bdee8801826148d5..438d74267dcfca46dd56aa9a8e590c15
                          }
                          let row = switch_row(
                              &plugin.name,
-@@ -268,12 +278,12 @@ impl AsyncComponent for PreferencesWindow {
+@@ -214,6 +224,10 @@ impl AsyncComponent for PreferencesWindow {
+                     .expect(SENDER_IO_ERR_MSG);
+             }
+             Self::Input::EnvVarChanged(name, value) => {
++                if crate::ui::pimax_common::is_managed_key(&name) {
++                    tracing::warn!("{name} is owned by the Pimax pages; change it there instead");
++                    return;
++                }
+                 self.config
+                     .borrow_mut()
+                     .global_preferences
+@@ -238,7 +252,9 @@ impl AsyncComponent for PreferencesWindow {
+             Self::Input::AddEnvVar(var) => {
+                 let mut conf = self.config.borrow_mut();
+                 let (name, value) = parse_var(&var);
+-                if !conf.global_preferences.env_vars.contains_key(&name) {
++                if crate::ui::pimax_common::is_managed_key(&name) {
++                    tracing::warn!("{name} is owned by the Pimax pages; change it there instead");
++                } else if !conf.global_preferences.env_vars.contains_key(&name) {
+                     conf.global_preferences
+                         .env_vars
+                         .insert(name.clone(), value.clone());
+@@ -262,12 +278,12 @@ impl AsyncComponent for PreferencesWindow {
                  .css_classes(["linked"])
                  .build();
              let name_entry = gtk::Entry::builder()
@@ -12359,7 +13424,7 @@ index b8518e3b74436b52af590683bdee8801826148d5..438d74267dcfca46dd56aa9a8e590c15
                  .build();
              popover_box.append(&name_entry);
              popover_box.append(&add_btn);
-@@ -281,7 +291,7 @@ impl AsyncComponent for PreferencesWindow {
+@@ -275,7 +291,7 @@ impl AsyncComponent for PreferencesWindow {
  
              let btn = gtk::MenuButton::builder()
                  .icon_name("list-add-symbolic")
@@ -12368,7 +13433,7 @@ index b8518e3b74436b52af590683bdee8801826148d5..438d74267dcfca46dd56aa9a8e590c15
                  .css_classes(["flat"])
                  .popover(&popover)
                  .valign(gtk::Align::Start)
-@@ -315,7 +325,7 @@ impl AsyncComponent for PreferencesWindow {
+@@ -309,7 +325,7 @@ impl AsyncComponent for PreferencesWindow {
          };
          let env_var_prefs_group = {
              let pg = adw::PreferencesGroup::builder()
@@ -12377,8 +13442,20 @@ index b8518e3b74436b52af590683bdee8801826148d5..438d74267dcfca46dd56aa9a8e590c15
                  .header_suffix(&add_env_var_btn)
                  .build();
              if let Some(desc) = pg
+@@ -347,6 +363,11 @@ impl AsyncComponent for PreferencesWindow {
+             let mut guard = model.env_rows.guard();
+             guard.clear();
+             for (k, v) in model.config.borrow().global_preferences.env_vars.iter() {
++                // Keys the Pimax pages own have a dedicated control; listing them here as well gives one setting two
++                // editors, which is how a leftover value silently overrides what the GUI shows.
++                if crate::ui::pimax_common::is_managed_key(k) {
++                    continue;
++                }
+                 guard.push_back(EnvVarModelInit {
+                     name: k.clone(),
+                     value: v.clone(),
 diff --git a/src/ui/profile_editor.rs b/src/ui/profile_editor.rs
-index fafc0dba0333ac9867fd50b71a216d1bbfbceef4..6e5eb9c86349726f91c62896be25686b6df1368b 100644
+index be924bf..125d6fb 100644
 --- a/src/ui/profile_editor.rs
 +++ b/src/ui/profile_editor.rs
 @@ -7,11 +7,13 @@ use super::{
@@ -12702,13 +13779,45 @@ index fafc0dba0333ac9867fd50b71a216d1bbfbceef4..6e5eb9c86349726f91c62896be25686b
                                          .collect::<Vec<String>>()
                                          .join("\n"),
                                  )
-@@ -472,12 +469,14 @@ impl SimpleComponent for ProfileEditor {
+@@ -395,6 +392,10 @@ impl SimpleComponent for ProfileEditor {
+                 }
+             }
+             Self::Input::EnvVarChanged(name, value) => {
++                if crate::ui::pimax_common::is_managed_key(&name) {
++                    tracing::warn!("{name} is owned by the global Pimax pages; remove the profile override to change it there");
++                    return;
++                }
+                 self.profile.borrow_mut().environment.insert(name, value);
+             }
+             Self::Input::EnvVarDelete(name) => {
+@@ -431,7 +432,9 @@ impl SimpleComponent for ProfileEditor {
+             Self::Input::AddEnvVar(var) => {
+                 let mut prof = self.profile.borrow_mut();
+                 let (name, value) = parse_var(&var);
+-                if !prof.environment.contains_key(&name) {
++                if crate::ui::pimax_common::is_managed_key(&name) {
++                    tracing::warn!("{name} is owned by the global Pimax pages; remove the profile override to change it there");
++                } else if !prof.environment.contains_key(&name) {
+                     prof.environment.insert(name.clone(), value.clone());
+                     self.env_rows
+                         .guard()
+@@ -458,20 +461,23 @@ impl SimpleComponent for ProfileEditor {
+         sender: ComponentSender<Self>,
+     ) -> ComponentParts<Self> {
+         let (add_env_var_btn, add_cmake_flag_btn) = {
++            let name_placeholder = gettext("{name} Name...");
+             macro_rules! add_var_btn {
+-                ($name:expr, $event:expr) => {{
++                ($template:expr, $name:expr, $event:expr) => {{
+                     let popover = gtk::Popover::builder().build();
+                     let popover_box = gtk::Box::builder()
+                         .orientation(gtk::Orientation::Horizontal)
                          .css_classes(["linked"])
                          .build();
                      let name_entry = gtk::Entry::builder()
 -                        .placeholder_text(format!("{} Name...", $name))
 +                        .placeholder_text(
-+                            gettext("{name} Name...").replace("{name}", &gettext($name)),
++                            $template.replace("{name}", &gettext($name)),
 +                        )
                          .build();
                      let add_btn = gtk::Button::builder()
@@ -12719,7 +13828,7 @@ index fafc0dba0333ac9867fd50b71a216d1bbfbceef4..6e5eb9c86349726f91c62896be25686b
                          .build();
                      popover_box.append(&name_entry);
                      popover_box.append(&add_btn);
-@@ -485,7 +484,7 @@ impl SimpleComponent for ProfileEditor {
+@@ -479,7 +485,7 @@ impl SimpleComponent for ProfileEditor {
  
                      let btn = gtk::MenuButton::builder()
                          .icon_name("list-add-symbolic")
@@ -12728,21 +13837,22 @@ index fafc0dba0333ac9867fd50b71a216d1bbfbceef4..6e5eb9c86349726f91c62896be25686b
                          .css_classes(["flat"])
                          .popover(&popover)
                          .valign(gtk::Align::Start)
-@@ -519,8 +518,11 @@ impl SimpleComponent for ProfileEditor {
+@@ -513,8 +519,12 @@ impl SimpleComponent for ProfileEditor {
                  }};
              }
              (
 -                add_var_btn!("Env Var", Self::Input::AddEnvVar),
 -                add_var_btn!("XR Service CMake Flag", Self::Input::AddXrServiceCmakeFlag),
-+                add_var_btn!(msgid("Env Var"), Self::Input::AddEnvVar),
++                add_var_btn!(&name_placeholder, msgid("Env Var"), Self::Input::AddEnvVar),
 +                add_var_btn!(
++                    &name_placeholder,
 +                    msgid("XR Service CMake Flag"),
 +                    Self::Input::AddXrServiceCmakeFlag
 +                ),
              )
          };
  
-@@ -529,8 +531,19 @@ impl SimpleComponent for ProfileEditor {
+@@ -523,8 +533,19 @@ impl SimpleComponent for ProfileEditor {
  
          let env_var_prefs_group = {
              let pg = adw::PreferencesGroup::builder()
@@ -12764,7 +13874,7 @@ index fafc0dba0333ac9867fd50b71a216d1bbfbceef4..6e5eb9c86349726f91c62896be25686b
                  .header_suffix(&add_env_var_btn)
                  .build();
              if let Some(desc) = pg
-@@ -562,7 +575,7 @@ impl SimpleComponent for ProfileEditor {
+@@ -556,7 +577,7 @@ impl SimpleComponent for ProfileEditor {
              xrservice_cmake_flags_rows: AsyncFactoryVecDeque::builder()
                  .launch(
                      adw::PreferencesGroup::builder()
@@ -12773,8 +13883,17 @@ index fafc0dba0333ac9867fd50b71a216d1bbfbceef4..6e5eb9c86349726f91c62896be25686b
                          .header_suffix(&add_cmake_flag_btn)
                          .build(),
                  )
+@@ -575,6 +596,8 @@ impl SimpleComponent for ProfileEditor {
+             let mut guard = model.env_rows.guard();
+             guard.clear();
+             for (k, v) in prof.borrow().environment.iter() {
++                // Keep existing managed values visible so a profile override can be inspected and removed. The
++                // update handlers reject new managed edits because the Pimax pages only own the global value.
+                 guard.push_back(EnvVarModelInit {
+                     name: k.clone(),
+                     value: v.clone(),
 diff --git a/src/ui/shell.rs b/src/ui/shell.rs
-index 22c8a7a6f29ef258c257b1c486dee2add105eb64..483d6480a6e7eca01d22b03ffad95e3a4ab472c3 100644
+index 22c8a7a..483d648 100644
 --- a/src/ui/shell.rs
 +++ b/src/ui/shell.rs
 @@ -6,52 +6,60 @@
@@ -12929,7 +14048,7 @@ index 22c8a7a6f29ef258c257b1c486dee2add105eb64..483d6480a6e7eca01d22b03ffad95e3a
              }
          );
 diff --git a/src/ui/steam_launch_options_box.rs b/src/ui/steam_launch_options_box.rs
-index 28991b07197e67fd1440ade2f71c387370f36970..bea26d58f76a16d853de97e8f0e837dad2aedc84 100644
+index 28991b0..bea26d5 100644
 --- a/src/ui/steam_launch_options_box.rs
 +++ b/src/ui/steam_launch_options_box.rs
 @@ -1,5 +1,6 @@
@@ -12971,7 +14090,7 @@ index 28991b07197e67fd1440ade2f71c387370f36970..bea26d58f76a16d853de97e8f0e837da
                      set_vexpand: false,
                      set_valign: gtk::Align::Center,
 diff --git a/src/ui/steamvr_calibration_box.rs b/src/ui/steamvr_calibration_box.rs
-index dc064926ee693d480d8a6611fad87a5ccc8ef284..7e765dc96654a23fef0b15501a2b6700d1757eca 100644
+index dc06492..7e765dc 100644
 --- a/src/ui/steamvr_calibration_box.rs
 +++ b/src/ui/steamvr_calibration_box.rs
 @@ -6,6 +6,7 @@ use super::job_worker::{
@@ -13053,7 +14172,7 @@ index dc064926ee693d480d8a6611fad87a5ccc8ef284..7e765dc96654a23fef0b15501a2b6700
                  if let Some(sw) = self.server_worker.as_ref() {
                      sw.stop();
 diff --git a/src/ui/term_widget.rs b/src/ui/term_widget.rs
-index 877c03dd71a8a431d74fd92946be7a3feefe3a5c..e3026056984c19721255da6356772c7e2007d72e 100644
+index 877c03d..e302605 100644
 --- a/src/ui/term_widget.rs
 +++ b/src/ui/term_widget.rs
 @@ -1,3 +1,4 @@
@@ -13073,7 +14192,7 @@ index 877c03dd71a8a431d74fd92946be7a3feefe3a5c..e3026056984c19721255da6356772c7e
          let popover_menu = gtk::PopoverMenu::builder()
              .pointing_to(&term.allocation())
 diff --git a/src/ui/util.rs b/src/ui/util.rs
-index bd1ca7e3b8398ab7fa1762729ebb85dc316a88ef..50f0c362010d2740aa7b651fa1973cf4f9cf5bbe 100644
+index bd1ca7e..50f0c36 100644
 --- a/src/ui/util.rs
 +++ b/src/ui/util.rs
 @@ -1,3 +1,4 @@
@@ -13113,3 +14232,10 @@ index bd1ca7e3b8398ab7fa1762729ebb85dc316a88ef..50f0c362010d2740aa7b651fa1973cf4
          let label = gtk::Label::builder()
              .label(title)
              .css_classes(["heading"])
+diff --git a/verify-new b/verify-new
+new file mode 160000
+index 0000000..67e5bab
+--- /dev/null
++++ b/verify-new
+@@ -0,0 +1 @@
++Subproject commit 67e5bab40be67fa3f741d11cf001d3bfb520256d

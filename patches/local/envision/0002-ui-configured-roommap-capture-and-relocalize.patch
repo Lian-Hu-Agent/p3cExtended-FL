@@ -1,12 +1,12 @@
-Adapt room setup to upstream Capture and keep only Relocalize.
+Add configured room-map Capture paths, Relocalize and play-area dimensions.
 
-Use the upstream Floor & room center Capture flow for setting the center, extend it to configured room-map paths, and keep only the manual Relocalize action as a local addition. Preserve results across reloads and add command/button regressions plus Chinese translations.
+Adapt upstream's Floor & room center Capture to the configured binary, map and calibration paths; keep a local Relocalize (live-apply --apply) action with progress/result feedback and duplicate-run protection; and pass optional play-area width/depth inputs beside the upstream Capture (both 0 for automatic detection, otherwise 0.3-50 m supplied together) as --width/--depth. Includes command/GTK regressions and Simplified Chinese translations. Consolidates the former 0010 and 0011.
 
 diff --git a/po/envision.pot b/po/envision.pot
-index cc014db..4285819 100644
+index 6ad154d..5d47977 100644
 --- a/po/envision.pot
 +++ b/po/envision.pot
-@@ -2887,6 +2887,39 @@ msgstr ""
+@@ -2874,6 +2874,66 @@ msgstr ""
  msgid "Clear map"
  msgstr ""
  
@@ -42,15 +42,42 @@ index cc014db..4285819 100644
 +msgid "{action} failed (exit {code}): {output}"
 +msgstr ""
 +
++#: src/ui/pimax_pages.rs:1848 src/ui/pimax_pages.rs:1853
++msgid "Play-area width and depth must be 0 (automatic) or between 0.3 and 50 m"
++msgstr ""
++
++#: src/ui/pimax_pages.rs:1906
++msgid ""
++"Set both play-area width and depth, or leave both at 0 for automatic "
++"detection"
++msgstr ""
++
++#: src/ui/pimax_pages.rs:2240
++msgid "Play-area width (m)"
++msgstr ""
++
++#: src/ui/pimax_pages.rs:2241 src/ui/pimax_pages.rs:2256
++msgid "Capture: 0 = automatic detection; otherwise 0.3–50 m; set both dimensions"
++msgstr ""
++
++#: src/ui/pimax_pages.rs:2249 src/ui/pimax_pages.rs:2264
++msgid ""
++"If automatic free-space detection fails, measure your clear play area and "
++"set both width and depth. The explicit size is used only by Capture."
++msgstr ""
++
++#: src/ui/pimax_pages.rs:2255
++msgid "Play-area depth (m)"
++msgstr ""
 +
  #: src/ui/pimax_pages.rs:1941
  msgid "Inside-out tracking (SLAM)"
  msgstr ""
 diff --git a/po/zh_CN.po b/po/zh_CN.po
-index 908e5ba..c4702fe 100644
+index 99ff8db..fe7d47b 100644
 --- a/po/zh_CN.po
 +++ b/po/zh_CN.po
-@@ -3059,6 +3059,39 @@ msgstr ""
+@@ -3044,6 +3044,66 @@ msgstr ""
  msgid "Clear map"
  msgstr "清除地图"
  
@@ -86,12 +113,39 @@ index 908e5ba..c4702fe 100644
 +msgid "{action} failed (exit {code}): {output}"
 +msgstr "{action}失败（退出码 {code}）：{output}"
 +
++#: src/ui/pimax_pages.rs:1848 src/ui/pimax_pages.rs:1853
++msgid "Play-area width and depth must be 0 (automatic) or between 0.3 and 50 m"
++msgstr "游玩区宽度和深度必须为 0（自动检测）或介于 0.3–50 米"
++
++#: src/ui/pimax_pages.rs:1906
++msgid ""
++"Set both play-area width and depth, or leave both at 0 for automatic "
++"detection"
++msgstr "请同时设置游玩区宽度和深度，或保持两者为 0 以自动检测"
++
++#: src/ui/pimax_pages.rs:2240
++msgid "Play-area width (m)"
++msgstr "游玩区宽度（米）"
++
++#: src/ui/pimax_pages.rs:2241 src/ui/pimax_pages.rs:2256
++msgid "Capture: 0 = automatic detection; otherwise 0.3–50 m; set both dimensions"
++msgstr "捕获：0 = 自动检测；否则为 0.3–50 米；需同时设置两边"
++
++#: src/ui/pimax_pages.rs:2249 src/ui/pimax_pages.rs:2264
++msgid ""
++"If automatic free-space detection fails, measure your clear play area and "
++"set both width and depth. The explicit size is used only by Capture."
++msgstr "自动空闲区域检测失败时，请测量无遮挡的游玩区域并同时设置宽度和深度。显式尺寸仅用于“捕获”。"
++
++#: src/ui/pimax_pages.rs:2255
++msgid "Play-area depth (m)"
++msgstr "游玩区深度（米）"
 +
  #: src/ui/pimax_pages.rs:1941
  msgid "Inside-out tracking (SLAM)"
  msgstr "内向外追踪（SLAM）"
 diff --git a/src/ui/main_view.rs b/src/ui/main_view.rs
-index 69bd743..98c2891 100644
+index eb8261c..701a4dc 100644
 --- a/src/ui/main_view.rs
 +++ b/src/ui/main_view.rs
 @@ -7,7 +7,8 @@ use super::{
@@ -189,7 +243,7 @@ index 69bd743..98c2891 100644
              environment_page,
              eyetracking_page,
 diff --git a/src/ui/pimax_common.rs b/src/ui/pimax_common.rs
-index a3e1887..35f2c61 100644
+index f9de0e5..c3a7eec 100644
 --- a/src/ui/pimax_common.rs
 +++ b/src/ui/pimax_common.rs
 @@ -22,6 +22,8 @@ pub enum PimaxOutMsg {
@@ -202,10 +256,10 @@ index a3e1887..35f2c61 100644
  
  /// Options the driver re-reads while the service runs (from `live_settings_path()`), so no restart is needed.
 diff --git a/src/ui/pimax_pages.rs b/src/ui/pimax_pages.rs
-index fb9d5c3..8ea7435 100644
+index 28dd6d9..d01a01f 100644
 --- a/src/ui/pimax_pages.rs
 +++ b/src/ui/pimax_pages.rs
-@@ -1,13 +1,16 @@
+@@ -1,11 +1,14 @@
  //! Pimax pages for the sidebar shell: Home summary, Headset page and Controllers page.
  //! (The Eye Tracking page lives in pimax_eye.rs.) All components share `PimaxOutMsg` / `PimaxPageInit`.
  
@@ -213,10 +267,7 @@ index fb9d5c3..8ea7435 100644
 -    Ctx, PimaxOutMsg, PimaxPageInit, PimaxStatus, group, hint_label, info_row, page_shell,
 -    pimax_plugged_in, pretty_model, read_status, spawn_poll, stale_hint, with_tooltip,
 -};
--pub use super::pimax_eye::{EyeTrackingMsg, EyeTrackingPage};
- #[cfg(test)]
- use super::pimax_common::LAB_OPTION_KEYS;
-+pub use super::pimax_eye::{EyeTrackingMsg, EyeTrackingPage};
+ pub use super::pimax_eye::{EyeTrackingMsg, EyeTrackingPage};
 +use super::{
 +    job_worker::{JobWorker, internal_worker::JobWorkerOut, job::WorkerJob},
 +    pimax_common::{
@@ -227,15 +278,15 @@ index fb9d5c3..8ea7435 100644
  use crate::msgid;
  use adw::prelude::*;
  use gettextrs::gettext;
-@@ -15,6 +18,7 @@ use relm4::{ComponentParts, ComponentSender, SimpleComponent, gtk};
+@@ -13,6 +16,7 @@ use relm4::{ComponentParts, ComponentSender, SimpleComponent, gtk};
  
  use std::{
-     cell::{Cell, RefCell},
+     cell::Cell,
 +    collections::VecDeque,
      rc::Rc,
  };
  
-@@ -1737,15 +1741,116 @@ fn roommap_dir() -> std::path::PathBuf {
+@@ -1575,15 +1579,153 @@ fn roommap_dir() -> std::path::PathBuf {
      std::path::PathBuf::from(data_home).join("pimax-roommap/room")
  }
  
@@ -278,6 +329,24 @@ index fb9d5c3..8ea7435 100644
 +    })
 +}
 +
++fn roommap_dimension(value: Option<String>) -> Result<f64, String> {
++    let Some(value) = value.filter(|value| !value.trim().is_empty()) else {
++        return Ok(0.0);
++    };
++    let value = value.trim().parse::<f64>().map_err(|_| {
++        gettext("Play-area width and depth must be 0 (automatic) or between 0.3 and 50 m")
++    })?;
++    if value == 0.0 {
++        return Ok(0.0);
++    }
++    if !value.is_finite() || !(0.3..=50.0).contains(&value) {
++        return Err(gettext(
++            "Play-area width and depth must be 0 (automatic) or between 0.3 and 50 m",
++        ));
++    }
++    Ok(value)
++}
++
 +fn roommap_base_command<F>(subcommand: &[&str], get: F) -> Result<RoomMapCommand, String>
 +where
 +    F: Fn(&str) -> Option<String>,
@@ -317,7 +386,7 @@ index fb9d5c3..8ea7435 100644
 +        .iter()
 +        .map(|part| (*part).to_string())
 +        .collect::<Vec<_>>();
-+    args.extend(["--map".into(), map, "--calib".into(), calib, "--apply".into()]);
++    args.extend(["--map".into(), map, "--calib".into(), calib]);
 +    Ok(RoomMapCommand { program, args })
 +}
 +
@@ -325,14 +394,33 @@ index fb9d5c3..8ea7435 100644
 +where
 +    F: Fn(&str) -> Option<String>,
 +{
-+    roommap_base_command(&["setup", "capture"], get)
++    let mut command = roommap_base_command(&["setup", "capture"], &get)?;
++    let width = roommap_dimension(get("PIMAX_ROOMMAP_WIDTH"))?;
++    let depth = roommap_dimension(get("PIMAX_ROOMMAP_DEPTH"))?;
++    if (width == 0.0) != (depth == 0.0) {
++        return Err(gettext(
++            "Set both play-area width and depth, or leave both at 0 for automatic detection",
++        ));
++    }
++    if width > 0.0 {
++        command.args.extend([
++            "--width".into(),
++            width.to_string(),
++            "--depth".into(),
++            depth.to_string(),
++        ]);
++    }
++    command.args.push("--apply".into());
++    Ok(command)
 +}
 +
 +fn relocalize_roommap_command<F>(get: F) -> Result<RoomMapCommand, String>
 +where
 +    F: Fn(&str) -> Option<String>,
 +{
-+    roommap_base_command(&["live-apply"], get)
++    let mut command = roommap_base_command(&["live-apply"], get)?;
++    command.args.push("--apply".into());
++    Ok(command)
 +}
 +
 +fn relocalize_button(sender: &relm4::Sender<EnvironmentMsg>) -> gtk::Button {
@@ -355,7 +443,7 @@ index fb9d5c3..8ea7435 100644
      #[derive(Clone, Copy, PartialEq)]
      enum HookState {
          Relocalized,
-@@ -1754,7 +1859,6 @@ fn read_roommap_summary() -> (bool, String) {
+@@ -1592,7 +1734,6 @@ fn read_roommap_summary() -> (bool, String) {
          Failed,
      }
  
@@ -363,7 +451,7 @@ index fb9d5c3..8ea7435 100644
      let map_exists = dir.join("map.bin").exists() || dir.join("room.json").exists();
  
      let stats = std::fs::read_to_string(dir.join("room.json"))
-@@ -1821,8 +1925,8 @@ fn read_roommap_summary() -> (bool, String) {
+@@ -1659,8 +1800,8 @@ fn read_roommap_summary() -> (bool, String) {
      (true, subtitle)
  }
  
@@ -374,7 +462,7 @@ index fb9d5c3..8ea7435 100644
      let Ok(text) = std::fs::read_to_string(&path) else {
          return (
              false,
-@@ -1852,9 +1956,14 @@ fn external_passthrough_pid() -> Option<u32> {
+@@ -1693,9 +1834,14 @@ fn external_passthrough_pid() -> Option<u32> {
  }
  
  pub struct EnvironmentPage {
@@ -389,7 +477,7 @@ index fb9d5c3..8ea7435 100644
      setup_running: bool,
      setup_err: Option<String>,
  }
-@@ -1864,6 +1973,14 @@ impl EnvironmentPage {
+@@ -1705,6 +1851,14 @@ impl EnvironmentPage {
          self.passthrough.is_some() || external_passthrough_pid().is_some()
      }
  
@@ -404,7 +492,7 @@ index fb9d5c3..8ea7435 100644
      fn stop_passthrough(&mut self) {
          if let Some(mut child) = self.passthrough.take() {
              let _ = std::process::Command::new("kill")
-@@ -1900,6 +2017,10 @@ pub enum EnvironmentMsg {
+@@ -1741,6 +1895,10 @@ pub enum EnvironmentMsg {
      ClearRoomMap,
      CaptureRoomSetup,
      RoomSetupDone(Result<(), String>),
@@ -415,7 +503,7 @@ index fb9d5c3..8ea7435 100644
  }
  
  pub struct EnvironmentWidgets {
-@@ -1909,6 +2030,9 @@ pub struct EnvironmentWidgets {
+@@ -1750,6 +1908,9 @@ pub struct EnvironmentWidgets {
      roommap_btn: gtk::Button,
      setup_row: adw::ActionRow,
      setup_btn: gtk::Button,
@@ -425,7 +513,7 @@ index fb9d5c3..8ea7435 100644
  }
  
  impl SimpleComponent for EnvironmentPage {
-@@ -1989,7 +2113,8 @@ impl SimpleComponent for EnvironmentPage {
+@@ -1830,7 +1991,8 @@ impl SimpleComponent for EnvironmentPage {
              ),
              &gettext("First launch: put the headset on and look around the room for ~60 seconds while the map builds automatically. Every later launch recognizes your room and keeps your floor/center in the same spot."),
          ));
@@ -435,7 +523,7 @@ index fb9d5c3..8ea7435 100644
          let roommap_row = with_tooltip(
              adw::ActionRow::builder()
                  .title(&gettext("Saved room map"))
-@@ -2015,7 +2140,8 @@ impl SimpleComponent for EnvironmentPage {
+@@ -1856,7 +2018,8 @@ impl SimpleComponent for EnvironmentPage {
          });
          roommap_row.add_suffix(&roommap_btn);
          room_group.add(&roommap_row);
@@ -444,10 +532,41 @@ index fb9d5c3..8ea7435 100644
 +            read_roomsetup_summary(&configured_roommap_dir(|key| ctx.get(key)));
          let setup_row = with_tooltip(
              adw::ActionRow::builder()
-                 .title("Floor &amp; room center")
-@@ -2051,6 +2177,24 @@ impl SimpleComponent for EnvironmentPage {
+                 .title(&gettext("Floor &amp; room center"))
+@@ -1885,6 +2048,30 @@ impl SimpleComponent for EnvironmentPage {
+         });
+         setup_row.add_suffix(&setup_btn);
+         room_group.add(&setup_row);
++        room_group.add(&with_tooltip(
++            ctx.num_row(
++                "PIMAX_ROOMMAP_WIDTH",
++                &gettext("Play-area width (m)"),
++                &gettext("Capture: 0 = automatic detection; otherwise 0.3\u{2013}50 m; set both dimensions"),
++                0.0,
++                0.0,
++                50.0,
++                0.1,
++            ),
++            &gettext("If automatic free-space detection fails, measure your clear play area and set both width and depth. The explicit size is used only by Capture."),
++        ));
++        room_group.add(&with_tooltip(
++            ctx.num_row(
++                "PIMAX_ROOMMAP_DEPTH",
++                &gettext("Play-area depth (m)"),
++                &gettext("Capture: 0 = automatic detection; otherwise 0.3\u{2013}50 m; set both dimensions"),
++                0.0,
++                0.0,
++                50.0,
++                0.1,
++            ),
++            &gettext("If automatic free-space detection fails, measure your clear play area and set both width and depth. The explicit size is used only by Capture."),
++        ));
+         room_group.add(&with_tooltip(
+             ctx.num_row(
+                 "PIMAX_ROOMMAP_MIN_POINTS",
+@@ -1897,6 +2084,24 @@ impl SimpleComponent for EnvironmentPage {
              ),
-             "Minimum number of triangulated 3D visual landmarks required when building or loading a room map. Lower (e.g. 30\u{2013}60) for dim or sparse rooms; higher (e.g. 150\u{2013}300) to require a denser map before relocalizing. Takes effect on next VR start.",
+             &gettext("Minimum number of triangulated 3D visual landmarks required when building or loading a room map. Lower (e.g. 30\u{2013}60) for dim or sparse rooms; higher (e.g. 150\u{2013}300) to require a denser map before relocalizing. Takes effect on next VR start."),
          ));
 +        let roommap_controls_row = with_tooltip(
 +            adw::ActionRow::builder()
@@ -470,7 +589,7 @@ index fb9d5c3..8ea7435 100644
          room_group.add(&with_tooltip(
              ctx.explicit_bool_row(
                  "PIMAX_SLAM",
-@@ -2391,13 +2535,28 @@ impl SimpleComponent for EnvironmentPage {
+@@ -1941,13 +2146,28 @@ impl SimpleComponent for EnvironmentPage {
          spawn_poll(sender.input_sender(), || EnvironmentMsg::Poll);
          ComponentParts {
              model: Self {
@@ -500,7 +619,7 @@ index fb9d5c3..8ea7435 100644
          }
      }
  
-@@ -2458,7 +2617,10 @@ impl SimpleComponent for EnvironmentPage {
+@@ -2008,7 +2228,10 @@ impl SimpleComponent for EnvironmentPage {
                  }
              }
              EnvironmentMsg::ClearRoomMap => {
@@ -512,7 +631,7 @@ index fb9d5c3..8ea7435 100644
                  if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
                      let _ = std::fs::remove_file(
                          std::path::PathBuf::from(dir).join("pimax-anchor.offset"),
-@@ -2467,25 +2629,20 @@ impl SimpleComponent for EnvironmentPage {
+@@ -2017,25 +2240,20 @@ impl SimpleComponent for EnvironmentPage {
                  self.setup_err = None;
              }
              EnvironmentMsg::CaptureRoomSetup => {
@@ -548,16 +667,16 @@ index fb9d5c3..8ea7435 100644
                              .output()
                          {
                              Ok(out) if out.status.success() => Ok(()),
-@@ -2501,7 +2658,7 @@ impl SimpleComponent for EnvironmentPage {
-                                     .unwrap_or("room setup capture failed");
-                                 Err(line.to_string())
+@@ -2053,7 +2271,7 @@ impl SimpleComponent for EnvironmentPage {
+                                 Err(line)
                              }
--                            Err(e) => Err(format!("Failed to run {}: {e}", bin.display())),
-+                            Err(e) => Err(format!("Failed to run {}: {e}", command.program)),
+                             Err(e) => Err(gettext("Failed to run {program}: {error}")
+-                                .replace("{program}", &bin.display().to_string())
++                                .replace("{program}", &command.program)
+                                 .replace("{error}", &e.to_string())),
                          };
                          let _ = s.send(EnvironmentMsg::RoomSetupDone(res));
-                     });
-@@ -2511,6 +2668,64 @@ impl SimpleComponent for EnvironmentPage {
+@@ -2064,6 +2282,64 @@ impl SimpleComponent for EnvironmentPage {
                  self.setup_running = false;
                  self.setup_err = res.err();
              }
@@ -622,7 +741,7 @@ index fb9d5c3..8ea7435 100644
          }
      }
  
-@@ -2534,11 +2749,16 @@ impl SimpleComponent for EnvironmentPage {
+@@ -2087,11 +2363,16 @@ impl SimpleComponent for EnvironmentPage {
                  .unwrap_or_else(passthrough_desc)
          };
          w.pt_row.set_subtitle(&pt_subtitle);
@@ -640,10 +759,10 @@ index fb9d5c3..8ea7435 100644
 +        w.setup_btn.set_sensitive(
 +            self.status.is_some() && has_map && !self.setup_running && !self.roommap_running,
 +        );
-         w.setup_btn.set_label(if self.setup_running {
-             "Capturing..."
+         let setup_label = if self.setup_running {
+             gettext("Capturing...")
          } else if has_setup {
-@@ -2554,6 +2774,27 @@ impl SimpleComponent for EnvironmentPage {
+@@ -2109,6 +2390,27 @@ impl SimpleComponent for EnvironmentPage {
          } else {
              w.setup_row.set_subtitle(&setup_sub);
          }
@@ -671,10 +790,11 @@ index fb9d5c3..8ea7435 100644
      }
  }
  
-@@ -2795,6 +3036,84 @@ impl SimpleComponent for ControllersPage {
+@@ -2349,3 +2651,166 @@ impl SimpleComponent for ControllersPage {
+         w.right.show(self.status.as_ref(), false);
      }
  }
- 
++
 +#[cfg(test)]
 +mod roommap_tests {
 +    use super::*;
@@ -751,16 +871,83 @@ index fb9d5c3..8ea7435 100644
 +        }
 +    }
 +
-+}
++    #[test]
++    fn capture_uses_explicit_dimensions_only_when_both_are_set() {
++        let (program, mut env) = configured_environment();
++        env.insert("PIMAX_ROOMMAP_WIDTH".into(), "1.7".into());
++        env.insert("PIMAX_ROOMMAP_DEPTH".into(), "2.3".into());
++        let get = |key: &str| env.get(key).cloned();
++        assert_eq!(
++            capture_roommap_command(get).unwrap(),
++            RoomMapCommand {
++                program,
++                args: vec![
++                    "setup".into(),
++                    "capture".into(),
++                    "--map".into(),
++                    "/tmp/map with spaces/room".into(),
++                    "--calib".into(),
++                    "/tmp/calibration with spaces.json".into(),
++                    "--width".into(),
++                    "1.7".into(),
++                    "--depth".into(),
++                    "2.3".into(),
++                    "--apply".into(),
++                ],
++            }
++        );
 +
- #[cfg(test)]
- mod lab_tests {
-     use super::*;
-@@ -2919,6 +3238,14 @@ mod lab_tests {
-                 _ => panic!("unexpected output while resetting Lab"),
-             }
-         }
++        for (width, depth) in [
++            (Some("1.7"), None),
++            (None, Some("2.3")),
++            (Some("0"), Some("2.3")),
++            (Some("2.3"), Some("0")),
++            (Some("0.2"), Some("2.3")),
++            (Some("50.1"), Some("2.3")),
++            (Some("NaN"), Some("2.3")),
++        ] {
++            let mut env = env.clone();
++            env.remove("PIMAX_ROOMMAP_WIDTH");
++            env.remove("PIMAX_ROOMMAP_DEPTH");
++            if let Some(width) = width {
++                env.insert("PIMAX_ROOMMAP_WIDTH".into(), width.into());
++            }
++            if let Some(depth) = depth {
++                env.insert("PIMAX_ROOMMAP_DEPTH".into(), depth.into());
++            }
++            assert!(
++                capture_roommap_command(|key: &str| env.get(key).cloned()).is_err(),
++                "dimensions {width:?}/{depth:?} must be rejected"
++            );
++        }
++    }
 +
++    #[test]
++    fn relocalize_ignores_play_area_dimensions() {
++        let (program, mut env) = configured_environment();
++        env.insert("PIMAX_ROOMMAP_WIDTH".into(), "not used".into());
++        env.insert("PIMAX_ROOMMAP_DEPTH".into(), "2.3".into());
++        let get = |key: &str| env.get(key).cloned();
++        assert_eq!(
++            relocalize_roommap_command(get).unwrap(),
++            RoomMapCommand {
++                program,
++                args: vec![
++                    "live-apply".into(),
++                    "--map".into(),
++                    "/tmp/map with spaces/room".into(),
++                    "--calib".into(),
++                    "/tmp/calibration with spaces.json".into(),
++                    "--apply".into(),
++                ],
++            }
++        );
++        assert!(capture_roommap_command(get).is_err());
++    }
++
++    #[test]
++    fn relocalize_button_emits_action() {
++        adw::init().expect("failed to initialize libadwaita");
 +        let (sender, receiver) = relm4::channel();
 +        let button = relocalize_button(&sender);
 +        button.emit_clicked();
@@ -768,6 +955,12 @@ index fb9d5c3..8ea7435 100644
 +            receiver.recv_sync().expect("missing button action"),
 +            EnvironmentMsg::RelocalizeRoomMap
 +        ));
-     }
- 
-     #[test]
++    }
++}
+diff --git a/verify-new b/verify-new
+deleted file mode 160000
+index 67e5bab..0000000
+--- a/verify-new
++++ /dev/null
+@@ -1 +0,0 @@
+-Subproject commit 67e5bab40be67fa3f741d11cf001d3bfb520256d

@@ -32,7 +32,7 @@ which implements it for the Pimax Dream Air. This repository adapts it to the Cr
 | Live camera tap for Crystal | Monado `pimax_p3c` frame tap (local `monado/0002` fixes ring sequencing) | implemented: `PIMAX_ROOMMAP_FRAMES=1` ring + `shm:` reader |
 | Monado `PIMAX_STAGE_BOUNDS` | Monado `ipc_server_handler.c` in the pinned `pimax_p3c` fork | implemented: `pimax-stage-bounds` file answers `xrGetReferenceSpaceBoundsRect(STAGE)` |
 | Monado `PIMAX_ANCHOR` | Monado `pimax_p3c` `anchor.rs` (local `monado/0002` adds orientation validity and ring fixes) | implemented; applies the offset to head, controllers and gaze |
-| Envision integration | Envision `pimax` fork hook (local `envision/0010`–`0011` add configured Capture paths, Relocalize and explicit dimensions) | done: runs the hook automatically at XR service start |
+| Envision integration | Envision `pimax` fork hook (local `envision/0002` adds configured Capture paths, Relocalize and explicit dimensions) | done: runs the hook automatically at XR service start |
 
 ## Usage
 
@@ -255,7 +255,7 @@ controller poses, so they stay consistent with the head; gaze is head-relative.
 
 ### L6 — integration (DONE)
 
-Envision's `pimax` fork includes the start hook (local `envision/0010`–`0011` add configured
+Envision's `pimax` fork includes the start hook (local `envision/0002` adds configured
 Capture paths, Relocalize and explicit dimensions). It is enabled by default after the XR service starts; `PIMAX_ROOMMAP=0`
 disables the room-map hook, `PIMAX_ANCHOR=0` or `PIMAX_ROOMMAP_FRAMES=0` disables an individual
 part, and `PIMAX_ROOMMAP_BUILD=0` skips the first-run build. Without overrides, Envision resolves

@@ -338,26 +338,26 @@ single-purpose, troubleshooting-free counterparts under
 
 ---
 
-## Default-on experimental optimization master switch (local `monado/0028`, `envision/0014`, 2026-12-17)
+## Default-on experimental optimization master switch (local `monado/0028`, `envision/0003`, 2026-12-17)
 
 * **Independent control:** `CONSTELLATION_EXPERIMENTAL_OPTIMIZATIONS` defaults to `1`. Setting it to `0` disables only independent default-on temporal hypotheses, few-point matching, independent rescue, orientation fallback, raw-peak recovery, P3P caching, prior-lost timeout and reset-pose hold. It overrides legacy per-option `1` values; re-enabling restores normal individual `0`/`1` overrides after restart.
 * **Pimax Extended boundary:** options already managed by `CONSTELLATION_TRACKER_PROFILE` remain exclusively under that choice, including calibrated IMU, multiview, anti-steal, coast/dead-reckoning and output-filter paths. The experimental master never selects the upstream profile.
 * **Default-off boundary:** options including `CONSTELLATION_ASSOC_RADIUS_PX`, `CONSTELLATION_FAST_ICP_REFINE`, `CONSTELLATION_JUMP_IMU_COMPENSATE`, `CONSTELLATION_GAP_CLUSTER_PX`, `CONSTELLATION_GAP_IMU_SELECT`, `CONSTELLATION_RESCUE_UNCLAIMED` and `CONSTELLATION_DROPOUT_TRACE` do not pass through the master gate and remain independently opt-in.
 * **Envision:** “实验性追踪优化” is immediately below **Controllers → Settings → Controller tracker**. The switch defaults on, writes explicit `0` when disabled and removes the override when re-enabled. The GTK regression checks both transitions and confirms that individual, default-off and `CONSTELLATION_TRACKER_PROFILE=pimax` values are not rewritten. The new key is managed and audited, with Simplified Chinese catalog entries.
-* **Verification:** the full `0001–0028` Monado and `0001–0014` Envision chains apply to their pinned bases and match the tested files byte-for-byte. The replay-tree recovery suite passes **16 cases / 125 assertions** by default and **5/5 assertions** with the master disabled, conflicting per-option values present and the Pimax profile explicitly checked to remain active. Rust driver cargo check, Envision **35/35**, `msgfmt --check` and `git diff --check` pass. No real-headset A/B was performed for the master-switch control path.
+* **Verification:** the full `0001–0028` Monado and `0001–0003` consolidated Envision chains apply to their pinned bases and match the tested files byte-for-byte. The replay-tree recovery suite passes **16 cases / 125 assertions** by default and **5/5 assertions** with the master disabled, conflicting per-option values present and the Pimax profile explicitly checked to remain active. Rust driver cargo check, Envision **35/35**, `msgfmt --check` and `git diff --check` pass. No real-headset A/B was performed for the master-switch control path.
 
 ---
 
-## Default-on raw-peak fallback and P3P cache (local `monado/0019`, `envision/0009`)
+## Default-on raw-peak fallback and P3P cache (local `monado/0019`; former Envision Lab control retired)
 
 * **Raw-peak fallback:** ordinary-search failures now use secondary raw IR observations by default, retaining the replay-selected threshold 75 and the existing acceptance guards. Explicit `CONSTELLATION_RAW_PEAK_FALLBACK=0` restores the previous opt-out behavior. The earlier raw-peak event comparison added 375 final accepts at threshold 75 with zero removals; real-headset coverage and jitter A/B remains pending.
 * **P3P cache:** exact double-precision P3P reuse is enabled by default, with explicit `CONSTELLATION_P3P_CACHE=0` available as a fallback. On the 5,213-sample high-motion replay, unset and explicit-on runs both accepted 4,281 rows and produced byte-identical CSV with SHA-256 `bde6f3bd250e21794860a716d3473f0ba69b78f02342f792f82459394a9a404c`; both runs reported non-zero cache hits.
-* **Lab consistency:** both switches and one-click reset default to enabled while preserving explicit user `0` overrides. The raw-peak reset regression starts from explicit `0`, clicks the real GTK reset button, and checks the enabled widget plus removal of the saved override.
-* **Verification:** the complete `0001–0019` chain and the then-current Envision `0001–0009` series applied in order to their pinned bases. Shared Pimax Rust passed 45/45 using the real native libraries, Envision passed 38/38, the service/replay targets rebuilt, and `constellation|clock` passed 7/7. Envision `0010` (configured Capture paths and local Relocalize) and `0011` (explicit play-area dimensions on that Capture) were added later; the final `0001–0013` series removes the Lab menu and passes 35/35, as recorded in `patches/local/README.md`.
+* **Former Lab consistency (removed):** the retired Lab switches and one-click reset defaulted to enabled while preserving explicit user `0` overrides; the Lab UI is no longer part of the Envision series. The raw-peak reset regression belonged to that removed UI.
+* **Verification:** the complete Monado `0001–0019` chain and the then-current Envision `0001–0009` series applied in order to their pinned bases. Shared Pimax Rust passed 45/45 using the real native libraries, Envision passed 38/38, the service/replay targets rebuilt, and `constellation|clock` passed 7/7. Room-map capture/Relocalize/dimensions and the experimental-optimizations switch are now in the consolidated Envision `0001–0003` series, which reproduces the previous final tree and passes 35/35, as recorded in `patches/local/README.md`.
 
 ---
 
-## Envision tracking-setting consistency (local `envision/0001`–`0009`)
+## Envision tracking-setting consistency (historical `envision/0001`–`0009`; retired Lab UI)
 
 * Driver and Lab defaults now agree: temporal hypotheses `1`, few-point prior `1`, deep-search delay/min-fails `0 ms / 1`. Explicit 200/2 is saved rather than unset. The IMU calibration switch displays the profile-aware default and writes explicit 0/1. Timeout remains 1000 ms by default, with UI range 0–5000 ms and gradual-inflation wording.
 * Effective environment precedence is selected profile > global preferences/Lab > inherited session. Existing managed profile overrides stay visible and deletable; adding/editing them generically is blocked. Remove a profile override before managing the value globally. Every Lab key is automatically managed/audited.
@@ -365,6 +365,7 @@ single-purpose, troubleshooting-free counterparts under
 * `0009` makes raw-peak fallback and P3P caching default-on in both the driver and Lab. Reset restores those switches to enabled, while existing explicit `0` overrides remain effective.
 * `0013` later removes the Lab menu and its UI-specific tests. The driver defaults, saved values, managed-key handling and room-map GTK regression remain.
 * The final `0001–0009` series was checked and actually applied on `11a288c429d7086350f93014cb15e5f4deb523f7`. Direct `cargo test --offline` passed 38/38, including a GTK clicked-signal regression that checks restored rows and saved environment updates. Applying `0009` to the clean preceding series produced the tested `pimax_pages.rs` byte-for-byte.
+* The Lab UI and its numbers above are historical. The consolidated Envision `0001–0003` series keeps effective-environment precedence, managed-key handling/auditing, Simplified Chinese coverage, room-map controls and the experimental-optimizations switch, at the same final tree.
 
 ---
 

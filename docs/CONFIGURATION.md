@@ -119,9 +119,9 @@ changing them. `CONSTELLATION_DEEP_SEARCH_DELAY_MS=200` and
 left/right sample intervals remain in use even when the stock/upstream profile
 disables fixed gyro calibration by default.
 
-Envision patch `0013` removes the Lab menu and its reset button. Existing
+Envision patch `0001` does not carry the retired Lab menu. Existing
 experimental values remain in the configuration and retain their driver defaults.
-Patch `0014` adds **Experimental tracking optimizations** under **Controllers →
+Patch `0003` adds **Experimental tracking optimizations** under **Controllers →
 Settings → Controller tracker**. It defaults on, writes `0` when disabled and
 removes the master override when re-enabled. It controls only independent
 default-on experiments; options already managed by Pimax Extended remain under

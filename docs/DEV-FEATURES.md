@@ -5,14 +5,14 @@ Overview of **recently landed features** alongside **planned features not yet im
 ---
 
 ## 1. Recently Landed
-- **Independent default-on experimental optimization master switch (local `monado/0028`, `envision/0014`)**:
+- **Independent default-on experimental optimization master switch (local `monado/0028`, `envision/0003`)**:
   - `CONSTELLATION_EXPERIMENTAL_OPTIMIZATIONS=0` disables independent default-on temporal hypotheses, few-point matching, independent rescue, orientation fallback, raw-peak recovery, P3P caching, prior-lost timeout and reset-pose hold. The master wins over legacy per-option `1` values; when enabled, individual options retain their existing overrides.
   - Options already managed by `CONSTELLATION_TRACKER_PROFILE` remain exclusively under that Pimax Extended/upstream choice, including calibrated IMU, multiview, anti-steal, coast/dead-reckoning and output-filter paths. Disabling the experimental master does not select the upstream profile.
   - Default-off experiments such as `CONSTELLATION_ASSOC_RADIUS_PX`, `CONSTELLATION_FAST_ICP_REFINE`, `CONSTELLATION_JUMP_IMU_COMPENSATE`, `CONSTELLATION_GAP_CLUSTER_PX` and `CONSTELLATION_DROPOUT_TRACE` are independent and can still be enabled with their own environment variables.
-  - Envision adds “实验性追踪优化” immediately below **Controllers → Settings → Controller tracker**. It defaults on, writes `0` when disabled and removes the override when re-enabled without rewriting individual, default-off or tracker-profile values. The full replay chains pass Envision **35/35**, Monado recovery **16 cases / 125 assertions**, and the disabled-master/profile-separation case **5/5 assertions**; Rust driver cargo check passes.
-- **Lab menu removal (local `envision/0013`)**:
-  - Remove the Environment page's Lab expander, all 21 experimental option rows, the reset control and Lab-only bilingual UI state.
-  - Keep the driver features, saved environment values and managed-key precedence/auditing intact. Retain room-map GTK coverage; the final `0001–0013` Envision chain passes 35/35 tests.
+  - Envision adds “实验性追踪优化” immediately below **Controllers → Settings → Controller tracker**. It defaults on, writes `0` when disabled and removes the override when re-enabled without rewriting individual, default-off or tracker-profile values. The final `0001–0003` Envision chain passes **35/35**; Monado recovery passes **16 cases / 125 assertions**, and the disabled-master/profile-separation case **5/5 assertions**; Rust driver cargo check passes.
+- **Envision series consolidation (local `envision/0001`–`0003`)**:
+  - Fold the retired Lab menu's add/remove patches out of the series: `0001` keeps effective-environment handling, managed experimental-key registration/audit and the application-wide Simplified Chinese catalog without the Lab UI; `0002` carries the configured floor/room-center Capture paths, Relocalize and explicit play-area dimensions; `0003` adds the experimental tracking optimizations toggle.
+  - The final `0001–0003` series passes 35/35 tests and reproduces the previous final tree; the former `0001–0014` numbering is historical.
 - **Controller output jump guard (local `monado/0027`)**:
   - While continuously tracked, a high-quality solve whose orientation agrees with a plausible fused prior but whose translation is more than twice the prior-gate maximum (90 cm at the default `CONSTELLATION_PRIOR_GATE_MAX_CM=45`) no longer bypasses jump confirmation through the orientation-verified in-gate recovery. It must first agree with another exposure; re-acquisition after a real gap and a prior that has already flown beyond twice arm's reach retain their immediate recovery paths. This addresses the 2026-12-17 10:28 log's 111 cm / 6 deg in-gate position recovery.
   - The One-Euro output filter no longer snaps immediately when a raw pose step exceeds 20 cm or 1 rad. It holds the last stable pose and only seeds the far pose after the same pose persists for 20 ms (5 cm / 0.15 rad agreement), so inconsistent far solves cannot teleport the rendered controller. Adds one C++ regression (chain recovery **15 cases / 120 assertions**) and updates the Rust pose filter to **5 passing tests**; 9 of 14 deterministic replays stay byte-identical, with small deltas in the other 5. No new environment variable or Lab item.
@@ -34,15 +34,15 @@ Overview of **recently landed features** alongside **planned features not yet im
 - **Calibrated SLAM dead-reckoning prediction (local `monado/0021`)**
   - The high-rate prediction path now applies the driver IMU static calibration (`transform * raw + offset`) only to the copies in its gyro/accel FIFOs; the SLAM backend still receives raw samples and applies its own calibration.
   - The Pimax Basalt JSON now negates additive calibration offsets into Basalt's subtractive bias parameter, so prediction and visual VIO no longer disagree at every camera update. C++ calibration-helper and Rust JSON regressions pass. A 2026-12-17 package-148 real-headset capture verified the corrected generated bias signs and 919/919 valid poses; same-data replay over 251 stationary visual intervals reduced median orientation/position corrections by 75.75%/37.49% respectively.
-- **Default-on raw-peak fallback and P3P cache (local `monado/0019`, `envision/0009`)**:
+- **Default-on raw-peak fallback and P3P cache (local `monado/0019`; former Envision Lab control retired)**:
   - Secondary raw IR peaks now supplement ordinary-search failures by default at threshold 75; explicit `CONSTELLATION_RAW_PEAK_FALLBACK=0` disables the fallback.
-  - Exact P3P result reuse is enabled by default, with explicit `CONSTELLATION_P3P_CACHE=0` fallback. Unset and explicit-on replay produce byte-identical accepted output; the former Lab controls used the same defaults before `envision/0013` removed that menu.
+  - Exact P3P result reuse is enabled by default, with explicit `CONSTELLATION_P3P_CACHE=0` fallback. Unset and explicit-on replay produce byte-identical accepted output; the former Lab controls were retired with the rest of the Lab UI.
 - **Measured controller IMU calibration (local `monado/0009`)**:
   - Per-hand robust gyro calibration with online residual-bias estimation, measured left/right sample intervals, and Crystal Light IMU/camera offset seeding.
   - Deterministic replay supports calibrated IMU A/B, targeted visual masking, and pre-fusion prediction metrics. Fixed calibration defaults on for Pimax Extended and off for `upstream`/`stock`/`beyley`; explicit `PIMAX_CTRL_IMU_CALIBRATED=1` enables it in either profile and `0` selects raw gyro.
 - **Long-occlusion optical recovery (local `monado/0010`–`0011`)**:
   - After the configured optical-fix timeout, per-frame gate sigmas grow gradually until an untrusted IMU prior can no longer veto consistent optical recovery. Confirmed recovery resets a stale fusion before handoff while retaining multi-exposure and physical safety guards.
-  - The former Envision Lab controls matched driver defaults and profile precedence before `envision/0013` removed that menu. No new runtime feature was added by the audit fixes.
+  - The former Envision Lab controls matched driver defaults and profile precedence before the Lab UI was retired. No new runtime feature was added by the audit fixes.
 - **Fusion-reset output hold (local `monado/0012`)**:
   - The controller application-output boundary caches the latest position-and-orientation-valid device relation and bridges an empty reset interval for at most 250 ms. The held relation retains valid bits only, clears tracked/velocity flags and zeroes velocity; live fusion output takes precedence.
   - The cache never feeds tracker priors or Ceres. Startup, backwards and expired queries stay invalid. Fixed internal behavior, with no environment variable or Lab item.
@@ -56,7 +56,7 @@ Overview of **recently landed features** alongside **planned features not yet im
   - Transient HID read errors no longer terminate the HMD/controller status threads. Retry waits 10 ms, logs at a bounded rate and reports recovery when reads succeed.
   - Controller buttons, stick, trigger and battery state are published even when IMU timestamp conversion is unavailable. Clean full-chain Rust 49/49 and shared-tree Rust 45/45 pass; fixed internal behavior, with no environment variable or Lab item.
 - **Pinned GitLab fork baselines plus local patch series**:
-  - `scripts/install.sh` checks out the fork commits recorded in `sources.lock`, then applies `patches/local/basalt/0001`, `patches/local/monado/0001–0028`, and `patches/local/envision/0001–0014` in filename order on managed `local-patches` branches. The local patch queues were **not** replaced by the forks; both layers are required to reconstruct the tested trees.
+  - `scripts/install.sh` checks out the fork commits recorded in `sources.lock`, then applies `patches/local/basalt/0001`, `patches/local/monado/0001–0028`, and `patches/local/envision/0001–0003` in filename order on managed `local-patches` branches. The local patch queues were **not** replaced by the forks; both layers are required to reconstruct the tested trees.
 - **Smart Smoothing Stage 1 (`XRT_SMART_SMOOTHING`)**:
   - Generic half-rate ATW reprojection pacer (`Off`, `Auto` with 6-frame engage / 45-frame disengage hysteresis, and `Always On (Half-Rate)` e.g. 45→90 Hz, 36→72 Hz, 60→120 Hz). Controls live in Envision's **Debug** tab.
   - Phase-locked `predict_display_time` stepping so intermediate ATW vsyncs never slip cadence.
@@ -71,7 +71,7 @@ Overview of **recently landed features** alongside **planned features not yet im
   - Upgraded stitching from single-camera cuts to 2-camera feathered border blending with per-camera exposure-matched tone curves.
 - **Room Map Enabled by Default (`scripts/install.sh`, `roommap/`)**:
   - `Anchor`, `FrameTap`, and Envision's room-map hook run automatically out of the box (`PIMAX_ROOMMAP=1`), exporting `calibration.json` atomically to `$XDG_RUNTIME_DIR/pimax-p3c/` and building `p3c-roommap` during `install.sh`.
-  - **Environment → Room & Tracking** uses the upstream **Floor & room center** **Capture** (`setup capture --apply`) with configured path overrides and optional width/depth inputs (Envision `0010`–`0011`), plus a local **Relocalize** (`live-apply --apply`) action with progress/result feedback; automatic inference remains the default and explicit width/depth provide a safe fallback (Envision `0011`).
+  - **Environment → Room & Tracking** uses the upstream **Floor & room center** **Capture** (`setup capture --apply`) with configured path overrides and optional width/depth inputs (Envision `0002`), plus a local **Relocalize** (`live-apply --apply`) action with progress/result feedback; automatic inference remains the default and explicit width/depth provide a safe fallback (Envision `0002`).
 - **Envision UI Reorganization & Tooltips**:
   - Added dedicated **Environment** sidebar page (Passthrough, Double-tap, Room Map, Inside-out tracking, Lighthouse faceplate).
   - Unified On/Off dropdowns into switches, collapsed expert optical overrides, and added plain-English hover tooltips across settings.

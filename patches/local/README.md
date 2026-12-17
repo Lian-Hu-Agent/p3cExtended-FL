@@ -230,12 +230,14 @@ controls and UI fixes.
 | `0010` | Adapt upstream's `Floor & room center` Capture to the configured binary/map/calibration paths, and keep only a local Relocalize action (`live-apply --apply`) in Environment → Room & Tracking through JobWorker with progress/results and duplicate-run protection, preserve the page during reloads, and include command/GTK regressions plus Chinese translations. |
 | `0011` | Add optional play-area width/depth inputs beside the upstream Floor & room center Capture and pass them to `setup capture` as `--width`/`--depth`. Both zero preserves automatic detection; positive 0.3–50 m values must be supplied together, providing a safe fallback without weakening obstacle checks. Includes validation regressions and Chinese translations. |
 | `0012` | Finish Simplified Chinese coverage for the remaining UI strings: wrap the Pimax pages (room setup/Capture, room-map/SLAM options, controller buttons), optical-flow controls, gaze-steered VRS settings, room-map saved summary, Monado UI preference and profile name-placeholder in gettext, and refresh `envision.pot`/`zh_CN.po` with the changed Smart Smoothing wording (814 translated messages). |
+| `0013` | Remove the Environment page Lab menu, experimental rows, reset control, Lab-only bilingual state and UI tests. Keep experimental environment keys managed/audited and retain room-map GTK coverage. |
 
-The final `0001–0012` series was checked and actually applied patch by patch on the
-pin above after the 2026-12-17 upstream sync. Direct `cargo test --offline` passed
-42/42 on the regenerated series; the Meson release build was not rerun then (it
-passed on the earlier `11a288c` pin). Applying the series to a clean export of the
-pin reproduces the verified source tree. `0010`–`0011` were re-adapted on 2026-12-17 to build on the upstream Floor & room center Capture; `0012` completes the missing Simplified Chinese entries and gettext wrapping; the clean `0001–0012` chain applies, `msgfmt --check` passes and `cargo test --offline` passes 42/42 (including the room-map command and GTK button regressions).
+The final `0001–0013` series applies patch by patch on the pin above. Direct
+`cargo test --offline` passes 35/35 on the final tree, and the changed files match
+the independently applied chain byte-for-byte. The earlier `0001–0012` series
+passed 42/42 before its Lab-specific tests were removed. The Meson release build
+was not rerun for `0013`; `0012` had already passed `msgfmt --check` and retained
+that check on the final tree.
 
 ### Slow path
 

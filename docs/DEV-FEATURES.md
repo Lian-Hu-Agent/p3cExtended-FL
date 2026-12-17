@@ -5,6 +5,9 @@ Overview of **recently landed features** alongside **planned features not yet im
 ---
 
 ## 1. Recently Landed
+- **Lab menu removal (local `envision/0013`)**:
+  - Remove the Environment page's Lab expander, all 21 experimental option rows, the reset control and Lab-only bilingual UI state.
+  - Keep the driver features, saved environment values and managed-key precedence/auditing intact. Retain room-map GTK coverage; the final `0001–0013` Envision chain passes 35/35 tests.
 - **Controller output jump guard (local `monado/0027`)**:
   - While continuously tracked, a high-quality solve whose orientation agrees with a plausible fused prior but whose translation is more than twice the prior-gate maximum (90 cm at the default `CONSTELLATION_PRIOR_GATE_MAX_CM=45`) no longer bypasses jump confirmation through the orientation-verified in-gate recovery. It must first agree with another exposure; re-acquisition after a real gap and a prior that has already flown beyond twice arm's reach retain their immediate recovery paths. This addresses the 2026-12-17 10:28 log's 111 cm / 6 deg in-gate position recovery.
   - The One-Euro output filter no longer snaps immediately when a raw pose step exceeds 20 cm or 1 rad. It holds the last stable pose and only seeds the far pose after the same pose persists for 20 ms (5 cm / 0.15 rad agreement), so inconsistent far solves cannot teleport the rendered controller. Adds one C++ regression (chain recovery **15 cases / 120 assertions**) and updates the Rust pose filter to **5 passing tests**; 9 of 14 deterministic replays stay byte-identical, with small deltas in the other 5. No new environment variable or Lab item.
@@ -28,13 +31,13 @@ Overview of **recently landed features** alongside **planned features not yet im
   - The Pimax Basalt JSON now negates additive calibration offsets into Basalt's subtractive bias parameter, so prediction and visual VIO no longer disagree at every camera update. C++ calibration-helper and Rust JSON regressions pass. A 2026-12-17 package-148 real-headset capture verified the corrected generated bias signs and 919/919 valid poses; same-data replay over 251 stationary visual intervals reduced median orientation/position corrections by 75.75%/37.49% respectively.
 - **Default-on raw-peak fallback and P3P cache (local `monado/0019`, `envision/0009`)**:
   - Secondary raw IR peaks now supplement ordinary-search failures by default at threshold 75; explicit `CONSTELLATION_RAW_PEAK_FALLBACK=0` disables the fallback.
-  - Exact P3P result reuse is enabled by default, with explicit `CONSTELLATION_P3P_CACHE=0` fallback. Unset and explicit-on replay produce byte-identical accepted output, and both Lab switches/reset defaults follow the driver.
+  - Exact P3P result reuse is enabled by default, with explicit `CONSTELLATION_P3P_CACHE=0` fallback. Unset and explicit-on replay produce byte-identical accepted output; the former Lab controls used the same defaults before `envision/0013` removed that menu.
 - **Measured controller IMU calibration (local `monado/0009`)**:
   - Per-hand robust gyro calibration with online residual-bias estimation, measured left/right sample intervals, and Crystal Light IMU/camera offset seeding.
   - Deterministic replay supports calibrated IMU A/B, targeted visual masking, and pre-fusion prediction metrics. Fixed calibration defaults on for Pimax Extended and off for `upstream`/`stock`/`beyley`; explicit `PIMAX_CTRL_IMU_CALIBRATED=1` enables it in either profile and `0` selects raw gyro.
 - **Long-occlusion optical recovery (local `monado/0010`–`0011`)**:
   - After the configured optical-fix timeout, per-frame gate sigmas grow gradually until an untrusted IMU prior can no longer veto consistent optical recovery. Confirmed recovery resets a stale fusion before handoff while retaining multi-exposure and physical safety guards.
-  - Existing Envision Lab controls now match driver defaults and profile precedence. No new runtime feature or Lab item was added by the audit fixes.
+  - The former Envision Lab controls matched driver defaults and profile precedence before `envision/0013` removed that menu. No new runtime feature was added by the audit fixes.
 - **Fusion-reset output hold (local `monado/0012`)**:
   - The controller application-output boundary caches the latest position-and-orientation-valid device relation and bridges an empty reset interval for at most 250 ms. The held relation retains valid bits only, clears tracked/velocity flags and zeroes velocity; live fusion output takes precedence.
   - The cache never feeds tracker priors or Ceres. Startup, backwards and expired queries stay invalid. Fixed internal behavior, with no environment variable or Lab item.
@@ -47,11 +50,8 @@ Overview of **recently landed features** alongside **planned features not yet im
 - **Controller status-session recovery (local `monado/0018`)**:
   - Transient HID read errors no longer terminate the HMD/controller status threads. Retry waits 10 ms, logs at a bounded rate and reports recovery when reads succeed.
   - Controller buttons, stick, trigger and battery state are published even when IMU timestamp conversion is unavailable. Clean full-chain Rust 49/49 and shared-tree Rust 45/45 pass; fixed internal behavior, with no environment variable or Lab item.
-- **One-click Lab reset (local `envision/0008`)**:
-  - A reset button in the Lab header restores all 21 experimental switches and numeric options to their individual defaults, including the profile-aware controller IMU calibration default.
-  - Reset uses the existing row callbacks, so widgets and saved global environment values stay synchronized. A GTK clicked-signal regression covers this behavior; the final `0001–0012` Envision series passes 42/42.
 - **Pinned GitLab fork baselines plus local patch series**:
-  - `scripts/install.sh` checks out the fork commits recorded in `sources.lock`, then applies `patches/local/basalt/0001`, `patches/local/monado/0001–0027`, and `patches/local/envision/0001–0012` in filename order on managed `local-patches` branches. The local patch queues were **not** replaced by the forks; both layers are required to reconstruct the tested trees.
+  - `scripts/install.sh` checks out the fork commits recorded in `sources.lock`, then applies `patches/local/basalt/0001`, `patches/local/monado/0001–0027`, and `patches/local/envision/0001–0013` in filename order on managed `local-patches` branches. The local patch queues were **not** replaced by the forks; both layers are required to reconstruct the tested trees.
 - **Smart Smoothing Stage 1 (`XRT_SMART_SMOOTHING`)**:
   - Generic half-rate ATW reprojection pacer (`Off`, `Auto` with 6-frame engage / 45-frame disengage hysteresis, and `Always On (Half-Rate)` e.g. 45→90 Hz, 36→72 Hz, 60→120 Hz). Controls live in Envision's **Debug** tab.
   - Phase-locked `predict_display_time` stepping so intermediate ATW vsyncs never slip cadence.

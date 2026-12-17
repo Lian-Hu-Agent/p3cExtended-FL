@@ -83,7 +83,7 @@ Do **not** set `XRT_COMPOSITOR_DESIRED_MODE`.
 | `CONSTELLATION_RAW_PEAK_FALLBACK` | Retry ordinary-search failures with secondary raw IR peaks (`1` / `0`; explicit `0` disables) | `1` |
 | `CONSTELLATION_RAW_PEAK_THRESHOLD` | Secondary raw-peak grey level when fallback is enabled; ordinary blobs remain at threshold 80 | `75` |
 | `CONSTELLATION_P3P_CACHE` | Reuse exact P3P results when consecutive quadruples share their first three LED/blob pairs; about 20% faster with unchanged output (`0` disables) | `1` |
-| `PIMAX_CTRL_IMU_CALIBRATED` | Measured per-hand gyro bias/affine calibration; explicit `1` enables it in either tracker profile, `0` selects raw gyro; clock auto-calibration stays on. In Envision **Environment → Lab**, which displays the selected profile's default and writes `0`/`1` explicitly | `1` for Pimax Extended; `0` for `upstream`/`stock`/`beyley` when unset |
+| `PIMAX_CTRL_IMU_CALIBRATED` | Measured per-hand gyro bias/affine calibration; explicit `1` enables it in either tracker profile, `0` selects raw gyro; clock auto-calibration stays on | `1` for Pimax Extended; `0` for `upstream`/`stock`/`beyley` when unset |
 | `PIMAX_CTRL_IMU_OFFSET_MS` | Optional fixed controller IMU-to-camera offset override (`-50`–`50` ms); unset uses the model seed and per-hand online auto-lock | Unset / automatic |
 | `PIMAX_BTN_LEFT_PI`, `PIMAX_BTN_RIGHT_PI`, `PIMAX_BTN_LEFT_MENU`, `PIMAX_BTN_RIGHT_MENU` | Custom controller button actions: `none`, `screenshot`, `screenshot_double_tap`, `passthrough`, `passthrough_double_tap`, `panel_sleep`, `auto_ipd`, `mute_mic`, `mute_mic_double_tap` — **Applies live**. Right Pi defaults to `screenshot_double_tap`; the others default to `none`. Remapping Menu may break games that use it for pause | `none` except right Pi |
 | `PIMAX_MIC_SOURCE` | PulseAudio/PipeWire source toggled by the `mute_mic` controller action | `@DEFAULT_SOURCE@` |
@@ -92,7 +92,7 @@ Do **not** set `XRT_COMPOSITOR_DESIRED_MODE`.
 | `CONSTELLATION_FEW_POINT_PRIOR` | Covariance-gated 3–4 LED prior matches (`1` / `0`; `0` = legacy ratio-only behavior) | `1` |
 | `CONSTELLATION_DEEP_SEARCH_DELAY_MS` | Delay before deep search after shallow failures | `0 ms` |
 | `CONSTELLATION_DEEP_SEARCH_MIN_FAILS` | Shallow failures before deep search | `1` |
-| `CONSTELLATION_PRIOR_LOST_TIMEOUT_MS` | Optical-fix gap after which per-frame gate-sigma inflation starts; Lab range `0`–`5000 ms`, `0` disables inflation | `1000 ms` |
+| `CONSTELLATION_PRIOR_LOST_TIMEOUT_MS` | Optical-fix gap after which per-frame gate-sigma inflation starts; `0` disables inflation | `1000 ms` |
 | `CONSTELLATION_ORIENTATION_FALLBACK` | Internal long-gap recovery: keep a gyro-only orientation fallback across fusion resets and use it to corroborate prior-less re-acquisition after the prior-lost timeout; explicit `0` disables it and restores the old path | `1` |
 | `CONSTELLATION_ORIENTATION_FALLBACK_GAP_MS` | Maximum IMU silence or query age before the orientation fallback is discarded as stale (`0` disables the bound); longer gaps leave recovery to the optical path | `250 ms` |
 | `CONSTELLATION_ORIENTATION_FALLBACK_MAX_AGE_MS` | Maximum time since the orientation fallback's last accepted optical anchor before it is discarded as stale (`0` disables the bound); continuous IMU samples no longer keep an older anchor authoritative | `15000 ms` |
@@ -113,15 +113,13 @@ Do **not** set `XRT_COMPOSITOR_DESIRED_MODE`.
 | `PIMAX_LENS_SEP_MM` | Override optical distortion lens-centre spacing (`60.0`–`76.0` mm; Crystal Super measured `68.81`) | Headset default |
 
 The tracking variables above are read by the service, so restart Monado after
-changing them. In the Lab, selecting `200` ms / `2` failures saves those explicit
-values; they are not treated as unset sentinels. The measured left/right sample
-intervals remain in use even when the stock/upstream profile disables fixed gyro
-calibration by default.
+changing them. `CONSTELLATION_DEEP_SEARCH_DELAY_MS=200` and
+`CONSTELLATION_DEEP_SEARCH_MIN_FAILS=2` remain valid explicit values. The measured
+left/right sample intervals remain in use even when the stock/upstream profile
+disables fixed gyro calibration by default.
 
-The reset button in the Lab header restores all 21 Lab rows to their displayed
-defaults and saves the resulting global values. Each switch and numeric option
-uses its own default, including enabled-by-default tracking options and the
-profile-aware controller IMU calibration default.
+Envision patch `0013` removes the Lab menu and its reset button. Existing
+experimental values remain in the configuration and retain their driver defaults.
 
 Timeout inflation is gradual: only after the gap is strictly greater than the
 configured timeout does the driver add `+30°/s` rotation and `+50 cm/s` position
@@ -129,13 +127,14 @@ to the per-frame gate sigmas. The IMU vetoes stand down when rotation sigma
 exceeds `CONSTELLATION_JUMP_IMU_MAX_SIGMA_DEG` (default `10°`). This does not
 modify Ceres covariance or immediately discard the prior at the timeout boundary.
 
-Effective environment precedence is **selected profile > global preferences/Lab >
+Effective environment precedence is **selected profile > global preferences >
 inherited session**. Existing managed values in a custom profile remain visible
 and can be kept or deleted; Envision does not silently remove them. Adding or
-editing managed keys in the generic profile editor is blocked. To manage a value
-from the global Pimax pages/Lab, first delete the profile override, then change
-the global value. Every Lab key is automatically included in managed-key handling
-and start-up auditing. These were fixes to existing controls, not new Lab items.
+editing managed keys in the generic profile editor is blocked. For settings
+exposed on the global Pimax pages, first delete the profile override, then change
+the global value. Experimental keys formerly in Lab remain included in managed-key
+handling and start-up auditing; set them through `global_preferences.env_vars` in
+`~/.config/envision/envision.json` when needed.
 
 Continuously tracked orientation-verified translation recoveries more than
 twice `CONSTELLATION_PRIOR_GATE_MAX_CM` (90 cm at defaults) away from a plausible

@@ -1,0 +1,223 @@
+diff --git a/src/xrt/tracking/constellation/optimizer/sensor_fusion.cpp b/src/xrt/tracking/constellation/optimizer/sensor_fusion.cpp
+index 034835eaa..865dbc7a0 100644
+--- a/src/xrt/tracking/constellation/optimizer/sensor_fusion.cpp
++++ b/src/xrt/tracking/constellation/optimizer/sensor_fusion.cpp
+@@ -229,9 +229,10 @@ maxDeadReckonSeconds()
+ 
+ /*!
+  * Time constant, in seconds, with which the IMU velocity is damped once the optical fix has gone stale. Instead of
+- * freezing the position at CONSTELLATION_MAX_DEAD_RECKON_S, the dead reckon coasts to a stop: the hand keeps moving
+- * for a fraction of a second, decelerating, and a re-acquisition only has to correct the small distance actually
+- * travelled. 0 restores the hard freeze. Override with CONSTELLATION_DEAD_RECKON_DAMP_S.
++ * freezing the position at CONSTELLATION_MAX_DEAD_RECKON_S, the dead reckon coasts to a stop: the hand keeps moving,
++ * decelerating, and a re-acquisition only has to correct the distance actually travelled. The default was 0.20 s;
++ * replay tuning reduced the damping to 0.75 s so moving hands keep translating through short visual dropouts instead
++ * of stopping after a few centimetres. 0 restores the hard freeze. Override with CONSTELLATION_DEAD_RECKON_DAMP_S.
+  */
+ static double
+ deadReckonDampSeconds()
+@@ -239,10 +240,10 @@ deadReckonDampSeconds()
+ 	static const double v = [] {
+ 		const char *e = getenv("CONSTELLATION_DEAD_RECKON_DAMP_S");
+ 		if (e == nullptr) {
+-			return 0.20;
++			return 0.75;
+ 		}
+ 		double d = atof(e);
+-		return d >= 0.0 ? d : 0.20;
++		return d >= 0.0 ? d : 0.75;
+ 	}();
+ 	return v;
+ }
+@@ -257,13 +258,66 @@ adaptiveCoastEnabled()
+ 	return enabled;
+ }
+ 
+-constexpr double kSlowCoastSpeedMetersPerSecond = 0.1;
+-constexpr double kSlowCoastDampSeconds = 0.05;
++/*!
++ * A slow hand must not keep gliding on stale velocity, so the adaptive coast captures a shorter damping time once the
++ * initial speed falls below this threshold. Override with CONSTELLATION_DEAD_RECKON_SLOW_SPEED_M_S.
++ */
++static double
++slowCoastSpeedMetersPerSecond()
++{
++	static const double v = [] {
++		const char *e = getenv("CONSTELLATION_DEAD_RECKON_SLOW_SPEED_M_S");
++		if (e == nullptr) {
++			return 0.1;
++		}
++		double d = atof(e);
++		return d >= 0.0 ? d : 0.1;
++	}();
++	return v;
++}
++
++/*!
++ * Damping captured for a stale interval that starts below the slow-speed threshold. Override with
++ * CONSTELLATION_DEAD_RECKON_SLOW_DAMP_S.
++ */
++static double
++slowCoastDampSeconds()
++{
++	static const double v = [] {
++		const char *e = getenv("CONSTELLATION_DEAD_RECKON_SLOW_DAMP_S");
++		if (e == nullptr) {
++			return 0.05;
++		}
++		double d = atof(e);
++		return d >= 0.0 ? d : 0.05;
++	}();
++	return v;
++}
++
++/*!
++ * Fraction of the relaxed coast distance (speed * tau) allowed before the stale distance bound clamps the pose.
++ * 1.0 uses the full exponential-coast distance, so the bound does not cut off a normal moving-hand loss early; the
++ * absolute ceiling below still bounds extreme throws. Override with CONSTELLATION_DEAD_RECKON_LIMIT_SCALE.
++ */
++static double
++coastLimitScale()
++{
++	static const double v = [] {
++		const char *e = getenv("CONSTELLATION_DEAD_RECKON_LIMIT_SCALE");
++		if (e == nullptr) {
++			return 1.0;
++		}
++		double d = atof(e);
++		return d >= 0.0 ? d : 1.0;
++	}();
++	return v;
++}
+ 
+ /*!
+  * How far a damped dead reckon may coast from where the optical fix went stale, in metres. Damping alone bounds the
+  * velocity, not the distance: a controller thrown at 5 m/s would still travel `5 * tau` before stopping. Override
+- * with CONSTELLATION_DEAD_RECKON_MAX_CM.
++ * with CONSTELLATION_DEAD_RECKON_MAX_CM. The default was 0.15 m; 1.00 m keeps normal moving-hand losses tracked
++ * while still clamping extreme throws.
+  */
+ static double
+ deadReckonMaxCoastMeters()
+@@ -271,7 +325,7 @@ deadReckonMaxCoastMeters()
+ 	static const double v = [] {
+ 		const char *e = getenv("CONSTELLATION_DEAD_RECKON_MAX_CM");
+ 		if (e == nullptr) {
+-			return 0.15;
++			return 1.00;
+ 		}
+ 		double d = atof(e);
+ 		return d > 0.0 ? d / 100.0 : 0.0; // 0 disables the clamp
+@@ -299,10 +353,10 @@ deadReckonMinCoastMeters()
+ }
+ 
+ /*!
+- * Distance bound for one stale interval, captured when its anchor is created. The undamped distance of the decaying
+- * velocity is approximately speed * tau. Allow half of that distance, with a 5 cm floor and the existing 15 cm
+- * ceiling: 0.5 m/s -> 5 cm, 1 m/s -> 10 cm, and speeds of 1.5 m/s or more retain 15 cm. Using the full speed * tau
+- * as the limit would almost never bind before the velocity had already decayed to the same distance.
++ * Distance bound for one stale interval, captured when its anchor is created. The relaxed distance of the decaying
++ * velocity is approximately speed * tau; allow that distance (scaled by CONSTELLATION_DEAD_RECKON_LIMIT_SCALE), with
++ * a 5 cm floor and a 1.00 m ceiling. The full-distance default means the bound no longer cuts off a normal moving
++ * hand before the velocity has decayed, while the ceiling still bounds an extreme throw.
+  */
+ static double
+ deadReckonCoastLimitMeters(double initial_speed_m_s, double tau)
+@@ -311,7 +365,7 @@ deadReckonCoastLimitMeters(double initial_speed_m_s, double tau)
+ 	if (hard_max_m <= 0.0) {
+ 		return 0.0;
+ 	}
+-	const double speed_scaled_m = initial_speed_m_s * tau * 0.5;
++	const double speed_scaled_m = initial_speed_m_s * tau * coastLimitScale();
+ 	return std::min(hard_max_m, std::max(deadReckonMinCoastMeters(), speed_scaled_m));
+ }
+ 
+@@ -319,8 +373,9 @@ deadReckonCoastLimitMeters(double initial_speed_m_s, double tau)
+  * How long after the last optical solve the pose may still be reported as POSITION_TRACKED, in seconds past
+  * CONSTELLATION_MAX_DEAD_RECKON_S. The tracked bit means "observed", and during a dead reckon it is an extrapolation:
+  * hold it while the pose is still credible (the hand cannot have gone far, or the coast has not hit its bound), then
+- * drop it so apps can show the loss and stop trusting the position. Override with CONSTELLATION_TRACKED_GRACE_S;
+- * 0 clears it together with the hold.
++ * drop it so apps can show the loss and stop trusting the position. The default was 1.5 s; 5.0 s keeps full tracking
++ * through longer visual loss now that the relaxed coast leaves the pose credible for that window. Override with
++ * CONSTELLATION_TRACKED_GRACE_S; 0 clears it together with the hold.
+  */
+ static double
+ trackedGraceSeconds()
+@@ -328,10 +383,10 @@ trackedGraceSeconds()
+ 	static const double v = [] {
+ 		const char *e = getenv("CONSTELLATION_TRACKED_GRACE_S");
+ 		if (e == nullptr) {
+-			return 1.5;
++			return 5.0;
+ 		}
+ 		double d = atof(e);
+-		return d >= 0.0 ? d : 1.5;
++		return d >= 0.0 ? d : 5.0;
+ 	}();
+ 	return v;
+ }
+@@ -1539,7 +1594,9 @@ integrateToTimestampHistory(const xrt_vec3_f64 &world_gravity,
+ 				if (!inout_solve.stale_damp_s.has_value()) {
+ 					const double speed = sample_start_velocity.norm();
+ 					inout_solve.stale_damp_s =
+-					    speed < kSlowCoastSpeedMetersPerSecond ? std::min(tau, kSlowCoastDampSeconds) : tau;
++					    speed < slowCoastSpeedMetersPerSecond()
++					        ? std::min(tau, slowCoastDampSeconds())
++					        : tau;
+ 				}
+ 				tau = *inout_solve.stale_damp_s;
+ 			}
+diff --git a/tests/tests_constellation_recovery.cpp b/tests/tests_constellation_recovery.cpp
+index bf0ea168d..b1b6fe2a9 100644
+--- a/tests/tests_constellation_recovery.cpp
++++ b/tests/tests_constellation_recovery.cpp
+@@ -1037,3 +1037,48 @@ TEST_CASE("Confirmed jump near the other controller accepts a fallback-corrobora
+ 		CHECK(jump);
+ 	}
+ }
++
++TEST_CASE("Stale dead reckon keeps a moving hand tracked through a visual dropout",
++          "[constellation][recovery][dead-reckon]")
++{
++	using optimizer::sensor_fusion::DeviceSolveState;
++	using optimizer::sensor_fusion::SensorFusion;
++	Fixture fixture;
++	SensorFusion &fusion = *fixture.device->sensor_fusion;
++	DeviceSolveState solve{};
++	solve.time_ns = kBaseNs;
++	solve.Tcv_world_device = {0.0, 0.0, 0.0};
++	solve.Qcv_world_device = XRT_QUAT_IDENTITY;
++	solve.world_velocity = {1.0, 0.0, 0.0};
++	fusion.device.latest_solve = solve;
++	fusion.device.latest_imu_reckon = solve;
++
++	auto push_quiet_imu = [&](int64_t timestamp_ns) {
++		xrt_imu_sample sample{};
++		sample.timestamp_ns = timestamp_ns;
++		fusion.pushImuSample(sample);
++	};
++	for (int64_t ts = kBaseNs + 2 * kMs; ts <= kBaseNs + 600 * kMs; ts += 2 * kMs) {
++		push_quiet_imu(ts);
++	}
++	xrt_space_relation relation = XRT_SPACE_RELATION_ZERO;
++	fusion.getTrackedPose(kBaseNs + 600 * kMs, relation);
++	constexpr auto tracked_bits = XRT_SPACE_RELATION_POSITION_TRACKED_BIT |
++	                              XRT_SPACE_RELATION_LINEAR_VELOCITY_VALID_BIT;
++	CHECK((relation.relation_flags & tracked_bits) == tracked_bits);
++	CHECK(relation.pose.position.x > 0.40f);
++	CHECK(relation.pose.position.x < 0.65f);
++
++	for (int64_t ts = kBaseNs + 602 * kMs; ts <= kBaseNs + 5000 * kMs; ts += 2 * kMs) {
++		push_quiet_imu(ts);
++	}
++	fusion.getTrackedPose(kBaseNs + 5000 * kMs, relation);
++	CHECK((relation.relation_flags & XRT_SPACE_RELATION_POSITION_TRACKED_BIT) != 0);
++	CHECK(relation.pose.position.x > 0.85f);
++
++	for (int64_t ts = kBaseNs + 5002 * kMs; ts <= kBaseNs + 5700 * kMs; ts += 2 * kMs) {
++		push_quiet_imu(ts);
++	}
++	fusion.getTrackedPose(kBaseNs + 5700 * kMs, relation);
++	CHECK((relation.relation_flags & XRT_SPACE_RELATION_POSITION_TRACKED_BIT) == 0);
++}

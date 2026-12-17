@@ -106,7 +106,7 @@ Do **not** set `XRT_COMPOSITOR_DESIRED_MODE`.
 | `CONSTELLATION_DEAD_RECKON_DAMP_S` | Base/moving-hand coast time constant; optical-fix hold remains `CONSTELLATION_MAX_DEAD_RECKON_S=0.20 s` | `0.20 s` |
 | `CONSTELLATION_DEAD_RECKON_MIN_CM` / `_MAX_CM` | Speed-adaptive coast distance bounds; `_MAX_CM=0` disables the clamp | `5 / 15 cm` |
 | `PIMAX_STICK_DEADZONE` | Thumbstick center dead zone (`0`–`50`%) — **Applies live** | `0` |
-| `PIMAX_CTRL_SMOOTHING` | Velocity-adaptive One-Euro smoothing of controller output poses (`0` disables) | `1` |
+| `PIMAX_CTRL_SMOOTHING` | Velocity-adaptive One-Euro smoothing of controller output poses; raw steps over 20 cm or 1 rad are held until the same pose persists for 20 ms instead of snapping immediately (`0` disables the filter) | `1` |
 | `PIMAX_HAPTIC_INTENSITY` | Controller vibration gain (`0.0` = muted, `1.0` = stock, up to `1.5` = 150%) — **Applies live** | `1.0` |
 | `PIMAX_VOLUME_KEYS` | Use headset volume buttons for system audio volume (`1` / `0`) — **Applies live** | `1` |
 | `PIMAX_AUDIO_OUTPUT`, `PIMAX_AUDIO_INPUT` | Auto-switch default audio sink/source while VR is running (`headset` or device name) | Unset |
@@ -136,3 +136,10 @@ editing managed keys in the generic profile editor is blocked. To manage a value
 from the global Pimax pages/Lab, first delete the profile override, then change
 the global value. Every Lab key is automatically included in managed-key handling
 and start-up auditing. These were fixes to existing controls, not new Lab items.
+
+Continuously tracked orientation-verified translation recoveries more than
+twice `CONSTELLATION_PRIOR_GATE_MAX_CM` (90 cm at defaults) away from a plausible
+fused prior must agree across independent exposures before moving the device;
+re-acquisition after a real gap and recovery from a prior that has already
+flown beyond twice arm's reach remain immediate. This guard uses existing
+options and adds no new environment variable.

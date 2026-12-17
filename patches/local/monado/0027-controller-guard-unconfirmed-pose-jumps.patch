@@ -1,0 +1,266 @@
+diff --git a/src/xrt/drivers/pimax_p3c/src/device/constellation/slot/pose.rs b/src/xrt/drivers/pimax_p3c/src/device/constellation/slot/pose.rs
+index 9fe46d3..60a0e92 100644
+--- a/src/xrt/drivers/pimax_p3c/src/device/constellation/slot/pose.rs
++++ b/src/xrt/drivers/pimax_p3c/src/device/constellation/slot/pose.rs
+@@ -16,6 +16,9 @@ const MAX_DT_S: f64 = 0.25;
+ const SAME_TS_TOL_NS: i64 = 50_000_000;
+ const SNAP_POS_M: f64 = 0.20;
+ const SNAP_ROT_RAD: f64 = 1.0;
++const JUMP_CONFIRM_POS_M: f64 = 0.05;
++const JUMP_CONFIRM_ROT_RAD: f64 = 0.15;
++const JUMP_CONFIRM_NS: i64 = 20_000_000;
+ 
+ fn smoothing_enabled() -> bool {
+     crate::live::get_str(SMOOTHING_ENV)
+@@ -44,6 +47,10 @@ pub(super) struct PoseFilter {
+     rot: [f64; 4],
+     pos_vel: [f64; 3],
+     rot_vel: [f64; 3],
++    pending: bool,
++    pending_since_ns: i64,
++    pending_pos: [f64; 3],
++    pending_rot: [f64; 4],
+ }
+ 
+ impl PoseFilter {
+@@ -54,6 +61,10 @@ impl PoseFilter {
+         self.rot = rot;
+         self.pos_vel = [0.0; 3];
+         self.rot_vel = [0.0; 3];
++        self.pending = false;
++        self.pending_since_ns = 0;
++        self.pending_pos = pos;
++        self.pending_rot = rot;
+     }
+ 
+     fn write_pose(rel: &mut xrt_space_relation, pos: [f64; 3], rot: [f64; 4]) {
+@@ -123,10 +134,45 @@ impl PoseFilter {
+         let dz = raw_pos[2] - self.pos[2];
+         let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+ 
+-        if dt > MAX_DT_S || dist > SNAP_POS_M || theta > SNAP_ROT_RAD {
++        if dt > MAX_DT_S {
+             self.seed(when_ns, raw_pos, raw_rot);
+             return rel;
+         }
++        if dist > SNAP_POS_M || theta > SNAP_ROT_RAD {
++            let agrees = if self.pending {
++                let dx = raw_pos[0] - self.pending_pos[0];
++                let dy = raw_pos[1] - self.pending_pos[1];
++                let dz = raw_pos[2] - self.pending_pos[2];
++                let pending_dist = (dx * dx + dy * dy + dz * dz).sqrt();
++                let q_dot = (raw_rot[0] * self.pending_rot[0]
++                    + raw_rot[1] * self.pending_rot[1]
++                    + raw_rot[2] * self.pending_rot[2]
++                    + raw_rot[3] * self.pending_rot[3])
++                    .abs()
++                    .clamp(0.0, 1.0);
++                let pending_angle = 2.0 * q_dot.acos();
++                pending_dist <= JUMP_CONFIRM_POS_M && pending_angle <= JUMP_CONFIRM_ROT_RAD
++            } else {
++                false
++            };
++            if agrees && when_ns.saturating_sub(self.pending_since_ns) >= JUMP_CONFIRM_NS {
++                self.seed(when_ns, raw_pos, raw_rot);
++                return rel;
++            }
++            if !agrees {
++                self.pending = true;
++                self.pending_since_ns = when_ns;
++                self.pending_pos = raw_pos;
++                self.pending_rot = raw_rot;
++            }
++            // Hold the last stable output until the same far pose has persisted for a short confirmation window.
++            // A single wrong correspondence used to snap the controller metres away because every step over
++            // SNAP_POS_M/SNAP_ROT_RAD reseeded the filter immediately.
++            self.last_ts_ns = when_ns;
++            Self::write_pose(&mut rel, self.pos, self.rot);
++            return rel;
++        }
++        self.pending = false;
+ 
+         let a_d = one_euro_alpha(D_CUTOFF_HZ, dt);
+         let vx = dx / dt;
+@@ -301,10 +347,28 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn large_jump_snaps_immediately() {
++    fn large_jump_waits_for_stable_confirmation() {
+         let mut f = PoseFilter::default();
+         f.filter(0, make_rel(0.0, 0.0, 0.0, [0.0, 0.0, 0.0, 1.0]));
+-        let snapped = f.filter(11_111_111, make_rel(0.30, 0.0, 0.0, [0.0, 0.0, 0.0, 1.0]));
++        let held = f.filter(11_111_111, make_rel(0.30, 0.0, 0.0, [0.0, 0.0, 0.0, 1.0]));
++        assert!((held.pose.position.x - 0.0).abs() < 1e-6);
++        let still_held = f.filter(22_222_222, make_rel(0.30, 0.0, 0.0, [0.0, 0.0, 0.0, 1.0]));
++        assert!((still_held.pose.position.x - 0.0).abs() < 1e-6);
++        let snapped = f.filter(33_333_333, make_rel(0.30, 0.0, 0.0, [0.0, 0.0, 0.0, 1.0]));
+         assert!((snapped.pose.position.x - 0.30).abs() < 1e-6);
+     }
++
++    #[test]
++    fn inconsistent_large_jumps_are_held_until_one_pose_persists() {
++        let mut f = PoseFilter::default();
++        f.filter(0, make_rel(0.0, 0.0, 0.0, [0.0, 0.0, 0.0, 1.0]));
++        for (i, x) in [0.30f32, 0.52, 0.39].into_iter().enumerate() {
++            let out = f.filter((i as i64 + 1) * 11_111_111, make_rel(x, 0.0, 0.0, [0.0, 0.0, 0.0, 1.0]));
++            assert!(out.pose.position.x.abs() < 1e-6, "inconsistent jump {x} leaked through");
++        }
++        let held = f.filter(44_444_444, make_rel(0.39, 0.0, 0.0, [0.0, 0.0, 0.0, 1.0]));
++        assert!(held.pose.position.x.abs() < 1e-6);
++        let snapped = f.filter(55_555_555, make_rel(0.39, 0.0, 0.0, [0.0, 0.0, 0.0, 1.0]));
++        assert!((snapped.pose.position.x - 0.39).abs() < 1e-6);
++    }
+ }
+diff --git a/src/xrt/tracking/constellation/t_constellation_tracker.cpp b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
+index f8a9455..699e244 100644
+--- a/src/xrt/tracking/constellation/t_constellation_tracker.cpp
++++ b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
+@@ -3415,6 +3415,16 @@ get_orientation_fallback(Device *device, timepoint_ns timestamp_ns)
+ 	return out;
+ }
+ 
++// A first-frame translation recovery this far from the fused prior is far beyond the normal gate and needs a
++// second exposure agreeing with it before it may move the device.
++static float
++position_recovery_confirm_cm()
++{
++	const float jump_cm = (float)debug_get_num_option_constellation_jump_confirm_cm();
++	const float gate_max_cm = (float)debug_get_num_option_constellation_prior_gate_max_cm();
++	return std::max(jump_cm, 2.0f * gate_max_cm);
++}
++
+ /*!
+  * Whether a solve may be accepted now.
+  *
+@@ -3516,8 +3526,38 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+ 	}
+ 	const bool moved_far = jump_cm > 0.0f && ((moved_cm >= 0.0f && moved_cm > jump_cm_limit) ||
+ 	                                          (moved_deg >= 0.0f && moved_deg > jump_deg_limit));
+-	const bool far_from_prior = reacquire && moved_far;
+-	const bool jump_candidate = reacquire || moved_far;
++	/*
++	 * While a device is continuously tracked, a large translation away from the fused prior is a jump even when
++	 * the orientation still matches and the prior is considered trustworthy. The orientation-verified in-gate
++	 * position recovery used to accept such a solve on its first exposure, which let a single far-away
++	 * correspondence teleport a tracked controller (2026-12-17 log: 111 cm / 6 deg at a tracked step). Require
++	 * the same independent-exposure agreement as any other jump when the translation is beyond twice the normal
++	 * gate. Re-acquisition after a real gap keeps its existing shortcut and still has its own confirmation path.
++	 */
++	bool prior_position_jump = false;
++	const float pos_recovery_confirm_cm = position_recovery_confirm_cm();
++	if (!reacquire && pos_recovery_confirm_cm > 0.0f && matched_blobs >= 5 &&
++	    Txr_world_device_prior.has_value()) {
++		const xrt_pose &prior = *Txr_world_device_prior;
++		const float prior_dist_cm = m_vec3_len(Txr_world_device.position - prior.position) * 100.0f;
++		const float prior_angle = quat_angle_deg(prior.orientation, Txr_world_device.orientation);
++		const float prior_tilt = gravity_tilt_error_deg(prior.orientation, Txr_world_device.orientation);
++		// Only judge a prior that is itself inside twice the normal arm reach. A prior that has already flown
++		// beyond that is the thing being repaired; refusing the returning solve would lock the device out of
++		// its own position recovery (seen in the 2026-12-08 replays with prior/solve gaps above 3 m).
++		bool prior_plausible = true;
++		if (head_max_cm > 0.0f && Txr_world_origin.has_value()) {
++			const float prior_from_head_cm =
++			    m_vec3_len(prior.position - Txr_world_origin->position) * 100.0f;
++			prior_plausible = prior_from_head_cm <= 2.0f * head_max_cm;
++		}
++		prior_position_jump = std::isfinite(prior_dist_cm) && std::isfinite(prior_angle) &&
++		                      std::isfinite(prior_tilt) && prior_plausible &&
++		                      prior_dist_cm > pos_recovery_confirm_cm &&
++		                      prior_angle <= 35.0f && prior_tilt <= 15.0f;
++	}
++	const bool far_from_prior = (reacquire && moved_far) || prior_position_jump;
++	const bool jump_candidate = reacquire || moved_far || prior_position_jump;
+ 	*out_jump_candidate = jump_candidate;
+ 
+ 	/*
+diff --git a/tests/tests_constellation_recovery.cpp b/tests/tests_constellation_recovery.cpp
+index 2542d10..c93a3ae 100644
+--- a/tests/tests_constellation_recovery.cpp
++++ b/tests/tests_constellation_recovery.cpp
+@@ -170,6 +170,32 @@ run_no_prior_gate(Fixture &fixture, int64_t timestamp_ns, const xrt_pose &candid
+ 	return result;
+ }
+ 
++GateResult
++run_prior_gate(Fixture &fixture,
++               int64_t timestamp_ns,
++               const xrt_pose &prior_pose,
++               const xrt_pose &candidate,
++               const std::optional<xrt_pose> &origin = std::nullopt)
++{
++	CameraSample sample{};
++	sample.timestamp_ns = timestamp_ns;
++	sample.Txr_world_cam = XRT_POSE_IDENTITY;
++	DeviceState state{};
++	state.device_id = fixture.device->id;
++	state.Txr_world_device_prior = prior_pose;
++	GateResult result{};
++	pose_metrics score{};
++	score.matched_blobs = 6;
++	score.matched_leds = 6;
++	score.visible_leds = 6;
++	score.reprojection_error = 6.0f;
++	result.accepted =
++	    prior_gate_accepts(&fixture.tracker, sample, state, fixture.device, candidate, score, nullptr,
++	                       origin, 6, 1.0, &result.recovery_rejected, &result.jump_candidate,
++	                       &result.reject_span_ns);
++	return result;
++}
++
+ xrt_pose
+ correct_camera_pose()
+ {
+@@ -435,6 +461,52 @@ TEST_CASE("Startup recovery: an untrusted IMU prior cannot veto confirmed optica
+ 	}
+ }
+ 
++TEST_CASE("Startup recovery: far orientation-verified position recovery is confirmed across exposures",
++          "[constellation][recovery][position]")
++{
++	setenv("CONSTELLATION_JUMP_IMU_DEG", "60", 1);
++	setenv("CONSTELLATION_JUMP_GYRO_AGREE_DEG", "30", 1);
++	setenv("CONSTELLATION_PRIOR_GATE_CM", "40", 1);
++	setenv("CONSTELLATION_PRIOR_GATE_MAX_CM", "45", 1);
++	Fixture fixture;
++	xrt_pose candidate = XRT_POSE_IDENTITY;
++	candidate.position = {0.1f, 0.0f, -0.5f};
++	xrt_pose prior = candidate;
++	prior.position.x += 1.11f;
++
++	SECTION("a far solve during tracking is held and a different far solve replaces it")
++	{
++		fixture.device->locked_data.last_known_pose = DeviceLastPose(candidate, kBaseNs - 40 * kMs);
++		const GateResult first = run_prior_gate(fixture, kBaseNs, prior, candidate);
++		CHECK_FALSE(first.accepted);
++		CHECK(first.jump_candidate);
++
++		// The next exposure does not agree with the first far solve (it is 40 cm away); it must not be accepted.
++		xrt_pose other = candidate;
++		other.position.x -= 0.40f;
++		const GateResult second = run_prior_gate(fixture, kBaseNs + 40 * kMs, prior, other);
++		CHECK_FALSE(second.accepted);
++		CHECK(second.jump_candidate);
++
++		// Once a second independent exposure agrees with the candidate, the jump is confirmed and may pass.
++		const GateResult third = run_prior_gate(fixture, kBaseNs + 80 * kMs, prior, other);
++		CHECK(third.accepted);
++	}
++
++	SECTION("a prior that has already flown far away still allows immediate recovery")
++	{
++		xrt_pose head = XRT_POSE_IDENTITY;
++		xrt_pose on_hand = XRT_POSE_IDENTITY;
++		on_hand.position = {0.0f, 0.0f, -0.5f};
++		xrt_pose drifted = on_hand;
++		drifted.position.x += 3.0f;
++		fixture.device->locked_data.last_known_pose = DeviceLastPose(on_hand, kBaseNs - 40 * kMs);
++		const GateResult recovered = run_prior_gate(fixture, kBaseNs, drifted, on_hand, head);
++		CHECK(recovered.accepted);
++	}
++
++}
++
+ TEST_CASE("Startup recovery: real timeout recovery resets the stale prior and hands off to fusion",
+           "[constellation][recovery][imu][end_to_end]")
+ {

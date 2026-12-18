@@ -385,6 +385,32 @@ single-purpose, troubleshooting-free counterparts under
 
 ---
 
+## Delayed HMD reports and SLAM reset anchor (local `monado/0046`)
+
+* **Failure in the 22:40 package-167 session:** the log has **79** delayed HMD report episodes (`HMD reports stalled on the host`), **15** clock rebases, **891** `dropping HMD IMU sample ... in the future` warnings and **15** `.slam_receive_imu` older-than-last refusals. The false rebases and window refill mapped samples into the future, starving Basalt's IMU timeline and driving the HMD SLAM pose away; the same pattern appeared again in the later 22:46 session (8 stalls, 3 rebases, 422 future-sample warnings, 33 older-than-last warnings) before any reset. The 22:40 log then records **8** `SLAM runaway detected` resets and one spontaneous reset. Reset #1 re-anchored at `[0.06, -0.50, 0.51]`, but its 300 ms grace accepted a 2.66 m smooth flight to `[-2.60, -0.78, 0.41]`, which reset #2 made the new anchor; later resets stayed around 3 m from the original position.
+* **Clock fix:** `HmdClockGate` now accepts delayed reports (host stalls and USB backlogs) as valid samples mapped with the existing low-latency estimate, and does not call `observe` for them. Only a device timestamp that cannot be explained by the published mapping (future/backwards) becomes a two-report discontinuity candidate; a confirmed candidate explicitly calls the new `m_clock_windowed_skew_tracker_rebase`. The clock window's first sample after a reset/holdoff no longer raises an already-published estimate. This removes the future-sample and clock-rebase cascade without dropping queued IMU samples.
+* **SLAM anchor fix:** the watchdog keeps the world position captured before the first reset of a divergence episode (for 5 s after the last reset request) and re-anchors to it across repeated resets. A wall-clock drift check runs during the 300 ms grace: drift beyond `max(0.5 m, 2.5 m/s * elapsed)` requests another reset while preserving the episode anchor. This prevents a post-reset smooth flight from becoming the next anchor.
+* **Verification:** Rust status gate tests **6/6** pass; clock tracker tests **6 cases / 30,555 assertions** pass; `cargo check --offline -p drv-pimax-p3c --tests` passes; the modified `t_tracker_slam.cpp` compiles; clean `0001–0046` applies in order and every changed file matches the tested tree. No full build, package replacement or real-headset validation yet.
+
+---
+
+## Uncorroborated first-seed fallback lockout (local `monado/0045`)
+
+* **Symptom:** the 2026-12-18 22:20 log has device 1 (right controller) with no usable optical track for the whole 88.5 s session. Output is `NoRelation/0x0` until 61.66 s, then one wrong `Live/0x3f` pose flies to about 4.5 m and later nearly all `Live/0x1b` (no `POSITION_TRACKED`) poses sit around 2.15 m. Device 1 has `prior present 0` at least through 47.1 s while its accepted solves disagree with the seed by 100–175°, and `No rescue candidate` repeats.
+* **Cause:** a single accepted seed solve sets `last_known_pose` before the fusion has a prior. The orientation fallback anchored to that seed is then treated as independent IMU evidence by the veto and stuck rescue (`ignore_imu`), forever refusing the honest solves that would replace the seed. The default six-LED rescue threshold also rejects a ring with only about five visible LEDs.
+* **Fix:** add `Device::had_fused_prior`; `get_orientation_fallback` returns nothing until a fused prior has actually been observed. The stuck rescue (`ignore_imu`, after `ESCAPE_STUCK_S`) lowers the final-blob minimum to five when configured higher; ordinary rescue is unchanged. New regressions cover untrusted first-seed fallback, five-LED stuck rescue and fused-prior fallback preservation. Recovery 34 cases / 244 assertions; the eight `constellation|clock|inertial` suites pass; clean `0001–0045` applies and matches the tested files. No package, replay or real-headset validation yet; service logs alone cannot prove whether the right ring was physically visible.
+
+---
+
+## Rejected fusion reanchor experiment (local `monado/0044`, disabled)
+
+* **Hypothesis:** after the `0043` output filter accepted package 167, the remaining raw fusion steps might come from accepted moderate corrections folded into the continuous three-keyframe window. Package-165 directly showed 46–48 cm drift recoveries followed by 583–603 mm raw jumps within 8 ms; package-167 had 12 raw hold/release events and six 45–55° post-filter anomalies with no confirmed jump.
+* **Experiment:** add `CONSTELLATION_FUSION_REANCHOR_CM` / `_DEG` (defaults 200 cm / 0°, re-read per call). When an accepted continuous-tracking in-gate solve, or a drift recovery, differs from the fused prior by more than the threshold, request the existing ordered fusion reset once per exposure instead of folding the step; log `Pose correction reanchor` with correction size. No tracker acceptance gating was changed.
+* **Replay result (12 scenarios per threshold, baseline 0/0):** the baseline had 262,837 accepted rows (152,785 unique exposure times), 209,015 tracked prediction rows, 5,020 fused-pose steps over 20 cm/45°, and 34 fusion resets. Thresholds 10/20/30/40 cm gave 4/2/2/0 fewer accepted rows, 66–742 fewer tracked rows, only 3–85 fewer step events, no consistent RMS gain, and 634–2,729 fusion resets. Clearing a live window repeatedly re-entered prior-lost/escape resets (`cm10`: 2,729 resets, 1,242 in 132734 alone), so the hypothesis was rejected.
+* **Decision:** default stays 200 cm / 0°, which replay confirmed is byte-identical to the pre-0044 disabled baseline; the switch and three recovery regressions remain for future targeted experiments. No package, real-headset test or output-filter change. Full clean `0001–0044` applies and matches the tested files; recovery 33 cases / 237 assertions, CTest `constellation|clock|inertial` 8/8.
+
+---
+
 ## Rate-limited confirmed-pose correction (local `monado/0043`, 2026-12-18)
 
 * **19:38 package-166 validation:** all nine PoseFilter pending holds released in 25.0–33.4 ms (down from 200–333 ms at 165), proving the 0042 timer fix. Output flags remained Live/0x3f, but nine raw jumps and ten filtered anomalies remained; releases reached 953 mm / 98°, one preceded by a 43 cm position drift recovery.

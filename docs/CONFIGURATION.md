@@ -94,14 +94,15 @@ Do **not** set `XRT_COMPOSITOR_DESIRED_MODE`.
 | `CONSTELLATION_DEEP_SEARCH_DELAY_MS` | Delay before deep search after shallow failures | `0 ms` |
 | `CONSTELLATION_DEEP_SEARCH_MIN_FAILS` | Shallow failures before deep search | `1` |
 | `CONSTELLATION_PRIOR_LOST_TIMEOUT_MS` | Optical-fix gap after which per-frame gate-sigma inflation starts; `0` disables inflation | `1000 ms` |
-| `CONSTELLATION_ORIENTATION_FALLBACK` | Internal long-gap recovery: keep a gyro-only orientation fallback across fusion resets and use it to corroborate prior-less re-acquisition after the prior-lost timeout; explicit `0` disables it and restores the old path | `1` |
+| `CONSTELLATION_ORIENTATION_FALLBACK` | Internal long-gap recovery: keep a gyro-only orientation fallback across fusion resets and use it to corroborate prior-less re-acquisition after the prior-lost timeout; explicit `0` disables it and restores the old path. Since `0045` the fallback is not exposed until the device has had a fused prior, so an uncorroborated first pose cannot veto honest solves | `1` |
 | `CONSTELLATION_ORIENTATION_FALLBACK_GAP_MS` | Maximum IMU silence or query age before the orientation fallback is discarded as stale (`0` disables the bound); longer gaps leave recovery to the optical path | `250 ms` |
 | `CONSTELLATION_ORIENTATION_FALLBACK_MAX_AGE_MS` | Maximum time since the orientation fallback's last accepted optical anchor before it stops vetoing (`0` disables the bound); an expired fallback still corroborates positive recovery checks while its IMU stream is continuous, and an accepted solve refreshes the anchor | `15000 ms` |
-| `CONSTELLATION_RESCUE_MIN_FINAL_BLOBS` | Minimum finally reassociated LEDs for independent rescue; ordinary optical paths are unchanged | `6` |
+| `CONSTELLATION_RESCUE_MIN_FINAL_BLOBS` | Minimum finally reassociated LEDs for independent rescue; ordinary optical paths are unchanged. The stuck rescue after a prior lockout (`ESCAPE_STUCK_S`, ignore-IMU) accepts at least five when this is set higher (`0045`) | `6` |
 | `CONSTELLATION_MULTICAM_MAX_REPROJ_PX` | Ordinary same-exposure cross-camera seed RMS limit | `9 px` |
 | `CONSTELLATION_MULTICAM_JOINT_MAX_REPROJ_PX` | Per-view RMS limit after joint same-exposure refinement | `6 px` |
 | `CONSTELLATION_MULTICAM_JOINT_SPARSE_MAX_BLOBS` | Per-view sparse candidate limit for joint recovery without an accepted full pose | `4` |
 | `CONSTELLATION_PRIOR_GATE_DEG` / `_CM` | Base prior-gate angle/distance; covariance-scaled bounds remain `50° / 45 cm` | `40° / 40 cm` |
+| `CONSTELLATION_FUSION_REANCHOR_CM` / `_DEG` | Internal disabled-by-default experiment: request the existing ordered fusion reset once per exposure when an accepted continuous-tracking in-gate correction or drift recovery exceeds the fused prior by more than this distance/angle (`0` disables either axis). Replay rejected 10–40 cm thresholds for reset cascades; the 200 cm / 0° defaults preserve pre-0044 behavior | `200 cm / 0°` |
 | `CONSTELLATION_MATCH_GAP_AMBIGUITY_PERCENT` | Reject a gap lock when the second-best run is within this margin; `0` = best run wins, `2` = pre-0017 default | `5` |
 | `CONSTELLATION_ADAPTIVE_COAST` | Capture coast damping once per stale interval: the slow damping below the slow-speed threshold, otherwise the configured `CONSTELLATION_DEAD_RECKON_DAMP_S`; `0` restores fixed damping | `1` |
 | `CONSTELLATION_DEAD_RECKON_DAMP_S` | Base/moving-hand coast time constant; optical-fix hold remains `CONSTELLATION_MAX_DEAD_RECKON_S=0.20 s` | `0.75 s` |

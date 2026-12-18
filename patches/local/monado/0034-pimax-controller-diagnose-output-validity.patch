@@ -1,0 +1,252 @@
+pimax: diagnose controller output validity transitions
+
+The 2026-12-18 16:09 session has live controller roles and frequent optical
+processing throughout the final Beat Saber segment, but the service log does
+not record the relations returned to applications. Optical commits and fusion
+history publication are separate, so fresh last-known optical timestamps alone
+cannot distinguish a fusion/history gap, cleared tracked bits, output-cache
+expiry, or an application-side display problem.
+
+Add transition-only controller output diagnostics. Record the hand, query
+timestamp, tracker/live/no-relation source, raw and final relation flag masks,
+and the 250 ms output-cache state and age. Repeated queries with unchanged
+state do not log; valid/tracked output, valid-only output, and zero output are
+therefore directly distinguishable while steady states remain silent. Also log
+the device, latest IMU/solve timestamps and queue size at every explicit
+SensorFusion reset request.
+
+Do not change tracking acceptance, pose filtering, tracked-bit policy, cache
+duration, device lifetime, or output relations. This is a diagnostic patch
+for the required real-headset reproduction, not a claim that the motivating
+log proves a particular root cause.
+
+Cargo check --offline -p drv-pimax-p3c --tests passes. The four controller
+unit tests pass, including a regression that only state transitions log and
+repeated queries do not. The modified sensor_fusion.cpp compiles with the
+existing full-chain C++ compile configuration. No full build or headset A/B.
+
+---
+diff --git a/src/xrt/drivers/pimax_p3c/src/device/controller/mod.rs b/src/xrt/drivers/pimax_p3c/src/device/controller/mod.rs
+index 6904b66..4405979 100644
+--- a/src/xrt/drivers/pimax_p3c/src/device/controller/mod.rs
++++ b/src/xrt/drivers/pimax_p3c/src/device/controller/mod.rs
+@@ -23,6 +23,66 @@ struct CachedControllerPose {
+     relation: xrt_space_relation,
+ }
+ 
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum ControllerPoseSource {
++    TrackerMissing,
++    NoRelation,
++    Live,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum ControllerCacheState {
++    Missing,
++    Fresh,
++    Expired,
++    Backwards,
++    Disabled,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++struct ControllerOutputSnapshot {
++    source: ControllerPoseSource,
++    raw_flags: u64,
++    output_flags: u64,
++    cache_state: ControllerCacheState,
++}
++
++#[derive(Default)]
++struct ControllerOutputDiag {
++    last: Option<ControllerOutputSnapshot>,
++}
++
++impl ControllerOutputDiag {
++    fn note(&mut self, next: ControllerOutputSnapshot) -> bool {
++        if self.last == Some(next) {
++            return false;
++        }
++        self.last = Some(next);
++        true
++    }
++}
++
++fn controller_cache_state(
++    cache: &Option<CachedControllerPose>,
++    at_ns: i64,
++    hold_ns: i64,
++) -> (ControllerCacheState, Option<i64>) {
++    let Some(cached) = *cache else {
++        return (ControllerCacheState::Missing, None);
++    };
++    let age_ns = at_ns.saturating_sub(cached.timestamp_ns);
++    let state = if age_ns < 0 {
++        ControllerCacheState::Backwards
++    } else if hold_ns <= 0 {
++        ControllerCacheState::Disabled
++    } else if age_ns > hold_ns {
++        ControllerCacheState::Expired
++    } else {
++        ControllerCacheState::Fresh
++    };
++    (state, Some(age_ns))
++}
++
+ fn select_controller_relation(
+     current: Option<xrt_space_relation>,
+     cache: &mut Option<CachedControllerPose>,
+@@ -69,6 +129,7 @@ pub struct PimaxController {
+     tracking: Arc<Tracking>,
+     anchor: Option<Arc<Anchor>>,
+     pose_cache: Mutex<Option<CachedControllerPose>>,
++    output_diag: Mutex<ControllerOutputDiag>,
+ }
+ 
+ impl PimaxController {
+@@ -87,6 +148,7 @@ impl PimaxController {
+             tracking,
+             anchor,
+             pose_cache: Mutex::new(None),
++            output_diag: Mutex::new(ControllerOutputDiag::default()),
+         });
+ 
+         for (input, name) in me.inputs.iter_mut().zip(inputs::names(hand)) {
+@@ -293,17 +355,25 @@ unsafe extern "C" fn get_tracked_pose(
+         return xrt_result::XRT_ERROR_INPUT_UNSUPPORTED;
+     }
+     let me = unsafe { &*(xdev as *const PimaxController) };
+-    let current = me
+-        .tracking
+-        .constellation
+-        .get()
++    let constellation = me.tracking.constellation.get();
++    let current = constellation
++        .as_ref()
+         .and_then(|c| c.get_pose(me.hand, at_ns));
++    let source = if constellation.is_none() {
++        ControllerPoseSource::TrackerMissing
++    } else if current.is_some() {
++        ControllerPoseSource::Live
++    } else {
++        ControllerPoseSource::NoRelation
++    };
++    let raw_flags = current.as_ref().map_or(0, |relation| relation.relation_flags.0 as u64);
+     let hold_ns = if super::constellation::experimental_optimizations() {
+         RESET_POSE_HOLD_NS
+     } else {
+         0
+     };
+     let mut cache = me.pose_cache.lock().unwrap();
++    let (cache_state, cache_age_ns) = controller_cache_state(&cache, at_ns, hold_ns);
+     let mut relation = select_controller_relation(current, &mut cache, at_ns, hold_ns);
+     drop(cache);
+     if relation.relation_flags.0 != 0 {
+@@ -342,6 +412,29 @@ unsafe extern "C" fn get_tracked_pose(
+             anchor.apply(&mut relation);
+         }
+     }
++    let output_flags = relation.relation_flags.0 as u64;
++    let changed = me.output_diag.lock().unwrap().note(ControllerOutputSnapshot {
++        source,
++        raw_flags,
++        output_flags,
++        cache_state,
++    });
++    if changed {
++        let cache_age_ms = cache_age_ns.map_or(-1.0, |age| age as f64 * 1e-6);
++        let tracked = xrt_space_relation_flags::XRT_SPACE_RELATION_ORIENTATION_TRACKED_BIT
++            | xrt_space_relation_flags::XRT_SPACE_RELATION_POSITION_TRACKED_BIT;
++        if relation.relation_flags & tracked != tracked {
++            warn!(
++                "controller {:?} output transition at {}: source={:?} raw_flags={:#x} output_flags={:#x} cache={:?} cache_age_ms={:.3} hold_ms={}",
++                me.hand, at_ns, source, raw_flags, output_flags, cache_state, cache_age_ms, hold_ns / 1_000_000
++            );
++        } else {
++            info!(
++                "controller {:?} output transition at {}: source={:?} raw_flags={:#x} output_flags={:#x} cache={:?} cache_age_ms={:.3} hold_ms={}",
++                me.hand, at_ns, source, raw_flags, output_flags, cache_state, cache_age_ms, hold_ns / 1_000_000
++            );
++        }
++    }
+     unsafe { *out = relation };
+     xrt_result::XRT_SUCCESS
+ }
+@@ -428,7 +521,10 @@ fn pose_offsets(hand: Hand) -> &'static PoseOffsets {
+ 
+ #[cfg(test)]
+ mod tests {
+-    use super::{scale_haptic_amplitude, select_controller_relation, CachedControllerPose, RESET_POSE_HOLD_NS};
++    use super::{
++        scale_haptic_amplitude, select_controller_relation, CachedControllerPose, ControllerCacheState,
++        ControllerOutputDiag, ControllerOutputSnapshot, ControllerPoseSource, RESET_POSE_HOLD_NS,
++    };
+     use monado_sys::{xrt_space_relation, xrt_space_relation_flags};
+ 
+     fn test_relation(position_x: f32) -> xrt_space_relation {
+@@ -446,6 +542,36 @@ mod tests {
+         relation
+     }
+ 
++    #[test]
++    fn output_diag_reports_transitions_without_repeating_each_query() {
++        let valid = xrt_space_relation_flags::XRT_SPACE_RELATION_ORIENTATION_VALID_BIT
++            | xrt_space_relation_flags::XRT_SPACE_RELATION_POSITION_VALID_BIT;
++        let live = ControllerOutputSnapshot {
++            source: ControllerPoseSource::Live,
++            raw_flags: test_relation(0.0).relation_flags.0 as u64,
++            output_flags: test_relation(0.0).relation_flags.0 as u64,
++            cache_state: ControllerCacheState::Fresh,
++        };
++        let held = ControllerOutputSnapshot {
++            source: ControllerPoseSource::NoRelation,
++            raw_flags: 0,
++            output_flags: valid.0 as u64,
++            cache_state: ControllerCacheState::Fresh,
++        };
++        let zero = ControllerOutputSnapshot {
++            output_flags: 0,
++            cache_state: ControllerCacheState::Expired,
++            ..held
++        };
++        let mut diag = ControllerOutputDiag::default();
++        assert!(diag.note(live));
++        assert!(!diag.note(live));
++        assert!(diag.note(held));
++        assert!(!diag.note(held));
++        assert!(diag.note(zero));
++        assert!(diag.note(live));
++    }
++
+     #[test]
+     fn reset_pose_hold_bridges_empty_output_and_yields_to_live_pose() {
+         let mut cache = None;
+diff --git a/src/xrt/tracking/constellation/optimizer/sensor_fusion.cpp b/src/xrt/tracking/constellation/optimizer/sensor_fusion.cpp
+index e0d2bf4..f8f7f91 100644
+--- a/src/xrt/tracking/constellation/optimizer/sensor_fusion.cpp
++++ b/src/xrt/tracking/constellation/optimizer/sensor_fusion.cpp
+@@ -3329,12 +3329,23 @@ SensorFusion::requestReset(timepoint_ns min_sample_ts_ns)
+ 	std::erase_if(this->sample_queue, [min_sample_ts_ns](const constellation::CameraSample &s) {
+ 		return min_sample_ts_ns <= 0 || s.timestamp_ns < min_sample_ts_ns;
+ 	});
++	const size_t queued_camera_samples = this->sample_queue.size();
+ 	os_thread_helper_unlock(&this->thread);
+ 
+ 	std::lock_guard<os::Mutex> lock{this->lock};
+ 	if (min_sample_ts_ns > this->min_accepted_sample_ts_ns) {
+ 		this->min_accepted_sample_ts_ns = min_sample_ts_ns;
+ 	}
++	const timepoint_ns latest_solve_ts_ns =
++	    this->device.latest_solve.has_value() ? this->device.latest_solve->time_ns : 0;
++	SF_WARN(this,
++	        "Device %d fusion reset: min sample ts %" PRIi64 ", latest IMU ts %" PRIi64
++	        ", latest solve ts %" PRIi64 ", queued camera samples %zu",
++	        (int)this->device.id,
++	        min_sample_ts_ns,
++	        this->device.latest_imu_ts_ns.load(),
++	        latest_solve_ts_ns,
++	        queued_camera_samples);
+ 	this->resetLocked();
+ }
+ 

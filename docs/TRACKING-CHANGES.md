@@ -385,6 +385,14 @@ single-purpose, troubleshooting-free counterparts under
 
 ---
 
+## Controller output-validity diagnostics (local `monado/0034`, 2026-12-18)
+
+* **Evidence boundary:** the 16:09 package-158 session retains all three static devices and both controller roles through normal shutdown. During the final Beat Saber segment the throttled `Prior drift` reports continue, with report-visible last-fix ages up to 0.24 s (device 0) and 0.44 s (device 1); these are not per-frame upper bounds. Optical commit timestamps and fusion history publication are separate, and the log contains no application-query relation flags, so it cannot prove or exclude a transient output-validity gap.
+* **Change:** at the controller application-output boundary, log only source/flag/cache transitions with hand, query timestamp, raw/final masks and cache age. Fully tracked, valid-only, held and zero relations are distinguishable; repeated unchanged queries emit nothing. Explicit fusion resets log device ID, latest IMU/solve timestamps and queue size. No acceptance threshold, filter, tracked-bit policy, cache duration, relation or device-lifetime behavior changes.
+* **Verification:** SHA-256 `93b8087a167311661e751812f26ec0d8a354c755d0434b5767f07ead54cd0296`; clean application after `0033` matches the compiled files. `cargo check --offline -p drv-pimax-p3c --tests` passes, controller tests pass **4/4**, and the modified C++ fusion source compiles with the existing full-chain compile configuration. No full build, package replacement, replay quality claim or real-headset A/B; this is diagnostic rather than a proven fix.
+
+---
+
 ## Re-acquisition and output jump-confirmation gaps (local `monado/0033`, 2026-12-18)
 
 * **Evidence in the 14:54 session:** the Beat Saber service log has six 34–92 cm `Position drift recovery` messages, ten slow-queue drop warnings and nine logged stale-solve refusals. Its throttled `Prior drift` reports are not a per-exposure accepted stream, but recovery reports themselves show 3.32/5.04 s since the last fix. There are no `Accepted confirmed jump` messages, so this log does not validate the `0032` confirmed-jump path. No replay capture is attached.

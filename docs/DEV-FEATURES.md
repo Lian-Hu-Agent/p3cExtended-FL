@@ -5,6 +5,9 @@ Overview of **recently landed features** alongside **planned features not yet im
 ---
 
 ## 1. Recently Landed
+- **Controller output-validity diagnostics (local `monado/0034`)**:
+  - Log only application-output state transitions: hand, query timestamp, tracker/live/no-relation source, raw/final relation flag masks, and the 250 ms reset-pose cache state/age. Valid-only and zero output are visible separately from fully tracked output; unchanged repeated queries do not log. Explicit fusion resets also record the device, latest IMU/solve timestamps and queued-camera count.
+  - The 16:09 package-158 log proves that static controller roles remain registered and optical processing continues through the final Beat Saber segment, but it contains no per-query output flags. This diagnostic distinguishes fusion/history gaps, cleared tracked bits and cache expiry from an application-side display issue. It does not alter acceptance, filtering, output relations or cache duration. Cargo check, four controller unit tests, a C++ single-file compile and clean application after `0033` pass; real-headset reproduction remains required.
 - **Re-acquisition and output jump-confirmation gap fixes (local `monado/0033`)**:
   - Distant orientation-verified re-acquisitions now pass through the existing 90 cm position-jump confirmation instead of returning early. Fresh jump holds no longer invoke same-exposure rescue, while established stuck recovery remains available after earlier recovery refusals. Confirmed >2 m corrections still reset fusion. A per-device commit lock and final stale check prevent an older camera from rolling back a newer accepted pose.
   - The output `PoseFilter` preserves its last stable pose across invalid relation flags, confirms large steps after >250 ms query gaps instead of immediately reseeding, and expires pending candidates after 250 ms. Small plausible post-gap corrections still reseed immediately.
@@ -73,7 +76,7 @@ Overview of **recently landed features** alongside **planned features not yet im
   - Transient HID read errors no longer terminate the HMD/controller status threads. Retry waits 10 ms, logs at a bounded rate and reports recovery when reads succeed.
   - Controller buttons, stick, trigger and battery state are published even when IMU timestamp conversion is unavailable. Clean full-chain Rust 49/49 and shared-tree Rust 45/45 pass; fixed internal behavior, with no environment variable or Lab item.
 - **Pinned GitLab fork baselines plus local patch series**:
-  - `scripts/install.sh` checks out the fork commits recorded in `sources.lock`, then applies `patches/local/basalt/0001`, `patches/local/monado/0001–0033`, and `patches/local/envision/0001–0003` in filename order on managed `local-patches` branches. The local patch queues were **not** replaced by the forks; both layers are required to reconstruct the tested trees.
+  - `scripts/install.sh` checks out the fork commits recorded in `sources.lock`, then applies `patches/local/basalt/0001`, `patches/local/monado/0001–0034`, and `patches/local/envision/0001–0003` in filename order on managed `local-patches` branches. The local patch queues were **not** replaced by the forks; both layers are required to reconstruct the tested trees.
 - **Smart Smoothing Stage 1 (`XRT_SMART_SMOOTHING`)**:
   - Generic half-rate ATW reprojection pacer (`Off`, `Auto` with 6-frame engage / 45-frame disengage hysteresis, and `Always On (Half-Rate)` e.g. 45→90 Hz, 36→72 Hz, 60→120 Hz). Controls live in Envision's **Debug** tab.
   - Phase-locked `predict_display_time` stepping so intermediate ATW vsyncs never slip cadence.

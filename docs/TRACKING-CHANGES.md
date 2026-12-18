@@ -385,6 +385,14 @@ single-purpose, troubleshooting-free counterparts under
 
 ---
 
+## Controller pose trace diagnostics (local `monado/0040`, 2026-12-18)
+
+* **18:48 package-163 session:** 143,775 lines / 26,777,871 bytes, Beat Saber client 13. All 142,362 logged output transitions were Live/0x3f except the startup all-zero at `ts 117536654729254`. In the final 30 s neither hand had a query gap above ~25 ms and there were no fusion-reset or barrier-refusal logs. The output valid bits therefore did not clear at the reported loss about 7 s before exit.
+* **Diagnostic change:** remove cache Backwards/Fresh from transition equality to stop log flooding, retain source/flag transition logging, and add approximately 20 Hz raw device-pose traces with position/orientation deltas plus explicit warnings for short-interval large jumps or non-finite poses. Only monotonic timestamps update pose state, avoiding grip/aim duplicate false positives. No output relation or tracking behavior changes.
+* **Verification:** SHA-256 `521db6b90d8a28f2a88740011db7cc12304d922987d4642ff28d587fb3e2d251`; controller tests **5/5**, patches `0034–0040` apply on clean `0033` matching all 51 files; package 164 carries `0033`–`0040`. No replay rerun is needed for this Rust read-only diagnostic, and no real-headset validation of 0040 yet.
+
+---
+
 ## Fusion reset ordering and fresh-recovery coast state (local `monado/0035`–`0039`, 2026-12-18)
 
 * **Reset/commit race (`0035`):** `0033` serialized final commits but left all fusion resets outside `pose_commit_mutex`. An older camera could pass its reset decision, let a newer camera commit and hand its sample to fusion, then reset and erase that window before failing its own stale check. The new `ordered_fusion_reset` helper holds the commit lock across stale recheck and reset, cancels a reset once a newer pose committed, and all five tracker reset sites use it. The deterministic regression fails before the fix with `num_keyframes 0 != 1` on the legacy rescue path and preserves the newer window after the fix.

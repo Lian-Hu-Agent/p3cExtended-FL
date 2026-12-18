@@ -385,6 +385,14 @@ single-purpose, troubleshooting-free counterparts under
 
 ---
 
+## Raw pose and jump-filter diagnostics (local `monado/0041`, 2026-12-18)
+
+* **19:03 package-164 session:** 6,209,667-byte log with pose traces; outputs stayed Live/0x3f except startup. Across 6,612 left and 6,592 right trace samples, twelve raw `pose anomaly` events above 20 cm/45° occurred (five left, seven right); the largest were a right 918 mm / 177° jump at `ts 118595147524789` and a right 820 mm / 144° jump at `118781665287733`. These are the first driver-output pose anomalies that match the reported brief loss with full valid flags.
+* **Diagnostic change:** log pre-PoseFilter raw jumps and explicit large-jump filter hold, pending update, release and cancellation decisions with hand, timing, deltas and raw pose. No tracking/filter/output decision changes.
+* **Verification:** controller tests **5/5**, PoseFilter tests **8/8**, patches `0034–0041` apply in order on clean `0033` matching all 51 files; package 165 carries `0033`–`0041`.
+
+---
+
 ## Controller pose trace diagnostics (local `monado/0040`, 2026-12-18)
 
 * **18:48 package-163 session:** 143,775 lines / 26,777,871 bytes, Beat Saber client 13. All 142,362 logged output transitions were Live/0x3f except the startup all-zero at `ts 117536654729254`. In the final 30 s neither hand had a query gap above ~25 ms and there were no fusion-reset or barrier-refusal logs. The output valid bits therefore did not clear at the reported loss about 7 s before exit.

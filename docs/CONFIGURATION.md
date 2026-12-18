@@ -110,7 +110,7 @@ Do **not** set `XRT_COMPOSITOR_DESIRED_MODE`.
 | `CONSTELLATION_DEAD_RECKON_LIMIT_SCALE` | Fraction of `speed * tau` allowed by the stale coast bound; `0.5` restores the previous half-distance bound | `1.0` |
 | `CONSTELLATION_TRACKED_GRACE_S` | Time past `CONSTELLATION_MAX_DEAD_RECKON_S` that `POSITION_TRACKED` is kept while the coast stays credible; `0` clears it with the hold | `5.0 s` |
 | `PIMAX_STICK_DEADZONE` | Thumbstick center dead zone (`0`–`50`%) — **Applies live** | `0` |
-| `PIMAX_CTRL_SMOOTHING` | Velocity-adaptive One-Euro smoothing of controller output poses; raw steps over 20 cm or 1 rad are held until the same pose persists for 20 ms instead of snapping immediately (`0` disables the filter) | `1` |
+| `PIMAX_CTRL_SMOOTHING` | Velocity-adaptive One-Euro smoothing of controller output poses; raw steps over 20 cm or 1 rad are held until the same pose persists for 20 ms instead of snapping immediately. Invalid tracking outputs and query gaps over 250 ms no longer bypass this confirmation, and pending candidates expire after 250 ms (`0` disables the filter) | `1` |
 | `PIMAX_HAPTIC_INTENSITY` | Controller vibration gain (`0.0` = muted, `1.0` = stock, up to `1.5` = 150%) — **Applies live** | `1.0` |
 | `PIMAX_VOLUME_KEYS` | Use headset volume buttons for system audio volume (`1` / `0`) — **Applies live** | `1` |
 | `PIMAX_AUDIO_OUTPUT`, `PIMAX_AUDIO_INPUT` | Auto-switch default audio sink/source while VR is running (`headset` or device name) | Unset |

@@ -385,6 +385,15 @@ single-purpose, troubleshooting-free counterparts under
 
 ---
 
+## Re-acquisition and output jump-confirmation gaps (local `monado/0033`, 2026-12-18)
+
+* **Evidence in the 14:54 session:** the Beat Saber service log has six 34–92 cm `Position drift recovery` messages, ten slow-queue drop warnings and nine logged stale-solve refusals. Its throttled `Prior drift` reports are not a per-exposure accepted stream, but recovery reports themselves show 3.32/5.04 s since the last fix. There are no `Accepted confirmed jump` messages, so this log does not validate the `0032` confirmed-jump path. No replay capture is attached.
+* **Tracker changes:** the orientation-verified re-acquisition shortcut used to return before the existing 90 cm position-jump gate. Distant candidates now continue through that gate; ordinary in-range drift still recovers immediately and a confirmed >2 m correction still calls the catastrophic fusion reset after releasing `data_lock`. A new jump-pending output prevents a fresh hold from immediately entering same-exposure rescue, while established stuck recovery with earlier recovery refusals and rescue after other refusal kinds remain intact. A per-device `pose_commit_mutex` serializes final commits and performs another stale check, closing the entry-check/finalize race that could otherwise roll back `last_known_pose`.
+* **Output changes:** `PoseFilter` no longer clears its stable state on invalid relation flags, no longer uses a >250 ms query gap as an unconditional reseed for a large jump, and expires pending jump agreement after 250 ms. Small plausible post-gap corrections retain immediate reseeding. No new environment variable or Envision UI item was added.
+* **Verification:** the four changed files apply cleanly after `0032` and match the compiled tree. Recovery passes **25 cases / 184 assertions**, CTest `constellation|clock|inertial` **8/8**, Rust pose-filter **8/8**, and `cargo check --offline -p drv-pimax-p3c --tests` passes. SHA-256 `854391ea4957847b7c56cb06f2ca01d3ba264a85657ef4ef617e565753905380`. Of the 37 established replay scenarios, 29 retain their inputs: 26 are byte-identical to `0032`; only natural/dynamic/dynamic-1.0 `132734` change. Dynamic-1.0 device 1 accepted ≥200 ms gap rises `237.776→239.935 s` (+2.159 s), but the change removes an IMU-inconsistent re-anchor: the old next report is optical 2° / IMU 162°, while the new report is optical 167° / IMU 1°. The eight manual scenarios could not be rerun because their input directory is absent. No full build, system-package replacement or real-headset A/B was performed.
+
+---
+
 ## Default-on raw-peak fallback and P3P cache (local `monado/0019`; former Envision Lab control retired)
 
 * **Raw-peak fallback:** ordinary-search failures now use secondary raw IR observations by default, retaining the replay-selected threshold 75 and the existing acceptance guards. Explicit `CONSTELLATION_RAW_PEAK_FALLBACK=0` restores the previous opt-out behavior. The earlier raw-peak event comparison added 375 final accepts at threshold 75 with zero removals; real-headset coverage and jitter A/B remains pending.

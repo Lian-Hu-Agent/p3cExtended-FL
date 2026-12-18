@@ -1,0 +1,97 @@
+constellation: reject stale finalizes behind an active reset barrier
+
+After an ordered reset established its timestamp barrier, an older sample
+that had already passed entry checks could still finalize before the
+triggering exposure committed. Its last_known pose then advanced while its
+fusion sample was rejected by the barrier, recreating the fresh-optical /
+empty-fusion state.
+
+Include the active SensorFusion reset barrier in device_sample_is_stale so
+pushPose, rescueAcceptBest and finalizePose all reject older samples once a
+reset is underway. Restore rejection streak mutations if an escape reset is
+refused. Add a deterministic regression for an older finalize after a
+higher-timestamp reset and before its trigger commits.
+
+---
+diff --git a/src/xrt/tracking/constellation/t_constellation_tracker.cpp b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
+index 7334ca5..c9e065e 100644
+--- a/src/xrt/tracking/constellation/t_constellation_tracker.cpp
++++ b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
+@@ -4497,6 +4497,11 @@ prior_gate_accepts(ConstellationTracker *tracker,
+ 	const int64_t max_step_ns = in_startup ? 250 * U_TIME_1MS_IN_NS : kMaxStepNs;
+ 	const int64_t min_span_ns = in_startup ? 30 * U_TIME_1MS_IN_NS : kMinSpanNs;
+ 	bool escaped = false;
++	decltype(device->locked_data.reject_streak) reject_streak_before{};
++	{
++		std::unique_lock<os::Mutex> lock(device->data_lock);
++		reject_streak_before = device->locked_data.reject_streak;
++	}
+ 	if (escape > 0) {
+ 		std::unique_lock<os::Mutex> lock(device->data_lock);
+ 		auto &st = device->locked_data.reject_streak;
+@@ -4695,6 +4700,8 @@ prior_gate_accepts(ConstellationTracker *tracker,
+ 			}
+ 		}
+ 		if (!ordered_fusion_reset(tracker, device, sample.timestamp_ns, true)) {
++			std::unique_lock<os::Mutex> lock(device->data_lock);
++			device->locked_data.reject_streak = reject_streak_before;
+ 			return false;
+ 		}
+ 		static std::atomic<uint64_t> escapes[8];
+@@ -4788,6 +4795,9 @@ diag_log_solve(const CameraSample &sample,
+ static bool
+ device_sample_is_stale(Device *device, int64_t timestamp_ns)
+ {
++	if (device->sensor_fusion != nullptr && device->sensor_fusion->isOlderThanResetBarrier(timestamp_ns)) {
++		return true;
++	}
+ 	std::unique_lock<os::Mutex> lock(device->data_lock);
+ 	return (device->locked_data.last_known_pose.has_value() &&
+ 	        device->locked_data.last_known_pose->timestamp_ns > timestamp_ns) ||
+@@ -4832,7 +4842,7 @@ Camera::pushPose(CameraSample &camera_sample,
+ 		if (n <= 5 || (n & (n - 1)) == 0) {
+ 			CT_WARN(tracker,
+ 			        "Refused stale solve #%" PRIu64 " of device %d at ts %" PRIi64
+-			        ": a newer optical pose has already been accepted",
++			        ": a newer optical pose or fusion reset barrier has overtaken it",
+ 			        n, (int)device->id, camera_sample.timestamp_ns);
+ 		}
+ 		return false;
+diff --git a/tests/tests_constellation_recovery.cpp b/tests/tests_constellation_recovery.cpp
+index d7f8524..2793639 100644
+--- a/tests/tests_constellation_recovery.cpp
++++ b/tests/tests_constellation_recovery.cpp
+@@ -1565,3 +1565,33 @@ TEST_CASE("A multi-camera seed commit still rejects an older fusion reset",
+ 	CHECK(fixture.device->locked_data.last_pose_commit_ts_ns == seed_ts);
+ 	CHECK_FALSE(ordered_fusion_reset(&fixture.tracker, fixture.device, old_ts));
+ }
++TEST_CASE("An active reset barrier rejects an older finalize before the trigger commits",
++          "[constellation][recovery][ordering]")
++{
++	Fixture fixture(true);
++	const xrt_pose correct = correct_camera_pose();
++	const int64_t old_ts = kBaseNs;
++	const int64_t trigger_ts = old_ts + 80 * kMs;
++	fixture.device->locked_data.last_known_pose = DeviceLastPose(world_from_camera(correct), old_ts - 40 * kMs);
++	push_imu(fixture, old_ts - 2 * kMs);
++
++	CameraSample old_sample = make_optical_sample(fixture, old_ts, correct);
++	DeviceState &old_state = *old_sample.getDeviceState(fixture.device->id).value();
++	pose_metrics score{};
++	score.matched_blobs = Fixture::kNumLeds;
++	score.matched_leds = Fixture::kNumLeds;
++	score.visible_leds = Fixture::kNumLeds;
++	pose_metrics_blob_match_info matches{};
++	pose_metrics_match_pose_to_blobs(&correct, old_sample.blobs, old_sample.blob_count,
++	                                 &fixture.device->params.led_model, fixture.device->id,
++	                                 old_sample.device_ids_by_distance.data(), &fixture.camera->model, &matches);
++	old_sample.markMatchingBlobs(&fixture.tracker, fixture.device->params.led_model, fixture.device->id, matches);
++
++	REQUIRE(ordered_fusion_reset(&fixture.tracker, fixture.device, trigger_ts));
++	CHECK_FALSE(fixture.camera->finalizePose(old_sample, old_state, fixture.device, score, correct, matches, true,
++	                                         false, "test_barrier_stale_finalize"));
++	CHECK_FALSE(old_state.found_pose.has_value());
++	REQUIRE(fixture.device->locked_data.last_known_pose.has_value());
++	CHECK(fixture.device->locked_data.last_known_pose->timestamp_ns == old_ts - 40 * kMs);
++	CHECK(fixture.device->locked_data.last_pose_commit_ts_ns == 0);
++}

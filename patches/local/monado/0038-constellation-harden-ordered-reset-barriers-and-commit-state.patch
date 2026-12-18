@@ -1,0 +1,360 @@
+constellation: harden ordered reset barriers and commit state
+
+Follow-up audit of 0035-0037 found four remaining reset-order gaps:
+- an older triggering sample could reset again behind a higher active barrier,
+  then commit a last-known pose whose fusion sample the barrier rejects;
+- accept_pos_drift_recovery and prior-gate escape swallowed a refused reset
+  and mutated reset/loss state before the reset succeeded;
+- stale checks and reset ordering only observed last_known_pose, missing
+  accepted multi-camera seeds that deliberately keep the full pose unchanged;
+- reset-expanded barrier semantics needed an explicit check against the
+  current SensorFusion barrier.
+
+Reject resets whose sample predates the active barrier, propagate failed
+position-recovery resets through all callers, commit reset/escape marker
+state inside the ordered helper only after the reset succeeds, and track the
+latest accepted pose commit for every finalize path including multi-camera
+seeds. Add regressions for the higher-barrier interleaving and multi-camera
+seed commit ordering; keep the earlier reset and coast regressions.
+
+---
+diff --git a/src/xrt/tracking/constellation/optimizer/sensor_fusion.cpp b/src/xrt/tracking/constellation/optimizer/sensor_fusion.cpp
+index af36093..034b813 100644
+--- a/src/xrt/tracking/constellation/optimizer/sensor_fusion.cpp
++++ b/src/xrt/tracking/constellation/optimizer/sensor_fusion.cpp
+@@ -3324,6 +3324,13 @@ SensorFusion::~SensorFusion()
+ 	delete this->problem;
+ }
+ 
++bool
++SensorFusion::isOlderThanResetBarrier(timepoint_ns sample_timestamp_ns)
++{
++	std::lock_guard<os::Mutex> lock{this->lock};
++	return this->min_accepted_sample_ts_ns > 0 && sample_timestamp_ns < this->min_accepted_sample_ts_ns;
++}
++
+ void
+ SensorFusion::requestReset(timepoint_ns min_sample_ts_ns)
+ {
+diff --git a/src/xrt/tracking/constellation/optimizer/sensor_fusion.hpp b/src/xrt/tracking/constellation/optimizer/sensor_fusion.hpp
+index 3f9eca3..5739349 100644
+--- a/src/xrt/tracking/constellation/optimizer/sensor_fusion.hpp
++++ b/src/xrt/tracking/constellation/optimizer/sensor_fusion.hpp
+@@ -763,6 +763,10 @@ public: // Methods
+ 	               xrt_space_relation &out_relation,
+ 	               PoseCovarianceMatrix *out_covariance = nullptr);
+ 
++	//! Whether the current reset timestamp barrier would reject a sample at this timestamp.
++	bool
++	isOlderThanResetBarrier(timepoint_ns sample_timestamp_ns);
++
+ 	//! Drops the fusion state so the next camera sample starts it again (the tracker found its prediction lost).
+ 	//! When @p min_sample_ts_ns > 0, queued/in-flight camera samples older than @p min_sample_ts_ns are dropped.
+ 	void
+diff --git a/src/xrt/tracking/constellation/t_constellation_tracker.cpp b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
+index 5d81470..7334ca5 100644
+--- a/src/xrt/tracking/constellation/t_constellation_tracker.cpp
++++ b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
+@@ -4054,7 +4054,8 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+ bool
+ ordered_fusion_reset(ConstellationTracker *tracker,
+                      Device *device,
+-                     int64_t sample_timestamp_ns)
++                     int64_t sample_timestamp_ns,
++                     bool mark_prior_lost)
+ {
+ 	if (device->sensor_fusion == nullptr) {
+ 		return false;
+@@ -4064,11 +4065,12 @@ ordered_fusion_reset(ConstellationTracker *tracker,
+ 	{
+ 		std::unique_lock<os::Mutex> lock(device->data_lock);
+ 		if (device->locked_data.last_known_pose.has_value() &&
+-		    device->locked_data.last_known_pose->timestamp_ns > sample_timestamp_ns) {
++		    device->locked_data.last_known_pose->timestamp_ns > newer_ts_ns) {
+ 			newer_ts_ns = device->locked_data.last_known_pose->timestamp_ns;
+ 		}
++		newer_ts_ns = std::max(newer_ts_ns, device->locked_data.last_pose_commit_ts_ns);
+ 	}
+-	if (newer_ts_ns > 0) {
++	if (newer_ts_ns > sample_timestamp_ns) {
+ 		static std::atomic<uint64_t> refused[8];
+ 		const size_t slot = std::min<size_t>((size_t)device->id, 7);
+ 		const uint64_t n = ++refused[slot];
+@@ -4080,12 +4082,37 @@ ordered_fusion_reset(ConstellationTracker *tracker,
+ 		}
+ 		return false;
+ 	}
++	if (device->sensor_fusion->isOlderThanResetBarrier(sample_timestamp_ns)) {
++		static std::atomic<uint64_t> refused_barrier[8];
++		const size_t slot = std::min<size_t>((size_t)device->id, 7);
++		const uint64_t n = ++refused_barrier[slot];
++		if (n <= 5 || (n & (n - 1)) == 0) {
++			CT_WARN(tracker,
++			        "Refused stale fusion reset #%" PRIu64 " of device %d at ts %" PRIi64
++			        ": it predates the active fusion reset barrier",
++			        n, (int)device->id, sample_timestamp_ns);
++		}
++		return false;
++	}
+ 	constexpr int64_t kSameExposureNs = 2 * U_TIME_1MS_IN_NS;
+ 	device->sensor_fusion->requestReset(sample_timestamp_ns - kSameExposureNs);
++	{
++		std::unique_lock<os::Mutex> lock(device->data_lock);
++		device->locked_data.last_fusion_reset_ts_ns =
++		    std::max(device->locked_data.last_fusion_reset_ts_ns, sample_timestamp_ns);
++		if (mark_prior_lost) {
++			auto &st = device->locked_data.reject_streak;
++			st.rejects = 0;
++			st.first_reject_ns = 0;
++			device->locked_data.escape_held_since_ns = 0;
++			device->locked_data.prior_lost = true;
++			device->locked_data.last_escape_ns = sample_timestamp_ns;
++		}
++	}
+ 	return true;
+ }
+ 
+-static void
++static bool
+ accept_pos_drift_recovery(ConstellationTracker *tracker,
+                           Device *device,
+                           int64_t sample_ts_ns,
+@@ -4099,17 +4126,24 @@ accept_pos_drift_recovery(ConstellationTracker *tracker,
+ 	const bool hard_reset = dist_cm > 200.0f;
+ 	constexpr int64_t kSameExposureNs = 2 * U_TIME_1MS_IN_NS;
+ 	if (hard_reset) {
+-		std::unique_lock<os::Mutex> lock(device->data_lock);
+-		const bool already_reset_for_exposure =
+-		    device->locked_data.last_fusion_reset_ts_ns > 0 &&
+-		    sample_ts_ns <= device->locked_data.last_fusion_reset_ts_ns + kSameExposureNs;
+-		const bool older_than_known =
+-		    device->locked_data.last_known_pose.has_value() &&
+-		    sample_ts_ns < device->locked_data.last_known_pose->timestamp_ns - kSameExposureNs;
+-		if (already_reset_for_exposure || older_than_known) {
+-			return;
++		int64_t latest_commit_ts_ns = 0;
++		bool already_reset_for_exposure = false;
++		{
++			std::unique_lock<os::Mutex> lock(device->data_lock);
++			already_reset_for_exposure =
++			    device->locked_data.last_fusion_reset_ts_ns > 0 &&
++			    sample_ts_ns <= device->locked_data.last_fusion_reset_ts_ns + kSameExposureNs;
++			if (device->locked_data.last_known_pose.has_value()) {
++				latest_commit_ts_ns = device->locked_data.last_known_pose->timestamp_ns;
++			}
++			latest_commit_ts_ns = std::max(latest_commit_ts_ns, device->locked_data.last_pose_commit_ts_ns);
++		}
++		if (already_reset_for_exposure || sample_ts_ns < latest_commit_ts_ns - kSameExposureNs) {
++			return true;
++		}
++		if (!ordered_fusion_reset(tracker, device, sample_ts_ns)) {
++			return false;
+ 		}
+-		device->locked_data.last_fusion_reset_ts_ns = sample_ts_ns;
+ 	}
+ 
+ 	static std::atomic<uint64_t> recoveries[8];
+@@ -4122,9 +4156,7 @@ accept_pos_drift_recovery(ConstellationTracker *tracker,
+ 		        r, (int)device->id, angle_deg, dist_cm, matched_blobs, rms_reproj,
+ 		        hard_reset ? "resetting fusion" : "folding into fusion");
+ 	}
+-	if (hard_reset && device->sensor_fusion) {
+-		ordered_fusion_reset(tracker, device, sample_ts_ns);
+-	}
++	return true;
+ }
+ 
+ static bool
+@@ -4295,16 +4327,17 @@ prior_gate_accepts(ConstellationTracker *tracker,
+ 			// re-acquisition from the same independent-exposure check used during continuous tracking. Keep the
+ 			// immediate recovery for ordinary in-range drift; far candidates continue through the jump gate below.
+ 			if (prior_dist_cm <= position_recovery_confirm_cm()) {
++				if (prior_dist_cm > (float)debug_get_num_option_constellation_prior_gate_cm() &&
++				    !accept_pos_drift_recovery(tracker, device, sample.timestamp_ns, prior_angle_deg, prior_dist_cm,
++				                               score.matched_blobs, rms_reproj)) {
++					return false;
++				}
+ 				{
+ 					std::unique_lock<os::Mutex> lock(device->data_lock);
+ 					device->locked_data.prior_lost = false;
+ 					device->locked_data.reject_streak.exposures = 0;
+ 					device->locked_data.pending_jump.valid = false;
+ 				}
+-				if (prior_dist_cm > (float)debug_get_num_option_constellation_prior_gate_cm()) {
+-					accept_pos_drift_recovery(tracker, device, sample.timestamp_ns, prior_angle_deg,
+-					                          prior_dist_cm, score.matched_blobs, rms_reproj);
+-				}
+ 				return true;
+ 			}
+ 		}
+@@ -4378,17 +4411,17 @@ prior_gate_accepts(ConstellationTracker *tracker,
+ 	}
+ 
+ 	if (reacquire) {
+-		std::unique_lock<os::Mutex> lock(device->data_lock);
+-		device->locked_data.prior_lost = false;
+-		device->locked_data.escape_held_since_ns = 0;
+-		lock.unlock();
+ 		// Preserve the original orientation-verified recovery's fusion handling after the far candidate has been
+ 		// confirmed. In particular, a >2 m correction still needs a fresh window rather than folding into stale fusion.
+ 		if (orient_verified_pos_recovery &&
+-		    prior_dist_cm > (float)debug_get_num_option_constellation_prior_gate_cm()) {
+-			accept_pos_drift_recovery(tracker, device, sample.timestamp_ns, prior_angle_deg, prior_dist_cm,
+-			                          score.matched_blobs, rms_reproj);
++		    prior_dist_cm > (float)debug_get_num_option_constellation_prior_gate_cm() &&
++		    !accept_pos_drift_recovery(tracker, device, sample.timestamp_ns, prior_angle_deg, prior_dist_cm,
++		                               score.matched_blobs, rms_reproj)) {
++			return false;
+ 		}
++		std::unique_lock<os::Mutex> lock(device->data_lock);
++		device->locked_data.prior_lost = false;
++		device->locked_data.escape_held_since_ns = 0;
+ 		return true;
+ 	}
+ 
+@@ -4441,6 +4474,10 @@ prior_gate_accepts(ConstellationTracker *tracker,
+ 			rejected[slot]++;
+ 			return false;
+ 		}
++		if (!dist_ok && !accept_pos_drift_recovery(tracker, device, sample.timestamp_ns, angle_deg, dist_cm,
++		                                          score.matched_blobs, rms_reproj)) {
++			return false;
++		}
+ 		{
+ 			std::unique_lock<os::Mutex> lock(device->data_lock);
+ 			device->locked_data.prior_lost = false;
+@@ -4451,10 +4488,6 @@ prior_gate_accepts(ConstellationTracker *tracker,
+ 			st.first_reject_ns = 0;
+ 			device->locked_data.pending_jump.valid = false;
+ 		}
+-		if (!dist_ok) {
+-			accept_pos_drift_recovery(tracker, device, sample.timestamp_ns, angle_deg, dist_cm,
+-			                          score.matched_blobs, rms_reproj);
+-		}
+ 		return true;
+ 	}
+ 	const int64_t startup_ns = debug_get_num_option_constellation_prior_gate_startup_s() * U_TIME_1S_IN_NS;
+@@ -4661,9 +4694,8 @@ prior_gate_accepts(ConstellationTracker *tracker,
+ 				return false;
+ 			}
+ 		}
+-		{
+-			std::unique_lock<os::Mutex> lock(device->data_lock);
+-			device->locked_data.escape_held_since_ns = 0;
++		if (!ordered_fusion_reset(tracker, device, sample.timestamp_ns, true)) {
++			return false;
+ 		}
+ 		static std::atomic<uint64_t> escapes[8];
+ 		const uint64_t e = ++escapes[slot];
+@@ -4681,18 +4713,6 @@ prior_gate_accepts(ConstellationTracker *tracker,
+ 				        (int)device->id, e, escape, angle_deg, dist_cm, sample.timestamp_ns);
+ 			}
+ 		}
+-		{
+-			std::unique_lock<os::Mutex> lock(device->data_lock);
+-			auto &st = device->locked_data.reject_streak;
+-			st.rejects = 0;
+-			st.first_reject_ns = 0;
+-			device->locked_data.prior_lost = true;
+-			device->locked_data.last_escape_ns = sample.timestamp_ns;
+-			device->locked_data.last_fusion_reset_ts_ns = sample.timestamp_ns;
+-		}
+-		if (device->sensor_fusion) {
+-			ordered_fusion_reset(tracker, device, sample.timestamp_ns);
+-		}
+ 		return true;
+ 	}
+ 
+@@ -4769,8 +4789,9 @@ static bool
+ device_sample_is_stale(Device *device, int64_t timestamp_ns)
+ {
+ 	std::unique_lock<os::Mutex> lock(device->data_lock);
+-	return device->locked_data.last_known_pose.has_value() &&
+-	       device->locked_data.last_known_pose->timestamp_ns > timestamp_ns;
++	return (device->locked_data.last_known_pose.has_value() &&
++	        device->locked_data.last_known_pose->timestamp_ns > timestamp_ns) ||
++	       device->locked_data.last_pose_commit_ts_ns > timestamp_ns;
+ }
+ 
+ bool
+@@ -5331,6 +5352,9 @@ Camera::finalizePose(CameraSample &camera_sample,
+ 		{
+ 			std::unique_lock<os::Mutex> lock(device->data_lock);
+ 
++			device->locked_data.last_pose_commit_ts_ns =
++			    std::max(device->locked_data.last_pose_commit_ts_ns, camera_sample.timestamp_ns);
++
+ 			// If we already found a pose in the future, then don't mark blobs, since the device has definitely
+ 			// moved.
+ 			if (!device->locked_data.last_known_pose.has_value() ||
+diff --git a/src/xrt/tracking/constellation/t_constellation_tracker_internal.hpp b/src/xrt/tracking/constellation/t_constellation_tracker_internal.hpp
+index a837332..6b3e9c8 100644
+--- a/src/xrt/tracking/constellation/t_constellation_tracker_internal.hpp
++++ b/src/xrt/tracking/constellation/t_constellation_tracker_internal.hpp
+@@ -626,6 +626,8 @@ public: // Fields
+ 		xrt_quat last_optical_orientation = XRT_QUAT_IDENTITY;
+ 		float last_optical_reproj_err = 0.0f;
+ 		timepoint_ns last_fusion_reset_ts_ns = 0;
++		//! Latest accepted pose commit, including multi-camera seeds that keep the full last-known pose unchanged.
++		timepoint_ns last_pose_commit_ts_ns = 0;
+ 	} locked_data;
+ 	// clang-format on
+ 
+@@ -658,7 +660,8 @@ device_needs_stuck_rescue(Device *device, timepoint_ns timestamp_ns);
+ bool
+ ordered_fusion_reset(ConstellationTracker *tracker,
+                      Device *device,
+-                     int64_t sample_timestamp_ns);
++                     int64_t sample_timestamp_ns,
++                     bool mark_prior_lost = false);
+ 
+ // Internal entry points exercised directly by the startup-recovery regression test.
+ bool
+diff --git a/tests/tests_constellation_recovery.cpp b/tests/tests_constellation_recovery.cpp
+index 84c1e37..d7f8524 100644
+--- a/tests/tests_constellation_recovery.cpp
++++ b/tests/tests_constellation_recovery.cpp
+@@ -1522,6 +1522,8 @@ TEST_CASE("An ordered fusion reset rejects pending exposures older than its trig
+ 	auto old = run_push(fixture, old_ts, correct);
+ 	REQUIRE(old.first);
+ 	REQUIRE(ordered_fusion_reset(&fixture.tracker, fixture.device, current_ts));
++	// A later reset attempt from an exposure older than the active barrier must not clear the new window.
++	CHECK_FALSE(ordered_fusion_reset(&fixture.tracker, fixture.device, old_ts));
+ 	complete_fusion_sample(fixture, old.second);
+ 	CHECK(fixture.device->sensor_fusion->num_keyframes == 0);
+ 
+@@ -1532,3 +1534,34 @@ TEST_CASE("An ordered fusion reset rejects pending exposures older than its trig
+ 	complete_fusion_sample(fixture, current.second);
+ 	CHECK(fixture.device->sensor_fusion->num_keyframes > 0);
+ }
++
++TEST_CASE("A multi-camera seed commit still rejects an older fusion reset",
++          "[constellation][recovery][ordering]")
++{
++	Fixture fixture(true);
++	const xrt_pose correct = correct_camera_pose();
++	const xrt_pose world = world_from_camera(correct);
++	const int64_t old_ts = kBaseNs;
++	const int64_t seed_ts = kBaseNs + 40 * kMs;
++	fixture.device->locked_data.last_known_pose = DeviceLastPose(world, old_ts - 40 * kMs);
++	push_imu(fixture, seed_ts - 2 * kMs);
++
++	CameraSample seed = make_optical_sample(fixture, seed_ts, correct);
++	DeviceState &state = *seed.getDeviceState(fixture.device->id).value();
++	pose_metrics score{};
++	score.matched_blobs = 3;
++	score.matched_leds = 3;
++	score.visible_leds = 3;
++	score.match_flags = POSE_MATCH_GOOD;
++	pose_metrics_blob_match_info matches{};
++	pose_metrics_match_pose_to_blobs(&correct, seed.blobs, seed.blob_count, &fixture.device->params.led_model,
++	                                 fixture.device->id, seed.device_ids_by_distance.data(),
++	                                 &fixture.camera->model, &matches);
++	seed.markMatchingBlobs(&fixture.tracker, fixture.device->params.led_model, fixture.device->id, matches);
++	REQUIRE(fixture.camera->finalizePose(seed, state, fixture.device, score, correct, matches, true, true,
++	                                     "test_multicam_seed_commit"));
++	REQUIRE(fixture.device->locked_data.last_known_pose.has_value());
++	CHECK(fixture.device->locked_data.last_known_pose->timestamp_ns == old_ts - 40 * kMs);
++	CHECK(fixture.device->locked_data.last_pose_commit_ts_ns == seed_ts);
++	CHECK_FALSE(ordered_fusion_reset(&fixture.tracker, fixture.device, old_ts));
++}

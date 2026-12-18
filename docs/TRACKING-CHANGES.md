@@ -385,6 +385,14 @@ single-purpose, troubleshooting-free counterparts under
 
 ---
 
+## Bounded jump confirmation during motion (local `monado/0042`, 2026-12-18)
+
+* **19:21 package-165 session:** PoseFilter raw logs proved that raw fusion jumped before filtering (e.g. right 583 mm and 603 mm in 8 ms), immediately after `Position drift recovery` messages on device 1 reporting `1 deg / 48 cm` and `3 deg / 46 cm` folded into fusion. The raw pose then continued moving for 200–275 ms while PoseFilter repeatedly reset its 20 ms confirmation timer on each >5 cm/8.6° change, freezing output until motion stopped; two other pending jumps were cancelled after the hand returned. This is the direct mechanism for a brief visible disappearance/snap while flags stay valid.
+* **Filter change:** retain the first far-pose timestamp and release the current raw pose after 20 ms of sustained farness regardless of continued motion. A raw pose returning near the old output still cancels; pending state older than 250 ms still expires instead of being reused. No tracker/fusion acceptance change.
+* **Verification:** PoseFilter tests **9/9** (moving-jump deadline and returning-pose cancellation), controller tests **5/5**, patches `0034–0042` apply on clean `0033` matching all 51 files; package 166 carries `0033`–`0042`.
+
+---
+
 ## Raw pose and jump-filter diagnostics (local `monado/0041`, 2026-12-18)
 
 * **19:03 package-164 session:** 6,209,667-byte log with pose traces; outputs stayed Live/0x3f except startup. Across 6,612 left and 6,592 right trace samples, twelve raw `pose anomaly` events above 20 cm/45° occurred (five left, seven right); the largest were a right 918 mm / 177° jump at `ts 118595147524789` and a right 820 mm / 144° jump at `118781665287733`. These are the first driver-output pose anomalies that match the reported brief loss with full valid flags.

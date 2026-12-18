@@ -29,36 +29,124 @@ if [[ ! -d "$SOURCE_CONFIG/monado/pimax_p3c" ]]; then
     echo "monado config not found at $SOURCE_CONFIG/monado/pimax_p3c; run scripts/install.sh first" >&2
     exit 1
 fi
+ENVISION_CONFIG="$SOURCE_CONFIG/envision/envision.json"
 
 mkdir -p "$SESSION"
 START_NS=$(date +%s%N)
-ISOLATED_CONFIG="$SESSION/xdg-config"
-mkdir -p "$ISOLATED_CONFIG/envision"
-# Monado resolves its headset configs only under XDG_CONFIG_HOME/monado; without this copy the
-# isolated environment fails headset creation and the headset shows nothing.
-cp -a "$SOURCE_CONFIG/monado" "$ISOLATED_CONFIG/"
-python3 - "$SOURCE_CONFIG/envision/envision.json" "$ISOLATED_CONFIG/envision/envision.json" "$RAW" <<'PY'
+RESTORE_MANIFEST="$SESSION/envision-restore.json"
+
+# Keep the real XDG_CONFIG_HOME. Envision writes OpenXR/OpenVR runtime files there and games/tools read
+# their own configuration underneath it; pointing the whole session at a private copy made games launched
+# from the normal desktop unable to find the runtime and hid application configs. Only temporarily override
+# conflicting capture keys in Envision's saved profile/global environment when those would shadow our exports.
+restore_envision_config() {
+    if [[ ! -f "$RESTORE_MANIFEST" ]]; then
+        return 0
+    fi
+    if python3 - "$RESTORE_MANIFEST" <<'PY'
 import json
+import os
+import sys
+from pathlib import Path
+
+manifest_path = Path(sys.argv[1])
+manifest = json.loads(manifest_path.read_text())
+path = Path(manifest["path"])
+try:
+    data = json.loads(path.read_text())
+except (OSError, ValueError) as exc:
+    print(f"warning: cannot read {path} while restoring capture overrides: {exc}", file=sys.stderr)
+    raise SystemExit(1)
+
+for key, old in manifest["changes"].get("global", {}).items():
+    env = data.setdefault("global_preferences", {}).setdefault("env_vars", {})
+    if old is None:
+        env.pop(key, None)
+    else:
+        env[key] = old
+
+profiles = {}
+for profile in data.get("user_profiles", []):
+    scope = "profile:" + str(profile.get("uuid") or profile.get("name") or "?")
+    profiles[scope] = profile
+for scope, changes in manifest["changes"].items():
+    if not scope.startswith("profile:") or scope not in profiles:
+        continue
+    env = profiles[scope].setdefault("environment", {})
+    for key, old in changes.items():
+        if old is None:
+            env.pop(key, None)
+        else:
+            env[key] = old
+
+tmp = path.with_name(path.name + f".capture-restore-{os.getpid()}.tmp")
+tmp.write_text(json.dumps(data, indent=2) + "\n")
+os.chmod(tmp, path.stat().st_mode)
+os.replace(tmp, path)
+print(f"envision config: restored capture-overridden keys in {path}")
+PY
+    then
+        rm -f "$RESTORE_MANIFEST"
+    else
+        echo "warning: failed to restore Envision config; backup is in $SESSION/envision.json.pre-capture" >&2
+    fi
+}
+trap restore_envision_config EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+python3 - "$ENVISION_CONFIG" "$RAW" "$RESTORE_MANIFEST" <<'PY'
+import json
+import os
 from pathlib import Path
 import sys
 
-source, destination, raw = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
-config = json.loads(source.read_text())
-for env in [config.get("global_preferences", {}).get("env_vars", {})]:
-    env["CONSTELLATION_RAW_PEAK_FALLBACK"] = raw
-    env["CONSTELLATION_RAW_PEAK_THRESHOLD"] = "75"
-    env["PIMAX_LOG"] = "info"
-    env["PIMAX_SESSION_LOG"] = "1"
+config_path, raw, manifest_path = Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3])
+wanted = {
+    "CONSTELLATION_RAW_PEAK_FALLBACK": raw,
+    "CONSTELLATION_RAW_PEAK_THRESHOLD": "75",
+    "PIMAX_LOG": "info",
+    "PIMAX_SESSION_LOG": "1",
+}
+if not config_path.exists():
+    print(f"envision config: {config_path} not found; relying on inherited capture environment")
+    raise SystemExit(0)
+try:
+    config = json.loads(config_path.read_text())
+except (OSError, ValueError) as exc:
+    raise SystemExit(f"cannot read Envision config {config_path}: {exc}")
+
+changes = {}
+def override(env, scope):
+    for key, value in wanted.items():
+        if key not in env or env[key] == value:
+            continue
+        changes.setdefault(scope, {})[key] = env[key]
+        env[key] = value
+
+override(config.setdefault("global_preferences", {}).setdefault("env_vars", {}), "global")
 for profile in config.get("user_profiles", []):
-    env = profile.setdefault("environment", {})
-    env["CONSTELLATION_RAW_PEAK_FALLBACK"] = raw
-    env["CONSTELLATION_RAW_PEAK_THRESHOLD"] = "75"
-    env["PIMAX_LOG"] = "info"
-    env["PIMAX_SESSION_LOG"] = "1"
-destination.write_text(json.dumps(config, indent=2) + "\n")
-print(f"isolated config: {destination}; raw_peak_fallback={raw}; threshold=75")
+    scope = "profile:" + str(profile.get("uuid") or profile.get("name") or "?")
+    override(profile.setdefault("environment", {}), scope)
+
+if not changes:
+    print("envision config: no conflicting capture keys; leaving user config untouched")
+    raise SystemExit(0)
+
+backup = manifest_path.with_name("envision.json.pre-capture")
+backup.write_text(config_path.read_text())
+manifest = {"path": str(config_path), "changes": changes}
+tmp_manifest = manifest_path.with_name(manifest_path.name + f".{os.getpid()}.tmp")
+tmp_manifest.write_text(json.dumps(manifest, indent=2) + "\n")
+os.replace(tmp_manifest, manifest_path)
+
+tmp = config_path.with_name(config_path.name + f".capture-{os.getpid()}.tmp")
+tmp.write_text(json.dumps(config, indent=2) + "\n")
+os.chmod(tmp, config_path.stat().st_mode)
+os.replace(tmp, config_path)
+print(f"envision config: temporarily overriding {sum(len(v) for v in changes.values())} capture keys; "
+      f"original backed up at {backup}")
 PY
-export XDG_CONFIG_HOME="$ISOLATED_CONFIG"
 
 {
     echo "mode=$MODE"
@@ -67,7 +155,8 @@ export XDG_CONFIG_HOME="$ISOLATED_CONFIG"
     echo "session=$SESSION"
     echo "start_ns=$START_NS"
     echo "repo=$REPO"
-    echo "xdg_config_home=$XDG_CONFIG_HOME"
+    echo "xdg_config_home=$SOURCE_CONFIG"
+    echo "envision_config=$ENVISION_CONFIG"
     git -C "$REPO" rev-parse HEAD 2>/dev/null || echo "source_commit=unavailable"
     if command -v pacman >/dev/null 2>&1; then
         pacman -Q p3c-extended 2>/dev/null || echo "package=p3c-extended not installed"
@@ -107,6 +196,8 @@ else
         --max-active-s 8 \
         -- envision-pimax 2>&1 | tee "$SESSION/capture.log"
 fi
+
+restore_envision_config
 
 python3 - "$SESSION" "$START_NS" "$RAW" <<'PY'
 from pathlib import Path

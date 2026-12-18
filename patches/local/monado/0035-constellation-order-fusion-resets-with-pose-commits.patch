@@ -1,0 +1,192 @@
+constellation: order fusion resets with accepted pose commits
+
+0033 serialized final optical commits, but left every fusion reset outside
+pose_commit_mutex. An older camera can therefore pass its reset decision,
+let a newer camera commit and hand its sample to fusion, then requestReset
+and erase that newer window. The older camera finally fails the stale check
+and has no replacement sample, leaving last_known_pose fresh while relation
+history is empty and applications receive no relation.
+
+Serialize each sample-triggered reset with pose_commit_mutex, recheck
+last_known_pose under that order, and refuse the reset if a newer optical
+pose has already committed. Hold the commit lock for the entire reset call.
+Route all five tracker reset sites through the helper; abort stale fast and
+rescue paths when their reset is refused.
+
+Add a deterministic regression that commits and hands off a newer exposure,
+then lets an older path attempt its reset and stale final commit. The older
+path must be refused without changing the newer fusion keyframes.
+
+---
+diff --git a/src/xrt/tracking/constellation/t_constellation_tracker.cpp b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
+index 0fe4425..0e9bc8c 100644
+--- a/src/xrt/tracking/constellation/t_constellation_tracker.cpp
++++ b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
+@@ -4045,6 +4045,46 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+ 	return true;
+ }
+ 
++/*
++ * Fusion resets are triggered from camera workers before the sample that caused them is finalized. An older
++ * exposure can lose the race to a newer camera that has already committed and handed its sample to fusion.
++ * Keeping the stale check, requestReset() and the newer commit's pose_commit_mutex serialized prevents that
++ * old reset from erasing the newer sample and leaving last_known_pose fresh with an empty relation history.
++ */
++bool
++ordered_fusion_reset(ConstellationTracker *tracker,
++                     Device *device,
++                     int64_t sample_timestamp_ns,
++                     timepoint_ns min_sample_ts_ns)
++{
++	if (device->sensor_fusion == nullptr) {
++		return false;
++	}
++	std::lock_guard<std::mutex> pose_commit(device->pose_commit_mutex);
++	int64_t newer_ts_ns = 0;
++	{
++		std::unique_lock<os::Mutex> lock(device->data_lock);
++		if (device->locked_data.last_known_pose.has_value() &&
++		    device->locked_data.last_known_pose->timestamp_ns > sample_timestamp_ns) {
++			newer_ts_ns = device->locked_data.last_known_pose->timestamp_ns;
++		}
++	}
++	if (newer_ts_ns > 0) {
++		static std::atomic<uint64_t> refused[8];
++		const size_t slot = std::min<size_t>((size_t)device->id, 7);
++		const uint64_t n = ++refused[slot];
++		if (n <= 5 || (n & (n - 1)) == 0) {
++			CT_WARN(tracker,
++			        "Refused stale fusion reset #%" PRIu64 " of device %d at ts %" PRIi64
++			        ": a newer optical pose was committed at %" PRIi64,
++			        n, (int)device->id, sample_timestamp_ns, newer_ts_ns);
++		}
++		return false;
++	}
++	device->sensor_fusion->requestReset(min_sample_ts_ns);
++	return true;
++}
++
+ static void
+ accept_pos_drift_recovery(ConstellationTracker *tracker,
+                           Device *device,
+@@ -4083,7 +4123,7 @@ accept_pos_drift_recovery(ConstellationTracker *tracker,
+ 		        hard_reset ? "resetting fusion" : "folding into fusion");
+ 	}
+ 	if (hard_reset && device->sensor_fusion) {
+-		device->sensor_fusion->requestReset(sample_ts_ns - kSameExposureNs);
++		ordered_fusion_reset(tracker, device, sample_ts_ns, sample_ts_ns - kSameExposureNs);
+ 	}
+ }
+ 
+@@ -4651,7 +4691,7 @@ prior_gate_accepts(ConstellationTracker *tracker,
+ 			device->locked_data.last_fusion_reset_ts_ns = sample.timestamp_ns;
+ 		}
+ 		if (device->sensor_fusion) {
+-			device->sensor_fusion->requestReset(sample.timestamp_ns - kSameExposureNs);
++			ordered_fusion_reset(tracker, device, sample.timestamp_ns, sample.timestamp_ns - kSameExposureNs);
+ 		}
+ 		return true;
+ 	}
+@@ -5082,7 +5122,10 @@ Camera::pushPose(CameraSample &camera_sample,
+ 	if (jump_reset_required) {
+ 		// Reset before handleStepComplete so this accepted exposure seeds the new fusion instead of being erased by
+ 		// a late reset.
+-		device->sensor_fusion->requestReset();
++		if (!ordered_fusion_reset(tracker, device, camera_sample.timestamp_ns, 0)) {
++			restore_rejected_blobs();
++			return false;
++		}
+ 	}
+ 
+ 	const bool accepted = this->finalizePose(camera_sample, device_state, device, score, Tcv_cam_device,
+@@ -5733,7 +5776,10 @@ Camera::rescueAcceptBest(CameraSample &sample,
+ 	// All observation checks come before this side effect. The reset still precedes finalizePose(), so the accepted
+ 	// sample seeds the fresh fusion instead of being pushed into the old one and then erased.
+ 	if (reset_fusion_after_validation) {
+-		device->sensor_fusion->requestReset();
++		if (!ordered_fusion_reset(tracker, device, sample.timestamp_ns, 0)) {
++			restore_rejected_blobs();
++			return false;
++		}
+ 	}
+ 
+ 	if (out_final_blobs != nullptr) {
+@@ -5817,7 +5863,9 @@ Camera::rescueDevicePose(CameraSample &sample,
+ 		 * Legacy order. With CONSTELLATION_REJECT_EMPTY_POSE=1 this happens inside rescueAcceptBest(), after its
+ 		 * observation checks, instead of letting an empty candidate clear the prior.
+ 		 */
+-		device->sensor_fusion->requestReset();
++		if (!ordered_fusion_reset(tracker, device, sample.timestamp_ns, 0)) {
++			return false;
++		}
+ 	}
+ 	const bool accepted = this->rescueAcceptBest(sample, device_state, device, *best, reset_after_validation,
+ 	                                              strict_validation, &final_blobs, &final_rms);
+diff --git a/src/xrt/tracking/constellation/t_constellation_tracker_internal.hpp b/src/xrt/tracking/constellation/t_constellation_tracker_internal.hpp
+index e60a0db..f50c7d5 100644
+--- a/src/xrt/tracking/constellation/t_constellation_tracker_internal.hpp
++++ b/src/xrt/tracking/constellation/t_constellation_tracker_internal.hpp
+@@ -654,6 +654,13 @@ public: // Methods
+ bool
+ device_needs_stuck_rescue(Device *device, timepoint_ns timestamp_ns);
+ 
++//! Invalidate or apply a sample-triggered fusion reset without racing a newer optical commit.
++bool
++ordered_fusion_reset(ConstellationTracker *tracker,
++                     Device *device,
++                     int64_t sample_timestamp_ns,
++                     timepoint_ns min_sample_ts_ns);
++
+ // Internal entry points exercised directly by the startup-recovery regression test.
+ bool
+ jump_confirmation_accepts(ConstellationTracker *tracker,
+diff --git a/tests/tests_constellation_recovery.cpp b/tests/tests_constellation_recovery.cpp
+index 10d269a..4dbc866 100644
+--- a/tests/tests_constellation_recovery.cpp
++++ b/tests/tests_constellation_recovery.cpp
+@@ -1431,3 +1431,45 @@ TEST_CASE("A stale solve cannot overwrite a newer accepted pose", "[constellatio
+ 	CHECK_FALSE(old_state.found_pose.has_value());
+ 	CHECK(fixture.device->locked_data.last_known_pose->timestamp_ns == newer_ts);
+ }
++
++TEST_CASE("A stale fusion reset cannot erase a newer committed pose", "[constellation][recovery][ordering]")
++{
++	Fixture fixture(true);
++	const int64_t old_ts = kBaseNs;
++	const int64_t newer_ts = kBaseNs + 40 * kMs;
++	const xrt_pose correct = correct_camera_pose();
++	const xrt_pose world = world_from_camera(correct);
++	fixture.device->locked_data.last_known_pose = DeviceLastPose(world, old_ts - 40 * kMs);
++	push_imu(fixture, old_ts + 38 * kMs);
++
++	// Commit and hand off the newer exposure first. This is the state a second camera can reach while the older
++	// exposure is between its reset decision and requestReset().
++	auto newer = run_push(fixture, newer_ts, correct);
++	REQUIRE(newer.first);
++	complete_fusion_sample(fixture, newer.second);
++	REQUIRE(fixture.device->sensor_fusion->num_keyframes > 0);
++	const uint32_t keyframes_before = fixture.device->sensor_fusion->num_keyframes;
++
++	// The older worker has already passed its entry gate and reaches the ordered reset after the newer commit.
++	// That reset must be refused, and the older commit must still fail its final stale check without changing
++	// the newer fusion window.
++	CameraSample old_sample = make_optical_sample(fixture, old_ts, correct);
++	DeviceState &old_state = *old_sample.getDeviceState(fixture.device->id).value();
++	CHECK_FALSE(ordered_fusion_reset(&fixture.tracker, fixture.device, old_ts, 0));
++	CHECK(fixture.device->sensor_fusion->num_keyframes == keyframes_before);
++	pose_metrics score{};
++	score.matched_blobs = Fixture::kNumLeds;
++	score.matched_leds = Fixture::kNumLeds;
++	score.visible_leds = Fixture::kNumLeds;
++	pose_metrics_blob_match_info matches{};
++	pose_metrics_match_pose_to_blobs(&correct, old_sample.blobs, old_sample.blob_count,
++	                                 &fixture.device->params.led_model, fixture.device->id,
++	                                 old_sample.device_ids_by_distance.data(), &fixture.camera->model, &matches);
++	old_sample.markMatchingBlobs(&fixture.tracker, fixture.device->params.led_model, fixture.device->id, matches);
++	CHECK_FALSE(fixture.camera->finalizePose(old_sample, old_state, fixture.device, score, correct, matches, true,
++	                                         false, "test_stale_reset_finalize"));
++	CHECK_FALSE(old_state.found_pose.has_value());
++	REQUIRE(fixture.device->locked_data.last_known_pose.has_value());
++	CHECK(fixture.device->locked_data.last_known_pose->timestamp_ns == newer_ts);
++	CHECK(fixture.device->sensor_fusion->num_keyframes == keyframes_before);
++}

@@ -1,0 +1,142 @@
+constellation: give ordered fusion resets a timestamp barrier
+
+requestReset() erased queued samples but not samples already pulled into
+the fusion worker's local pending vector. Default min_sample_ts_ns=0 set no
+processing barrier either, so an old pending exposure could recreate a
+keyframe and publish an old solve after reset.
+
+Make ordered_fusion_reset derive the barrier from its triggering sample
+(timestamp - 2 ms) and pass it for every tracker reset site. Drop the
+separate zero-argument reset paths so older pending samples are rejected by
+processCameraSampleLocked while the triggering exposure is still admitted.
+
+Add a deterministic regression that leaves an older sample pending across a
+reset, verifies it cannot open a keyframe, then hands off the triggering
+exposure and verifies the new window is seeded.
+
+---
+diff --git a/src/xrt/tracking/constellation/t_constellation_tracker.cpp b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
+index 0e9bc8c..5d81470 100644
+--- a/src/xrt/tracking/constellation/t_constellation_tracker.cpp
++++ b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
+@@ -4054,8 +4054,7 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+ bool
+ ordered_fusion_reset(ConstellationTracker *tracker,
+                      Device *device,
+-                     int64_t sample_timestamp_ns,
+-                     timepoint_ns min_sample_ts_ns)
++                     int64_t sample_timestamp_ns)
+ {
+ 	if (device->sensor_fusion == nullptr) {
+ 		return false;
+@@ -4081,7 +4080,8 @@ ordered_fusion_reset(ConstellationTracker *tracker,
+ 		}
+ 		return false;
+ 	}
+-	device->sensor_fusion->requestReset(min_sample_ts_ns);
++	constexpr int64_t kSameExposureNs = 2 * U_TIME_1MS_IN_NS;
++	device->sensor_fusion->requestReset(sample_timestamp_ns - kSameExposureNs);
+ 	return true;
+ }
+ 
+@@ -4123,7 +4123,7 @@ accept_pos_drift_recovery(ConstellationTracker *tracker,
+ 		        hard_reset ? "resetting fusion" : "folding into fusion");
+ 	}
+ 	if (hard_reset && device->sensor_fusion) {
+-		ordered_fusion_reset(tracker, device, sample_ts_ns, sample_ts_ns - kSameExposureNs);
++		ordered_fusion_reset(tracker, device, sample_ts_ns);
+ 	}
+ }
+ 
+@@ -4691,7 +4691,7 @@ prior_gate_accepts(ConstellationTracker *tracker,
+ 			device->locked_data.last_fusion_reset_ts_ns = sample.timestamp_ns;
+ 		}
+ 		if (device->sensor_fusion) {
+-			ordered_fusion_reset(tracker, device, sample.timestamp_ns, sample.timestamp_ns - kSameExposureNs);
++			ordered_fusion_reset(tracker, device, sample.timestamp_ns);
+ 		}
+ 		return true;
+ 	}
+@@ -5122,7 +5122,7 @@ Camera::pushPose(CameraSample &camera_sample,
+ 	if (jump_reset_required) {
+ 		// Reset before handleStepComplete so this accepted exposure seeds the new fusion instead of being erased by
+ 		// a late reset.
+-		if (!ordered_fusion_reset(tracker, device, camera_sample.timestamp_ns, 0)) {
++		if (!ordered_fusion_reset(tracker, device, camera_sample.timestamp_ns)) {
+ 			restore_rejected_blobs();
+ 			return false;
+ 		}
+@@ -5776,7 +5776,7 @@ Camera::rescueAcceptBest(CameraSample &sample,
+ 	// All observation checks come before this side effect. The reset still precedes finalizePose(), so the accepted
+ 	// sample seeds the fresh fusion instead of being pushed into the old one and then erased.
+ 	if (reset_fusion_after_validation) {
+-		if (!ordered_fusion_reset(tracker, device, sample.timestamp_ns, 0)) {
++		if (!ordered_fusion_reset(tracker, device, sample.timestamp_ns)) {
+ 			restore_rejected_blobs();
+ 			return false;
+ 		}
+@@ -5863,7 +5863,7 @@ Camera::rescueDevicePose(CameraSample &sample,
+ 		 * Legacy order. With CONSTELLATION_REJECT_EMPTY_POSE=1 this happens inside rescueAcceptBest(), after its
+ 		 * observation checks, instead of letting an empty candidate clear the prior.
+ 		 */
+-		if (!ordered_fusion_reset(tracker, device, sample.timestamp_ns, 0)) {
++		if (!ordered_fusion_reset(tracker, device, sample.timestamp_ns)) {
+ 			return false;
+ 		}
+ 	}
+diff --git a/src/xrt/tracking/constellation/t_constellation_tracker_internal.hpp b/src/xrt/tracking/constellation/t_constellation_tracker_internal.hpp
+index f50c7d5..a837332 100644
+--- a/src/xrt/tracking/constellation/t_constellation_tracker_internal.hpp
++++ b/src/xrt/tracking/constellation/t_constellation_tracker_internal.hpp
+@@ -658,8 +658,7 @@ device_needs_stuck_rescue(Device *device, timepoint_ns timestamp_ns);
+ bool
+ ordered_fusion_reset(ConstellationTracker *tracker,
+                      Device *device,
+-                     int64_t sample_timestamp_ns,
+-                     timepoint_ns min_sample_ts_ns);
++                     int64_t sample_timestamp_ns);
+ 
+ // Internal entry points exercised directly by the startup-recovery regression test.
+ bool
+diff --git a/tests/tests_constellation_recovery.cpp b/tests/tests_constellation_recovery.cpp
+index acca6a6..84c1e37 100644
+--- a/tests/tests_constellation_recovery.cpp
++++ b/tests/tests_constellation_recovery.cpp
+@@ -1489,7 +1489,7 @@ TEST_CASE("A stale fusion reset cannot erase a newer committed pose", "[constell
+ 	// the newer fusion window.
+ 	CameraSample old_sample = make_optical_sample(fixture, old_ts, correct);
+ 	DeviceState &old_state = *old_sample.getDeviceState(fixture.device->id).value();
+-	CHECK_FALSE(ordered_fusion_reset(&fixture.tracker, fixture.device, old_ts, 0));
++	CHECK_FALSE(ordered_fusion_reset(&fixture.tracker, fixture.device, old_ts));
+ 	CHECK(fixture.device->sensor_fusion->num_keyframes == keyframes_before);
+ 	pose_metrics score{};
+ 	score.matched_blobs = Fixture::kNumLeds;
+@@ -1507,3 +1507,28 @@ TEST_CASE("A stale fusion reset cannot erase a newer committed pose", "[constell
+ 	CHECK(fixture.device->locked_data.last_known_pose->timestamp_ns == newer_ts);
+ 	CHECK(fixture.device->sensor_fusion->num_keyframes == keyframes_before);
+ }
++
++TEST_CASE("An ordered fusion reset rejects pending exposures older than its triggering sample",
++          "[constellation][recovery][ordering]")
++{
++	Fixture fixture(true);
++	const xrt_pose correct = correct_camera_pose();
++	const int64_t old_ts = kBaseNs;
++	const int64_t current_ts = old_ts + 80 * kMs;
++	fixture.device->locked_data.last_known_pose = DeviceLastPose(world_from_camera(correct), old_ts - 40 * kMs);
++	push_imu(fixture, old_ts - 2 * kMs);
++
++	// Finalize the older exposure but leave its handoff pending in the fusion worker.
++	auto old = run_push(fixture, old_ts, correct);
++	REQUIRE(old.first);
++	REQUIRE(ordered_fusion_reset(&fixture.tracker, fixture.device, current_ts));
++	complete_fusion_sample(fixture, old.second);
++	CHECK(fixture.device->sensor_fusion->num_keyframes == 0);
++
++	// The exposure that triggered the reset is still admitted and seeds the new window.
++	push_imu(fixture, current_ts - 2 * kMs);
++	auto current = run_push(fixture, current_ts, correct);
++	REQUIRE(current.first);
++	complete_fusion_sample(fixture, current.second);
++	CHECK(fixture.device->sensor_fusion->num_keyframes > 0);
++}

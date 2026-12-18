@@ -385,6 +385,15 @@ single-purpose, troubleshooting-free counterparts under
 
 ---
 
+## Fusion reset ordering and fresh-recovery coast state (local `monado/0035`–`0037`, 2026-12-18)
+
+* **Reset/commit race (`0035`):** `0033` serialized final commits but left all fusion resets outside `pose_commit_mutex`. An older camera could pass its reset decision, let a newer camera commit and hand its sample to fusion, then reset and erase that window before failing its own stale check. The new `ordered_fusion_reset` helper holds the commit lock across stale recheck and reset, cancels a reset once a newer pose committed, and all five tracker reset sites use it. The deterministic regression fails before the fix with `num_keyframes 0 != 1` on the legacy rescue path and preserves the newer window after the fix.
+* **Reset timestamp barrier (`0037`):** default zero-boundary resets did not cover samples already pulled into the fusion worker's local pending vector. The helper now derives `sample_timestamp - 2 ms` as the processing barrier, rejects older pending samples while admitting the triggering exposure, and removes zero-boundary call sites. A dedicated regression verifies the old pending exposure opens no keyframe and the current exposure seeds the new window.
+* **First fresh relation (`0036`):** the fresh optical branch cleared `coast_bounded` only after computing `trusted`, so a retained bounded-coast reckon could emit one untracked first relation and repeat it if IMU stopped. Coast fields now clear before classification. The pre-fix regression observes tracked bits `0` instead of `0x24`; after the fix it is tracked with all coast state clear.
+* **Verification:** SHA-256 `8169560bbac0aa87eb12ae546d526a95b6f19bda4a2295881b4b209b99ccc5d6` (`0035`), `8dc309da13b7858a8fce27f6e8787e204f136fc8ee96181996406e8feecafceb` (`0036`), `4813ea4a1890bed1cc476e1d23b51e26b89c2c980b674dbcd14139a47e82206d` (`0037`). Chain recovery passes **28 cases / 203 assertions**, CTest `constellation|clock|inertial` **8/8**, and patches `0034–0037` apply in order on clean `0033`, matching all 51 patched files. No full build, replay rerun or real-headset A/B.
+
+---
+
 ## Controller output-validity diagnostics (local `monado/0034`, 2026-12-18)
 
 * **Evidence boundary:** the 16:09 package-158 session retains all three static devices and both controller roles through normal shutdown. During the final Beat Saber segment the throttled `Prior drift` reports continue, with report-visible last-fix ages up to 0.24 s (device 0) and 0.44 s (device 1); these are not per-frame upper bounds. Optical commit timestamps and fusion history publication are separate, and the log contains no application-query relation flags, so it cannot prove or exclude a transient output-validity gap.

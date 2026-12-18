@@ -1,0 +1,96 @@
+constellation: clear coast bounds before classifying fresh optical recovery
+
+When an optical solve is fresh but the previous reckoner could not be
+refreshed, integrateToTimestampHistory computed trusted with the old
+coast_bounded state and only cleared it afterward. The first IMU relation
+after recovery therefore retained POSITION_TRACKED=0 and omitted linear
+velocity validity; if IMU samples stopped at that point, history prediction
+kept repeating that untracked relation.
+
+Clear the stale anchor, coast limit, damping and bounded-coast flag before
+trusted is evaluated whenever the sample is inside the fresh optical window.
+Do not change stale-window damping or grace behavior.
+
+Add a deterministic regression with a fresh solve, a retained bounded-coast
+reckon and one IMU sample. Before the fix the first relation has tracked bits
+0 instead of 0x24; after the fix it is tracked and all coast state is clear.
+
+---
+diff --git a/src/xrt/tracking/constellation/optimizer/sensor_fusion.cpp b/src/xrt/tracking/constellation/optimizer/sensor_fusion.cpp
+index f8f7f91..af36093 100644
+--- a/src/xrt/tracking/constellation/optimizer/sensor_fusion.cpp
++++ b/src/xrt/tracking/constellation/optimizer/sensor_fusion.cpp
+@@ -1557,8 +1557,15 @@ integrateToTimestampHistory(const xrt_vec3_f64 &world_gravity,
+ 	for (const auto &sample : imu_samples) {
+ 		const double since_optical_s = time_ns_to_s(sample.timestamp_ns - optical_ns);
+ 		const bool stale = since_optical_s > max_reckon_s;
++		if (!stale) {
++			inout_solve.stale_anchor.reset();
++			inout_solve.stale_coast_limit_m.reset();
++			inout_solve.stale_damp_s.reset();
++			inout_solve.coast_bounded = false;
++		}
+ 		// The pose stays "tracked" for a grace window past the hold, and is dropped as soon as the damped coast hits
+-		// its bound: at that point it is a guess, not an extrapolation of a believed pose.
++		// its bound: at that point it is a guess, not an extrapolation of a believed pose. Clear bounded-coast state
++		// before this first fresh sample is classified so a recovered optical fix cannot emit a stale untracked frame.
+ 		bool trusted = have_optical_fix && since_optical_s <= max_reckon_s + tracked_grace_s &&
+ 		               !inout_solve.coast_bounded;
+ 		const double dt = time_ns_to_s(sample.timestamp_ns - pose_ns);
+@@ -1633,11 +1640,6 @@ integrateToTimestampHistory(const xrt_vec3_f64 &world_gravity,
+ 					}
+ 				}
+ 			}
+-		} else {
+-			inout_solve.stale_anchor.reset();
+-			inout_solve.stale_coast_limit_m.reset();
+-			inout_solve.stale_damp_s.reset();
+-			inout_solve.coast_bounded = false;
+ 		}
+ 
+ 		xrt_space_relation relation = {
+diff --git a/tests/tests_constellation_recovery.cpp b/tests/tests_constellation_recovery.cpp
+index 4dbc866..acca6a6 100644
+--- a/tests/tests_constellation_recovery.cpp
++++ b/tests/tests_constellation_recovery.cpp
+@@ -1286,6 +1286,40 @@ TEST_CASE("Stale dead reckon keeps a moving hand tracked through a visual dropou
+ 	CHECK((relation.relation_flags & XRT_SPACE_RELATION_POSITION_TRACKED_BIT) == 0);
+ }
+ 
++TEST_CASE("A fresh optical fix clears coast bounds before its first IMU relation",
++          "[constellation][recovery][dead-reckon]")
++{
++	using optimizer::sensor_fusion::DeviceSolveState;
++	using optimizer::sensor_fusion::SensorFusion;
++	Fixture fixture;
++	SensorFusion &fusion = *fixture.device->sensor_fusion;
++	DeviceSolveState solve{};
++	solve.time_ns = kBaseNs;
++	solve.Tcv_world_device = {0.0, 0.0, 0.0};
++	solve.Qcv_world_device = XRT_QUAT_IDENTITY;
++	solve.stale_anchor = xrt_vec3_f64{0.1, 0.0, 0.0};
++	solve.stale_coast_limit_m = 0.05;
++	solve.stale_damp_s = 0.05;
++	solve.coast_bounded = true;
++	fusion.device.latest_solve = solve;
++	fusion.device.latest_imu_reckon = solve;
++
++	// A new optical solve is already fresh, but the previous reckon could not be refreshed (for example because
++	// IMU collection was lapped). Its first relation must not keep the old bounded-coast flags.
++	xrt_imu_sample sample{};
++	sample.timestamp_ns = kBaseNs + 2 * kMs;
++	fusion.pushImuSample(sample);
++	xrt_space_relation relation = XRT_SPACE_RELATION_ZERO;
++	fusion.getTrackedPose(sample.timestamp_ns, relation);
++	constexpr auto tracked_bits = XRT_SPACE_RELATION_POSITION_TRACKED_BIT |
++	                              XRT_SPACE_RELATION_LINEAR_VELOCITY_VALID_BIT;
++	CHECK((relation.relation_flags & tracked_bits) == tracked_bits);
++	CHECK_FALSE(fusion.device.latest_imu_reckon->coast_bounded);
++	CHECK_FALSE(fusion.device.latest_imu_reckon->stale_anchor.has_value());
++	CHECK_FALSE(fusion.device.latest_imu_reckon->stale_coast_limit_m.has_value());
++	CHECK_FALSE(fusion.device.latest_imu_reckon->stale_damp_s.has_value());
++}
++
+ TEST_CASE("Startup recovery: a jump accepted on an untrusted prior resets the stale fusion window",
+           "[constellation][recovery][imu][end_to_end]")
+ {

@@ -389,7 +389,7 @@ single-purpose, troubleshooting-free counterparts under
 
 * **19:38 package-166 validation:** all nine PoseFilter pending holds released in 25.0–33.4 ms (down from 200–333 ms at 165), proving the 0042 timer fix. Output flags remained Live/0x3f, but nine raw jumps and ten filtered anomalies remained; releases reached 953 mm / 98°, one preceded by a 43 cm position drift recovery.
 * **Filter change:** after confirmation, advance output toward the live raw pose at ≤10 m/s and ≤1200°/s with quaternion slerp, rather than seeding to the far pose in one frame. Continue following a moving raw target, zero the smoothing velocities while correcting, and resume normal One-Euro smoothing once within the existing snap thresholds. Confirmation, return-cancel and stale expiry are unchanged.
-* **Verification:** PoseFilter tests **10/10** (bounded first step, multi-frame convergence, dedicated 1 m recovery), controller tests **5/5**, patches `0034–0043` match 51 files on clean `0033`; package 167 carries `0033`–`0043`. Real-headset validation pending.
+* **Verification and acceptance:** PoseFilter tests **10/10** (bounded first step, multi-frame convergence, dedicated 1 m recovery), controller tests **5/5**, patches `0034–0043` match 51 files on clean `0033`; package 167 carries `0033`–`0043`. The 20:05 package-167 session logged 12 holds all released in 25.0–33.3 ms with `correction=rate_limited`; output stayed Live/0x3f except the startup frame; significant filtered anomalies fell from 10 (max 953 mm/98°) to 6, all below 200 mm with 45–55° rotations. User confirmed “验收”.
 
 ---
 

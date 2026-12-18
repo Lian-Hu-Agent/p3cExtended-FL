@@ -1,0 +1,247 @@
+pimax: rate-limit confirmed controller pose corrections
+
+Package-166 bounded the jump confirmation window to 25-33 ms, but the
+confirmed far pose was still copied into the output in one frame. The
+19:38 log retained nine raw fusion jumps and ten filtered anomalies, with
+releases up to 953 mm / 98 deg (one preceded by a 43 cm position drift
+recovery). That can still look like a brief teleport or disappearance.
+
+After the confirmation deadline, enter a correction state that advances the
+output toward the live raw pose at no more than 10 m/s and 1200 deg/s using
+quaternion slerp for orientation. Zero the smoothing velocities while in
+this state, keep following the moving raw target, and resume normal One-Euro
+smoothing once within the existing snap thresholds. Tracker/fusion and the
+20 ms confirmation/return-cancel/stale-expiry behavior are unchanged.
+
+Update tests to assert the first correction step is rate-limited and that
+several frames are required to converge, and add a dedicated 1 m recovery
+regression. PoseFilter tests 10, controller tests 5.
+
+---
+diff --git a/src/xrt/drivers/pimax_p3c/src/device/constellation/slot/pose.rs b/src/xrt/drivers/pimax_p3c/src/device/constellation/slot/pose.rs
+index de5bd02..f9ab689 100644
+--- a/src/xrt/drivers/pimax_p3c/src/device/constellation/slot/pose.rs
++++ b/src/xrt/drivers/pimax_p3c/src/device/constellation/slot/pose.rs
+@@ -18,6 +18,8 @@ const SNAP_POS_M: f64 = 0.20;
+ const SNAP_ROT_RAD: f64 = 1.0;
+ const JUMP_CONFIRM_NS: i64 = 20_000_000;
+ const JUMP_PENDING_MAX_NS: i64 = 250_000_000;
++const CORRECTION_MAX_SPEED_M_S: f64 = 10.0;
++const CORRECTION_MAX_RATE_DEG_S: f64 = 1200.0;
+ 
+ fn smoothing_enabled() -> bool {
+     crate::live::get_str(SMOOTHING_ENV)
+@@ -48,6 +50,7 @@ pub(super) struct PoseFilter {
+     rot_vel: [f64; 3],
+     pending: bool,
+     pending_since_ns: i64,
++    correcting: bool,
+     hand: Option<Hand>,
+     last_raw_ts_ns: i64,
+     last_raw_pos: [f64; 3],
+@@ -113,6 +116,67 @@ impl PoseFilter {
+         self.rot_vel = [0.0; 3];
+         self.pending = false;
+         self.pending_since_ns = 0;
++        self.correcting = false;
++    }
++
++    fn slerp_quat(a: [f64; 4], b: [f64; 4], t: f64) -> [f64; 4] {
++        let mut dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
++        let mut bb = b;
++        if dot < 0.0 {
++            dot = -dot;
++            bb = [-b[0], -b[1], -b[2], -b[3]];
++        }
++        dot = dot.clamp(-1.0, 1.0);
++        if dot > 0.9995 {
++            return normalize_quat([
++                a[0] + t * (bb[0] - a[0]),
++                a[1] + t * (bb[1] - a[1]),
++                a[2] + t * (bb[2] - a[2]),
++                a[3] + t * (bb[3] - a[3]),
++            ])
++            .unwrap_or(a);
++        }
++        let theta = dot.acos();
++        let sin_theta = theta.sin();
++        let wa = ((1.0 - t) * theta).sin() / sin_theta;
++        let wb = (t * theta).sin() / sin_theta;
++        normalize_quat([
++            wa * a[0] + wb * bb[0],
++            wa * a[1] + wb * bb[1],
++            wa * a[2] + wb * bb[2],
++            wa * a[3] + wb * bb[3],
++        ])
++        .unwrap_or(a)
++    }
++
++    fn advance_correction(&mut self, raw_pos: [f64; 3], raw_rot: [f64; 4], dt: f64) {
++        let dx = raw_pos[0] - self.pos[0];
++        let dy = raw_pos[1] - self.pos[1];
++        let dz = raw_pos[2] - self.pos[2];
++        let dist = (dx * dx + dy * dy + dz * dz).sqrt();
++        let step = (CORRECTION_MAX_SPEED_M_S * dt).min(dist);
++        if dist > 1e-12 {
++            self.pos[0] += dx * step / dist;
++            self.pos[1] += dy * step / dist;
++            self.pos[2] += dz * step / dist;
++        }
++        let mut dot = self.rot[0] * raw_rot[0]
++            + self.rot[1] * raw_rot[1]
++            + self.rot[2] * raw_rot[2]
++            + self.rot[3] * raw_rot[3];
++        let mut target = raw_rot;
++        if dot < 0.0 {
++            dot = -dot;
++            target = [-raw_rot[0], -raw_rot[1], -raw_rot[2], -raw_rot[3]];
++        }
++        let angle = 2.0 * dot.clamp(-1.0, 1.0).acos();
++        let max_step = (CORRECTION_MAX_RATE_DEG_S * std::f64::consts::PI / 180.0) * dt;
++        if angle > 1e-9 {
++            let frac = (max_step / angle).min(1.0);
++            self.rot = Self::slerp_quat(self.rot, target, frac);
++        }
++        self.pos_vel = [0.0; 3];
++        self.rot_vel = [0.0; 3];
+     }
+ 
+     fn write_pose(rel: &mut xrt_space_relation, pos: [f64; 3], rot: [f64; 4]) {
+@@ -191,19 +255,29 @@ impl PoseFilter {
+             return rel;
+         }
+         if dist > SNAP_POS_M || theta > SNAP_ROT_RAD {
++            if self.correcting {
++                self.advance_correction(raw_pos, raw_rot, dt);
++                self.last_ts_ns = when_ns;
++                Self::write_pose(&mut rel, self.pos, self.rot);
++                return rel;
++            }
+             // Expire a stale pending jump before reusing its timestamp.
+             if self.pending && when_ns.saturating_sub(self.pending_since_ns) > JUMP_PENDING_MAX_NS {
+                 self.pending = false;
+             }
+             if self.pending && when_ns.saturating_sub(self.pending_since_ns) >= JUMP_CONFIRM_NS {
+                 warn!(
+-                    "PoseFilter {} raw jump released at ts {}: pending_ms={:.1} moved_mm={:.1} angle_deg={:.2} raw_pos=({:.4},{:.4},{:.4}) raw_quat=({:.4},{:.4},{:.4},{:.4})",
++                    "PoseFilter {} raw jump released at ts {}: pending_ms={:.1} moved_mm={:.1} angle_deg={:.2} raw_pos=({:.4},{:.4},{:.4}) raw_quat=({:.4},{:.4},{:.4},{:.4}) correction=rate_limited",
+                     self.hand_name(), when_ns,
+                     when_ns.saturating_sub(self.pending_since_ns) as f64 * 1e-6, dist * 1000.0,
+                     theta.to_degrees(), raw_pos[0], raw_pos[1], raw_pos[2], raw_rot[0], raw_rot[1], raw_rot[2],
+                     raw_rot[3]
+                 );
+-                self.seed(when_ns, raw_pos, raw_rot);
++                self.pending = false;
++                self.correcting = true;
++                self.advance_correction(raw_pos, raw_rot, dt);
++                self.last_ts_ns = when_ns;
++                Self::write_pose(&mut rel, self.pos, self.rot);
+                 return rel;
+             }
+             if !self.pending {
+@@ -238,6 +312,7 @@ impl PoseFilter {
+             );
+         }
+         self.pending = false;
++        self.correcting = false;
+ 
+         let a_d = one_euro_alpha(D_CUTOFF_HZ, dt);
+         let vx = dx / dt;
+@@ -370,6 +445,19 @@ mod tests {
+         }
+     }
+ 
++    fn settle_position(f: &mut PoseFilter, mut when_ns: i64, dt_ns: i64, x: f32) -> f32 {
++        let mut out_x = f32::NAN;
++        for _ in 0..20 {
++            when_ns += dt_ns;
++            let out = f.filter(when_ns, make_rel(x, 0.0, 0.0, [0.0, 0.0, 0.0, 1.0]));
++            out_x = out.pose.position.x;
++            if (out_x - x).abs() < 1e-5 {
++                break;
++            }
++        }
++        out_x
++    }
++
+     #[test]
+     fn stationary_jitter_is_heavily_attenuated() {
+         let mut f = PoseFilter::default();
+@@ -419,8 +507,10 @@ mod tests {
+         assert!((held.pose.position.x - 0.0).abs() < 1e-6);
+         let still_held = f.filter(22_222_222, make_rel(0.30, 0.0, 0.0, [0.0, 0.0, 0.0, 1.0]));
+         assert!((still_held.pose.position.x - 0.0).abs() < 1e-6);
+-        let snapped = f.filter(33_333_333, make_rel(0.30, 0.0, 0.0, [0.0, 0.0, 0.0, 1.0]));
+-        assert!((snapped.pose.position.x - 0.30).abs() < 1e-6);
++        let released = f.filter(33_333_333, make_rel(0.30, 0.0, 0.0, [0.0, 0.0, 0.0, 1.0]));
++        let first_step = released.pose.position.x;
++        assert!(first_step > 0.05 && first_step < 0.25, "first step {first_step}");
++        assert!((settle_position(&mut f, 33_333_333, 11_111_111, 0.30) - 0.30).abs() < 1e-5);
+     }
+ 
+     #[test]
+@@ -434,7 +524,34 @@ mod tests {
+         // At 22.2 ms the far pose has persisted past the 20 ms window even though it moved faster than
+         // the old 5 cm agreement threshold. Fast swings must be followed instead of freezing until they stop.
+         let released = f.filter(33_333_333, make_rel(0.39, 0.0, 0.0, [0.0, 0.0, 0.0, 1.0]));
+-        assert!((released.pose.position.x - 0.39).abs() < 1e-6);
++        assert!(released.pose.position.x > 0.05 && released.pose.position.x < 0.35);
++        assert!((settle_position(&mut f, 33_333_333, 11_111_111, 0.39) - 0.39).abs() < 1e-5);
++    }
++
++    #[test]
++    fn confirmed_large_jump_smooths_at_bounded_speed() {
++        let mut f = PoseFilter::default();
++        f.filter(0, make_rel(0.0, 0.0, 0.0, [0.0, 0.0, 0.0, 1.0]));
++        f.filter(11_111_111, make_rel(1.0, 0.0, 0.0, [0.0, 0.0, 0.0, 1.0]));
++        let held = f.filter(22_222_222, make_rel(1.0, 0.0, 0.0, [0.0, 0.0, 0.0, 1.0]));
++        assert!(held.pose.position.x.abs() < 1e-6);
++        let released = f.filter(33_333_333, make_rel(1.0, 0.0, 0.0, [0.0, 0.0, 0.0, 1.0]));
++        let first = released.pose.position.x as f64;
++        // 10 m/s for an 11.11 ms step is 0.111 m; a 1 m recovery must not land in one frame.
++        assert!(first > 0.10 && first <= 0.112, "first correction step {first}");
++        let mut previous = first;
++        let mut ts = 33_333_333;
++        for _ in 0..20 {
++            ts += 11_111_111;
++            let out = f.filter(ts, make_rel(1.0, 0.0, 0.0, [0.0, 0.0, 0.0, 1.0]));
++            let x = out.pose.position.x as f64;
++            assert!(x >= previous - 1e-6, "correction moved backwards: {previous} -> {x}");
++            previous = x;
++            if (x - 1.0).abs() < 1e-4 {
++                break;
++            }
++        }
++        assert!((previous - 1.0).abs() < 1e-4, "did not converge: {previous}");
+     }
+ 
+     #[test]
+@@ -466,7 +583,8 @@ mod tests {
+             1_022_222_222,
+             make_rel(0.84, 0.0, 0.0, [0.0, 0.0, 0.0, 1.0]),
+         );
+-        assert!((accepted.pose.position.x - 0.84).abs() < 1e-6);
++        assert!(accepted.pose.position.x > 0.05 && accepted.pose.position.x < 0.80);
++        assert!((settle_position(&mut f, 1_022_222_222, 11_111_111, 0.84) - 0.84).abs() < 1e-5);
+     }
+ 
+     #[test]
+@@ -478,7 +596,8 @@ mod tests {
+         let held = f.filter(22_222_222, make_rel(0.64, 0.0, 0.0, [0.0, 0.0, 0.0, 1.0]));
+         assert!(held.pose.position.x.abs() < 1e-6);
+         let accepted = f.filter(44_444_444, make_rel(0.64, 0.0, 0.0, [0.0, 0.0, 0.0, 1.0]));
+-        assert!((accepted.pose.position.x - 0.64).abs() < 1e-6);
++        assert!(accepted.pose.position.x > 0.05 && accepted.pose.position.x < 0.60);
++        assert!((settle_position(&mut f, 44_444_444, 11_111_111, 0.64) - 0.64).abs() < 1e-5);
+     }
+ 
+     #[test]
+@@ -495,6 +614,7 @@ mod tests {
+             1_022_222_222,
+             make_rel(0.69, 0.0, 0.0, [0.0, 0.0, 0.0, 1.0]),
+         );
+-        assert!((accepted.pose.position.x - 0.69).abs() < 1e-6);
++        assert!(accepted.pose.position.x > 0.05 && accepted.pose.position.x < 0.65);
++        assert!((settle_position(&mut f, 1_022_222_222, 11_111_111, 0.69) - 0.69).abs() < 1e-5);
+     }
+ }

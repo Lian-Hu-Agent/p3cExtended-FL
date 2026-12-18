@@ -385,6 +385,14 @@ single-purpose, troubleshooting-free counterparts under
 
 ---
 
+## Rate-limited confirmed-pose correction (local `monado/0043`, 2026-12-18)
+
+* **19:38 package-166 validation:** all nine PoseFilter pending holds released in 25.0–33.4 ms (down from 200–333 ms at 165), proving the 0042 timer fix. Output flags remained Live/0x3f, but nine raw jumps and ten filtered anomalies remained; releases reached 953 mm / 98°, one preceded by a 43 cm position drift recovery.
+* **Filter change:** after confirmation, advance output toward the live raw pose at ≤10 m/s and ≤1200°/s with quaternion slerp, rather than seeding to the far pose in one frame. Continue following a moving raw target, zero the smoothing velocities while correcting, and resume normal One-Euro smoothing once within the existing snap thresholds. Confirmation, return-cancel and stale expiry are unchanged.
+* **Verification:** PoseFilter tests **10/10** (bounded first step, multi-frame convergence, dedicated 1 m recovery), controller tests **5/5**, patches `0034–0043` match 51 files on clean `0033`; package 167 carries `0033`–`0043`. Real-headset validation pending.
+
+---
+
 ## Bounded jump confirmation during motion (local `monado/0042`, 2026-12-18)
 
 * **19:21 package-165 session:** PoseFilter raw logs proved that raw fusion jumped before filtering (e.g. right 583 mm and 603 mm in 8 ms), immediately after `Position drift recovery` messages on device 1 reporting `1 deg / 48 cm` and `3 deg / 46 cm` folded into fusion. The raw pose then continued moving for 200–275 ms while PoseFilter repeatedly reset its 20 ms confirmation timer on each >5 cm/8.6° change, freezing output until motion stopped; two other pending jumps were cancelled after the hand returned. This is the direct mechanism for a brief visible disappearance/snap while flags stay valid.

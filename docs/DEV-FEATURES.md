@@ -5,6 +5,8 @@ Overview of **recently landed features** alongside **planned features not yet im
 ---
 
 ## 1. Recently Landed
+- **Rate-limited confirmed-pose correction (local `monado/0043`)**:
+  - Package-166 removed the 200–333 ms freeze (all pending holds released in 25–33 ms) but still copied confirmed far poses in one frame, leaving ten filtered anomalies (up to 953 mm / 98°). `0043` follows the live raw pose at ≤10 m/s and ≤1200°/s with quaternion slerp after confirmation, resumes normal smoothing within snap thresholds, and keeps confirmation/return-cancel/stale-expiry behavior. PoseFilter tests **10/10**, controller **5/5**; package 167 carries `0033`–`0043`.
 - **Bounded jump confirmation during motion (local `monado/0042`)**:
   - Package-165 logs showed raw fusion jumping after 46–48 cm position recoveries folded into fusion, then continuing to move while PoseFilter restarted its 20 ms confirmation timer on every >5 cm/8.6° raw change. Output remained frozen for 200–333 ms and sometimes cancelled after the hand returned. `0042` keeps the first far-pose timestamp and releases the current raw pose after 20 ms of sustained farness, while a return near the old pose still cancels and stale pending state still expires after 250 ms. PoseFilter tests **9/9**, controller tests **5/5**; package 166 carries `0033`–`0042`.
 - **Raw pose and jump-filter diagnostics (local `monado/0041`)**:
@@ -85,7 +87,7 @@ Overview of **recently landed features** alongside **planned features not yet im
   - Transient HID read errors no longer terminate the HMD/controller status threads. Retry waits 10 ms, logs at a bounded rate and reports recovery when reads succeed.
   - Controller buttons, stick, trigger and battery state are published even when IMU timestamp conversion is unavailable. Clean full-chain Rust 49/49 and shared-tree Rust 45/45 pass; fixed internal behavior, with no environment variable or Lab item.
 - **Pinned GitLab fork baselines plus local patch series**:
-  - `scripts/install.sh` checks out the fork commits recorded in `sources.lock`, then applies `patches/local/basalt/0001`, `patches/local/monado/0001–0042`, and `patches/local/envision/0001–0003` in filename order on managed `local-patches` branches. The local patch queues were **not** replaced by the forks; both layers are required to reconstruct the tested trees.
+  - `scripts/install.sh` checks out the fork commits recorded in `sources.lock`, then applies `patches/local/basalt/0001`, `patches/local/monado/0001–0043`, and `patches/local/envision/0001–0003` in filename order on managed `local-patches` branches. The local patch queues were **not** replaced by the forks; both layers are required to reconstruct the tested trees.
 - **Smart Smoothing Stage 1 (`XRT_SMART_SMOOTHING`)**:
   - Generic half-rate ATW reprojection pacer (`Off`, `Auto` with 6-frame engage / 45-frame disengage hysteresis, and `Always On (Half-Rate)` e.g. 45→90 Hz, 36→72 Hz, 60→120 Hz). Controls live in Envision's **Debug** tab.
   - Phase-locked `predict_display_time` stepping so intermediate ATW vsyncs never slip cadence.

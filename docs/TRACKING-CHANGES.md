@@ -394,6 +394,14 @@ single-purpose, troubleshooting-free counterparts under
 
 ---
 
+## Fast-rotation extension of full dead reckoning (local `monado/0047`)
+
+* **Evidence:** the 2026-12-19 fast-swing capture (`live-ab-20261219-100539-on`, package 168, Beat Saber) showed 31 raw jump holds; 29 of them had a matching-device `traceDropouts` record within 500 ms (typically 240/480 ms). After correcting the replay IMU time base (the capture's `imu.csv` already includes the driver's runtime per-hand offset), the IMU prediction RMS was 26.84 mm / 2.44°. Extending full accelerometer integration from 0.2 s to 0.5 s for all losses reduced position RMS to 25.43 mm and >10 cm errors from 45 to 26, but made stationary old captures worse.
+* **Change:** keep the base window for slow hands; once per stale interval, if the calibrated gyro rate at the end of the base window is at least 0.1 rad/s, extend the full-IMU window to 0.5 s. The decision is captured once and cleared by a fresh sample. `CONSTELLATION_DEAD_RECKON_FAST_S` and `CONSTELLATION_DEAD_RECKON_FAST_GYRO_RAD_S` override the two values; a fast window not greater than the base window disables the extension. Accepted gating and output filtering are unchanged.
+* **Verification:** recovery **35 cases / 250 assertions** (new fast-rotation and state-clearing checks); CTest `constellation|clock|inertial` **8/8**; the clean `0001–0046` chain accepts `0047` and matches the tested files. New capture: accepted rows and output flags unchanged, position RMS 26.84→25.43 mm, >10 cm 45→26, rotation unchanged; old captures unchanged or neutral (stationary `101259-off` unchanged; `101406-off` 375.79→375.77 mm). No full build, package or real-headset validation yet.
+
+---
+
 ## Uncorroborated first-seed fallback lockout (local `monado/0045`)
 
 * **Symptom:** the 2026-12-18 22:20 log has device 1 (right controller) with no usable optical track for the whole 88.5 s session. Output is `NoRelation/0x0` until 61.66 s, then one wrong `Live/0x3f` pose flies to about 4.5 m and later nearly all `Live/0x1b` (no `POSITION_TRACKED`) poses sit around 2.15 m. Device 1 has `prior present 0` at least through 47.1 s while its accepted solves disagree with the seed by 100–175°, and `No rescue candidate` repeats.

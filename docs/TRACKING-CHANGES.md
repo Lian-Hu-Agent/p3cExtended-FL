@@ -411,6 +411,15 @@ single-purpose, troubleshooting-free counterparts under
 
 ---
 
+## Gravity-referenced SLAM watchdog stationarity (local `monado/0049`)
+
+* **Symptom:** the 2026-12-19 13:13 session log (82.3 min of controller traces) contains one headset anomaly: `SLAM runaway detected (position drift while IMU stationary)` at 70.8 min, followed by `SqrtKeypointVioEstimator restarted` and `SLAM re-anchored after reset #1 at pos=[0.25, 0.18, -0.05]`. Immediately before it, both controllers' world positions (the constellation tracker's origin is the SLAM headset pose) moved together ~0.185 m (left) / ~0.211 m (right) in 1.008 s, with common-mode displacement ~0.198 m and peak common speed 0.323 m/s. The reset/re-anchor and Basalt restart produced the visible small headset jump.
+* **Cause:** `watchdog_imu_is_still` tested `fabs(|a| - g) > 0.45` per sample. Horizontal linear acceleration changes that norm only quadratically (`sqrt(g²+a²)-g`: 1 m/s² gives about 0.05 m/s²), so a slow head/body translation with small rotation passed the "IMU stationary" test and accumulated past the 0.20 m / 0.35 m/s drift thresholds. The same norm-only check cannot see any horizontal translation below several m/s².
+* **Fix:** add `t_slam_linear_acceleration` to `t_tracking.h` (rotate the calibrated IMU-frame accelerometer sample into the world frame using the current anchored pose orientation and add the existing world gravity correction), and make `watchdog_imu_is_still` average that gravity-removed linear acceleration over the 150 ms window, rejecting stationarity above 0.30 m/s². Vertical and horizontal accelerations are now treated symmetrically; the 150 ms window mean on the 2026-12-17 stationary HMD capture peaks at 0.1185 m/s² (p99 0.0885, below 0.30). No tracking thresholds, resets, or output behavior other than the stationarity classification change.
+* **Verification:** `tests_inertial_calibration` **3 cases / 15 assertions** (new rotated-frame gravity-removal test; previously 2 cases / 6 assertions), CTest `constellation|clock|inertial` **8/8**, incremental `monado-service` and tests build; the clean `0001–0048` chain accepts `0049` and the three changed files (`t_tracker_slam.cpp`, `t_tracking.h`, `tests_inertial_calibration.cpp`) match the compiled tree. Candidate package 171 generated; no real-headset A/B yet, and the 13:13 log has no HMD IMU capture, so the kinematic evidence comes from controller world traces plus the 2026-12-17 stationary HMD IMU capture.
+
+---
+
 ## Uncorroborated first-seed fallback lockout (local `monado/0045`)
 
 * **Symptom:** the 2026-12-18 22:20 log has device 1 (right controller) with no usable optical track for the whole 88.5 s session. Output is `NoRelation/0x0` until 61.66 s, then one wrong `Live/0x3f` pose flies to about 4.5 m and later nearly all `Live/0x1b` (no `POSITION_TRACKED`) poses sit around 2.15 m. Device 1 has `prior present 0` at least through 47.1 s while its accepted solves disagree with the seed by 100–175°, and `No rescue candidate` repeats.

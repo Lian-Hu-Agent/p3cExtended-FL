@@ -1,0 +1,127 @@
+constellation: throttle deep search when the slow queue falls behind
+
+When deferSampleToSlowThread supersedes a queued sample, the slow worker is
+already dropping frames. Mark that camera backlogged and use the reduced deep
+search limits (5 LEDs / 5 blobs) on the next slow pass, so it can catch up
+instead of cascading drops. Normal passes keep the full 8/5 limits, and the
+normal replay output stays byte-identical. Env overrides expose the backlog
+depths (default 5/5); CONSTELLATION_SLOW_BACKLOG_FORCE forces the reduced pass
+for deterministic verification.
+
+Forced-mode replay on the 2026-12-19 capture: slow time 38.6 s -> 14.27 s,
+max 160 ms -> 26 ms; accepted rows 15,099 -> 15,080, ticks 4,255/4,825 ->
+4,232/4,818, gaps 65/44 -> 66/45, position RMS 25.43 -> 25.99 mm. Normal mode
+unchanged; CTest constellation|clock|inertial 8/8.
+
+--- a/src/xrt/tracking/constellation/t_constellation_tracker.cpp
++++ b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
+@@ -198,6 +198,7 @@
+ DEBUG_GET_ONCE_NUM_OPTION(constellation_prior_gate_gap_ms, "CONSTELLATION_PRIOR_GATE_GAP_MS", 500)
+ DEBUG_GET_ONCE_NUM_OPTION(constellation_deep_search_delay_ms, "CONSTELLATION_DEEP_SEARCH_DELAY_MS", 0)
+ DEBUG_GET_ONCE_NUM_OPTION(constellation_deep_search_min_fails, "CONSTELLATION_DEEP_SEARCH_MIN_FAILS", 1)
++DEBUG_GET_ONCE_BOOL_OPTION(constellation_slow_backlog_force, "CONSTELLATION_SLOW_BACKLOG_FORCE", false)
+ DEBUG_GET_ONCE_NUM_OPTION(constellation_prior_gate_tilt_deg, "CONSTELLATION_PRIOR_GATE_TILT_DEG", 30)
+ DEBUG_GET_ONCE_NUM_OPTION(constellation_prior_gate_cov_sigma, "CONSTELLATION_PRIOR_GATE_COV_SIGMA", 4)
+ DEBUG_GET_ONCE_NUM_OPTION(constellation_prior_gate_min_deg, "CONSTELLATION_PRIOR_GATE_MIN_DEG", 25)
+@@ -1187,6 +1188,9 @@
+ 	os_thread_helper_lock(&this->slow_processing_thread);
+ 	{
+ 		if (this->slow_processing_thread_data.sample.has_value()) {
++			// The queued sample is about to be superseded. Throttle deep search on the next slow pass so the
++			// worker can catch up instead of dropping another frame.
++			this->slow_backlog.store(true, std::memory_order_relaxed);
+ 			// Warn that we're dropping a frame.
+ 			CT_WARN(this->tracker,
+ 			        "Dropping slow sample %" PRIu64 " at ts %" PRIi64 ". Tracker is likely running slow.",
+@@ -2526,6 +2530,15 @@
+ 
+ 	auto &data = this->slow_processing_thread_data;
+ 
++	/*
++	 * A superseded queued sample means the slow worker is behind. Use the reduced deep-search depth for this pass so
++	 * the worker can catch up; normal samples keep the full recovery depth. The force switch exists only for
++	 * deterministic verification of the throttled policy.
++	 */
++	const bool backlog = this->slow_backlog.exchange(false, std::memory_order_relaxed) ||
++	                     debug_get_bool_option_constellation_slow_backlog_force();
++	data.cs->use_backlog_depths = backlog;
++
+ 	CT_TRACE(tracker, "Starting slow processing for camera %p with %u blobs", (void *)this, sample.blob_count);
+ 
+ 	correspondence_search_set_blobs(data.cs, sample.blobs, sample.blob_count);
+--- a/src/xrt/tracking/constellation/correspondence_search.c
++++ b/src/xrt/tracking/constellation/correspondence_search.c
+@@ -84,6 +84,12 @@
+ #define CHECK_ALL_PROJECTIONS 0
+ 
+ DEBUG_GET_ONCE_BOOL_OPTION(constellation_p3p_cache, "CONSTELLATION_P3P_CACHE", true)
++DEBUG_GET_ONCE_NUM_OPTION(constellation_deep_search_backlog_max_led_depth,
++                          "CONSTELLATION_DEEP_SEARCH_BACKLOG_MAX_LED_DEPTH",
++                          5)
++DEBUG_GET_ONCE_NUM_OPTION(constellation_deep_search_backlog_max_blob_depth,
++                          "CONSTELLATION_DEEP_SEARCH_BACKLOG_MAX_BLOB_DEPTH",
++                          MAX_BLOB_SEARCH_DEPTH)
+ 
+ #if DUMP_BLOBS
+ #define CS_DUMP_BLOBS(cs, ...) CS_DEBUG(cs, __VA_ARGS__)
+@@ -851,8 +857,13 @@
+ 	}
+ 
+ 	if (mi->search_flags & CS_FLAG_DEEP_SEARCH) {
+-		mi->max_blob_depth = MAX_BLOB_SEARCH_DEPTH;
+-		mi->max_led_depth = MAX_LED_SEARCH_DEPTH;
++		if (cs->use_backlog_depths) {
++			mi->max_blob_depth = cs->backlog_max_blob_depth;
++			mi->max_led_depth = cs->backlog_max_led_depth;
++		} else {
++			mi->max_blob_depth = MAX_BLOB_SEARCH_DEPTH;
++			mi->max_led_depth = MAX_LED_SEARCH_DEPTH;
++		}
+ 	}
+ 
+ #if DUMP_TIMING
+@@ -934,6 +945,18 @@
+ 
+ 	cs->ct_log_level = ct_log_level;
+ 	cs->calib = camera_calib;
++	cs->use_backlog_depths = false;
++	cs->backlog_max_led_depth = MAX_LED_SEARCH_DEPTH;
++	cs->backlog_max_blob_depth = MAX_BLOB_SEARCH_DEPTH;
++	int64_t backlog_led = debug_get_num_option_constellation_deep_search_backlog_max_led_depth();
++	int64_t backlog_blob = debug_get_num_option_constellation_deep_search_backlog_max_blob_depth();
++	if (backlog_led >= 4) {
++		cs->backlog_max_led_depth = (int)(backlog_led > MAX_LED_SEARCH_DEPTH ? MAX_LED_SEARCH_DEPTH : backlog_led);
++	}
++	if (backlog_blob >= 4) {
++		cs->backlog_max_blob_depth =
++		    (int)(backlog_blob > MAX_BLOB_SEARCH_DEPTH ? MAX_BLOB_SEARCH_DEPTH : backlog_blob);
++	}
+ 
+ 	CS_DEBUG(cs, "Created new correspondence search with camera model %dx%d", camera_calib->width_true,
+ 	         camera_calib->height_true);
+--- a/src/xrt/tracking/constellation/correspondence_search.h
++++ b/src/xrt/tracking/constellation/correspondence_search.h
+@@ -114,6 +114,12 @@
+ 
+ 	struct camera_model *calib;
+ 
++	//! Whether deep searches in this slow-pass should use the reduced backlog limits.
++	bool use_backlog_depths;
++	//! Deep-search LED/blob depth limits used while the slow queue is behind.
++	int backlog_max_led_depth;
++	int backlog_max_blob_depth;
++
+ 	/* List of the nearest blobs for each blob */
+ 	struct cs_image_point
+ 	    *blob_neighbours[XRT_CONSTELLATION_MAX_BLOBS_PER_FRAME][XRT_CONSTELLATION_MAX_BLOBS_PER_FRAME];
+--- a/src/xrt/tracking/constellation/t_constellation_tracker_internal.hpp
++++ b/src/xrt/tracking/constellation/t_constellation_tracker_internal.hpp
+@@ -238,6 +238,8 @@
+ 
+ 	//! Does "slow" processing for this camera when fast recovery paths fail.
+ 	os_thread_helper slow_processing_thread{};
++	//! Set when a queued slow sample was superseded; the next slow pass throttles deep search to catch up.
++	std::atomic<bool> slow_backlog{false};
+ 	struct
+ 	{
+ 		std::optional<CameraSample> sample{std::nullopt};

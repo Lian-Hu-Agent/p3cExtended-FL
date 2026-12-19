@@ -402,6 +402,15 @@ single-purpose, troubleshooting-free counterparts under
 
 ---
 
+## Slow-queue backlog throttles deep search (local `monado/0048`)
+
+* **Evidence:** the live 2026-12-19 capture has 140 `Dropping slow sample` warnings, and all 31 raw jumps follow recent optical gaps. Slow profiling on the replay shows 14,338 slow calls totaling 38.6 s, with `ordinary_deep` alone at 20.5 s (max 36 ms) and a per-call maximum of 160 ms; a camera's single-slot slow queue drops a queued sample whenever the worker is still busy. The slow pass exists to recover when fast paths fail, but full 8-LED/5-blob deep searches cannot keep up with a 40 ms camera period during fast play.
+* **Change:** set a per-camera backlog flag whenever `deferSampleToSlowThread` supersedes a queued sample. On the next slow pass, that camera uses reduced deep-search limits (default 5 LEDs / 5 blobs) for both ordinary and raw deep searches; normal passes retain the full 8/5 limits. `CONSTELLATION_DEEP_SEARCH_BACKLOG_MAX_LED_DEPTH` / `_BLOB_DEPTH` override the backlog limits, and `CONSTELLATION_SLOW_BACKLOG_FORCE=1` forces the reduced pass for deterministic verification. Normal-mode output and acceptance are unchanged.
+* **Rejected alternatives:** globally reducing deep-search depth to 5/5 (or enabling it by default) reduced slow time but degraded old captures: `101259-off` position RMS 20.199→35.486 mm and ticks 729/19→720/21; failing to skip duplicate same/newer-exposure slow solves saved little time because rescue calls rose from 7,023 to 10,172, and reduced accepted rows from 15,099 to 14,808. Both were rejected; the flag only fires after an actual queue drop.
+* **Verification:** normal-mode replay on the new capture reproduces `0047` exactly (accepted 15,099, position RMS 25.432 mm, accepted SHA `9d5df83e…`, slow time 38.6 s, max 160.1 ms). Forced backlog mode gives accepted 15,080, ticks 4,232/4,818, gaps 66/45, position RMS 25.991 mm, and cuts slow time to 14.27 s (max 26.1 ms); forced 6-LED backlog mode is slower (18.3 s, max 46.5 ms) with the same accepted quality. CTest `constellation|clock|inertial` **8/8**; the clean `0001–0047` chain accepts `0048` and the four changed files match the tested tree. No full build, package or real-headset validation yet; actual backlog triggering is not modeled by the synchronous replay.
+
+---
+
 ## Uncorroborated first-seed fallback lockout (local `monado/0045`)
 
 * **Symptom:** the 2026-12-18 22:20 log has device 1 (right controller) with no usable optical track for the whole 88.5 s session. Output is `NoRelation/0x0` until 61.66 s, then one wrong `Live/0x3f` pose flies to about 4.5 m and later nearly all `Live/0x1b` (no `POSITION_TRACKED`) poses sit around 2.15 m. Device 1 has `prior present 0` at least through 47.1 s while its accepted solves disagree with the seed by 100–175°, and `No rescue candidate` repeats.

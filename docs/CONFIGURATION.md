@@ -93,6 +93,8 @@ Do **not** set `XRT_COMPOSITOR_DESIRED_MODE`.
 | `CONSTELLATION_FEW_POINT_PRIOR` | Covariance-gated 3–4 LED prior matches (`1` / `0`; `0` = legacy ratio-only behavior) | `1` |
 | `CONSTELLATION_DEEP_SEARCH_DELAY_MS` | Delay before deep search after shallow failures | `0 ms` |
 | `CONSTELLATION_DEEP_SEARCH_MIN_FAILS` | Shallow failures before deep search | `1` |
+| `CONSTELLATION_DEEP_SEARCH_BACKLOG_MAX_LED_DEPTH` / `_BLOB_DEPTH` | Reduced deep-search LED/blob limits used for the slow pass after a queued slowly processed sample was superseded (`0048`) | `5 / 5` |
+| `CONSTELLATION_SLOW_BACKLOG_FORCE` | Deterministic verification switch that forces the reduced-depth backlog pass without waiting for a queue drop (`0048`) | `0` |
 | `CONSTELLATION_PRIOR_LOST_TIMEOUT_MS` | Optical-fix gap after which per-frame gate-sigma inflation starts; `0` disables inflation | `1000 ms` |
 | `CONSTELLATION_ORIENTATION_FALLBACK` | Internal long-gap recovery: keep a gyro-only orientation fallback across fusion resets and use it to corroborate prior-less re-acquisition after the prior-lost timeout; explicit `0` disables it and restores the old path. Since `0045` the fallback is not exposed until the device has had a fused prior, so an uncorroborated first pose cannot veto honest solves | `1` |
 | `CONSTELLATION_ORIENTATION_FALLBACK_GAP_MS` | Maximum IMU silence or query age before the orientation fallback is discarded as stale (`0` disables the bound); longer gaps leave recovery to the optical path | `250 ms` |

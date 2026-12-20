@@ -1,4 +1,4 @@
-# p3cExtended (`v0.3.2`)
+# p3cExtended (`v0.3.3`)
 
 Native Linux (Wayland) OpenXR stack for **Pimax Crystal Super** and **Dream Air** headsets — no proprietary runtime required.
 

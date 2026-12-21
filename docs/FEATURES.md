@@ -176,7 +176,7 @@ Monado's SolarXR IPC driver (from rcelyte's `solarxr-integration` branch, alread
 
 | Item | Status |
 |---|---|
-| SlimeVR Server over SolarXR IPC | **built** (local `monado/0051`): with SlimeVR v0.14.0+ started before Monado, the service connects to `SlimeVRRpc`/`SlimeVRInput`, enumerates synthetic trackers (or raw physical trackers with `SOLARXR_RAW_TRACKERS=1`) as generic tracker devices, exposes `XR_FB_body_tracking` / `XR_META_body_tracking_full_body` body joints, and feeds the HMD/controllers back to SlimeVR. Mock-SlimeVR + simulated-builder smoke test passes (2 synthetic trackers, 3 feeder devices, positions/status, clean teardown); real-headset FBT not yet validated |
+| SlimeVR Server over SolarXR IPC | **built** (local `monado/0051`): with SlimeVR v0.14.0+ started before Monado, the service connects to `SlimeVRRpc`/`SlimeVRInput`, enumerates synthetic trackers (or raw physical trackers with `SOLARXR_RAW_TRACKERS=1`) as generic tracker devices, exposes `XR_FB_body_tracking` / `XR_META_body_tracking_full_body` body joints, and feeds the HMD/controllers back to SlimeVR. Mock-SlimeVR + simulated-builder smoke test passes (2 synthetic trackers, 3 feeder devices, positions/status, clean teardown); candidate package 173; real-headset FBT not yet validated |
 | Hot-plug | not supported: start SlimeVR before Monado and restart Monado if SlimeVR restarts; without SlimeVR the service logs a socket-path warning and starts normally without SolarXR devices |
 | Environment | `SOLARXR_LOG`, `SOLARXR_RAW_TRACKERS`, `SOLARXR_STARTUP_TIMEOUT_MS`, `SOLARXR_SYNC_PERIOD_MS`; see [Configuration Reference](CONFIGURATION.md) |
 

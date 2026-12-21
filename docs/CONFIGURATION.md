@@ -159,3 +159,15 @@ fused prior must agree across independent exposures before moving the device;
 re-acquisition after a real gap and recovery from a prior that has already
 flown beyond twice arm's reach remain immediate. This guard uses existing
 options and adds no new environment variable.
+
+---
+
+## Full-body tracking (SolarXR / SlimeVR)
+Start SlimeVR Server v0.14.0+ **before** Monado so its `SlimeVRRpc` and `SlimeVRInput` sockets exist; restart Monado after SlimeVR starts or stops (hot-plug is not supported). Without SlimeVR, the service logs a socket-path warning and starts normally without SolarXR devices. Monado feeds the headset and controllers to SlimeVR and exposes its synthetic trackers (or physical/raw trackers with `SOLARXR_RAW_TRACKERS=1`) as generic tracker devices plus `XR_FB_body_tracking` / `XR_META_body_tracking_full_body` body joints. Restart Monado after changing these variables.
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `SOLARXR_LOG` | SolarXR driver log level (`trace`, `debug`, `info`, `warn`, `error`); `debug` logs feeder device registration and removed devices | `info` |
+| `SOLARXR_RAW_TRACKERS` | Expose SlimeVR's physical/raw tracker devices instead of its solved synthetic trackers (`1` / `0`) | `0` |
+| `SOLARXR_STARTUP_TIMEOUT_MS` | How long Monado waits for SlimeVR's initial data-feed response while creating devices; on timeout or missing socket SolarXR devices are skipped for this service run | `4000` |
+| `SOLARXR_SYNC_PERIOD_MS` | Minimum interval requested from SlimeVR between data-feed updates; fixed-rate sync lowers tracking latency | `1` |

@@ -1,0 +1,375 @@
+diff --git a/src/xrt/base/devices/CMakeLists.txt b/src/xrt/base/devices/CMakeLists.txt
+index 3d0ef372f..573a09853 100644
+--- a/src/xrt/base/devices/CMakeLists.txt
++++ b/src/xrt/base/devices/CMakeLists.txt
+@@ -21,3 +21,8 @@ target_link_libraries(
+ 	PRIVATE aux_util aux_math
+ 	PUBLIC xrt-interfaces
+ 	)
++
++if(XRT_BUILD_DRIVER_SOLARXR)
++	target_include_directories(base_devices PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../../drivers)
++	target_link_libraries(base_devices PRIVATE drv_solarxr)
++endif()
+diff --git a/src/xrt/base/devices/b_system_devices.c b/src/xrt/base/devices/b_system_devices.c
+index 35bfc38d3..f5687936e 100644
+--- a/src/xrt/base/devices/b_system_devices.c
++++ b/src/xrt/base/devices/b_system_devices.c
+@@ -20,12 +20,17 @@
+ #include "util/u_system_helpers.h"
+ #include "util/u_tracking_origin.h"
+ 
++#include "xrt/xrt_config_drivers.h"
+ #include "xrt/xrt_device.h"
+ 
+ #include <assert.h>
+ #include <limits.h>
+ #include <stdlib.h>
+ 
++#ifdef XRT_BUILD_DRIVER_SOLARXR
++#include "solarxr/solarxr_interface.h"
++#endif
++
+ /*
+  *
+  * Helper functions.
+@@ -305,6 +310,10 @@ b_system_devices_close(struct xrt_system_devices *xsysd)
+ {
+ 	struct b_system_devices *bsysd = b_system_devices(xsysd);
+ 
++#ifdef XRT_BUILD_DRIVER_SOLARXR
++	solarxr_device_clear_feeder_devices(xsysd->static_roles.body);
++#endif
++
+ 	for (uint32_t i = 0; i < ARRAY_SIZE(bsysd->base.static_xdevs); i++) {
+ 		xrt_device_destroy(&bsysd->base.static_xdevs[i]);
+ 	}
+diff --git a/src/xrt/drivers/CMakeLists.txt b/src/xrt/drivers/CMakeLists.txt
+index 246eb33a1..7510ffd11 100644
+--- a/src/xrt/drivers/CMakeLists.txt
++++ b/src/xrt/drivers/CMakeLists.txt
+@@ -697,6 +697,9 @@ if(XRT_BUILD_DRIVER_PIMAX_P3C)
+ 	if(XRT_BUILD_DRIVER_STEAMVR_LIGHTHOUSE)
+ 		rust_link_libraries(drv_steamvr_lh)
+ 	endif()
++	if(XRT_BUILD_DRIVER_SOLARXR)
++		rust_link_libraries(drv_solarxr)
++	endif()
+ 	list(APPEND ENABLED_HEADSET_DRIVERS pimax_p3c)
+ endif()
+ 
+diff --git a/src/xrt/drivers/pimax_p3c/src/builder.rs b/src/xrt/drivers/pimax_p3c/src/builder.rs
+index b4f9f9dd5..cad89667a 100644
+--- a/src/xrt/drivers/pimax_p3c/src/builder.rs
++++ b/src/xrt/drivers/pimax_p3c/src/builder.rs
+@@ -211,6 +211,43 @@ unsafe extern "C" fn open_system_impl(
+     tbo.right = role(right);
+     tbo.gamepad = role(gamepad);
+ 
++    #[cfg(XRT_BUILD_DRIVER_SOLARXR)]
++    unsafe {
++        use monado_sys::{
++            solarxr_device_add_feeder_device, solarxr_device_clear_feeder_devices,
++            solarxr_device_create_xdevs,
++        };
++
++        if xsysd.static_roles.body.is_null() {
++            let free_slots = xsysd.static_xdevs.len() - xsysd.static_xdev_count;
++            if free_slots > 0 {
++                let base = xsysd.static_xdev_count;
++                let tracking_origin = if tbo.head.is_null() {
++                    ptr::null_mut()
++                } else {
++                    (*tbo.head).tracking_origin
++                };
++                let count = solarxr_device_create_xdevs(
++                    tracking_origin,
++                    xsysd.static_xdevs.as_mut_ptr().add(base),
++                    free_slots as u32,
++                );
++                if count != 0 {
++                    let body = xsysd.static_xdevs[base];
++                    xsysd.static_roles.body = body;
++                    solarxr_device_clear_feeder_devices(body);
++                    for &xdev in &xsysd.static_xdevs[..base] {
++                        if !xdev.is_null() {
++                            solarxr_device_add_feeder_device(body, xdev);
++                        }
++                    }
++                    xsysd.static_xdev_count += count as usize;
++                    info!("attached SolarXR body tracker with {} tracker device(s)", count - 1);
++                }
++            }
++        }
++    }
++
+     let ht = &mut tbo.hand_tracking;
+     unsafe {
+         ht.unobstructed.left = u_system_devices_get_ht_device_unobstructed_left(xsysd);
+diff --git a/src/xrt/drivers/solarxr/feeder.c b/src/xrt/drivers/solarxr/feeder.c
+index 3c79eef8b..469ed0efb 100644
+--- a/src/xrt/drivers/solarxr/feeder.c
++++ b/src/xrt/drivers/solarxr/feeder.c
+@@ -317,6 +317,22 @@ feeder_init(struct feeder *const feeder, const enum u_logging_level log_level)
+ 	return true;
+ }
+ 
++static void
++feeder_device_assert_destroyed_cb(const uint64_t key, const void *const value, void *const userptr)
++{
++	(void)key;
++	(void)userptr;
++	struct feeder_device *const device = (struct feeder_device *)value;
++
++	/*
++	 * If this is hit then there is a high chance the caller neglected to call
++	 * `solarxr_device_clear_feeder_devices()` before `xrt_system_devices::destroy()` and
++	 * we're already in undefined behavior territory
++	 */
++	assert(device->destroyed);
++	(void)device;
++}
++
+ static void
+ feeder_device_free_cb(const uint64_t key, const void *const value, void *const userptr)
+ {
+@@ -329,6 +345,8 @@ void
+ feeder_fini(struct feeder *const feeder)
+ {
+ 	if (feeder->devices != NULL) {
++		u_hashmap_int_for_each(feeder->devices, feeder_device_assert_destroyed_cb, NULL);
++
+ 		feeder_clear_devices(feeder);
+ 		feeder_send_feedback(feeder);
+ 		u_hashmap_int_for_each(feeder->devices, feeder_device_free_cb, NULL);
+diff --git a/src/xrt/rust/monado-sys/wrapper.h b/src/xrt/rust/monado-sys/wrapper.h
+index 04ef93401..7e64a29f0 100644
+--- a/src/xrt/rust/monado-sys/wrapper.h
++++ b/src/xrt/rust/monado-sys/wrapper.h
+@@ -18,3 +18,7 @@
+ #include "steamvr_lh/steamvr_lh_interface.h"
+ #include "vive/vive_common.h"
+ #endif
++
++#ifdef XRT_BUILD_DRIVER_SOLARXR
++#include "solarxr/solarxr_interface.h"
++#endif
+diff --git a/src/xrt/targets/common/target_builder_legacy.c b/src/xrt/targets/common/target_builder_legacy.c
+index d257fd742..8136cb94c 100644
+--- a/src/xrt/targets/common/target_builder_legacy.c
++++ b/src/xrt/targets/common/target_builder_legacy.c
+@@ -20,6 +20,10 @@
+ 
+ #include <assert.h>
+ 
++#ifdef XRT_BUILD_DRIVER_SOLARXR
++#include "solarxr/solarxr_interface.h"
++#endif
++
+ static const char *driver_list[] = {
+ #ifdef XRT_BUILD_DRIVER_CONTACTGLOVE
+     "contactglove",
+@@ -192,6 +196,21 @@ legacy_open_system_impl(struct xrt_builder *xb,
+ 	conforming_left_ht = u_system_devices_get_ht_device_conforming_left(xsysd);
+ 	conforming_right_ht = u_system_devices_get_ht_device_conforming_right(xsysd);
+ 
++#ifdef XRT_BUILD_DRIVER_SOLARXR
++	if (xsysd->static_roles.body == NULL) {
++		const uint32_t count = solarxr_device_create_xdevs(
++		    (head != NULL) ? head->tracking_origin : NULL,
++		    &xsysd->static_xdevs[xsysd->static_xdev_count],
++		    ARRAY_SIZE(xsysd->static_xdevs) - xsysd->static_xdev_count);
++		if (count != 0) {
++			xsysd->static_roles.body = xsysd->static_xdevs[xsysd->static_xdev_count];
++			solarxr_device_set_feeder_devices(xsysd->static_roles.body, xsysd->static_xdevs,
++			                                  xsysd->static_xdev_count);
++		}
++		xsysd->static_xdev_count += count;
++	}
++#endif
++
+ 	// Assign to role(s).
+ 	tbo->head = head;
+ 	tbo->eyes = eyes;
+diff --git a/src/xrt/targets/common/target_builder_lighthouse.c b/src/xrt/targets/common/target_builder_lighthouse.c
+index 67e5e2cc1..7c4a09a17 100644
+--- a/src/xrt/targets/common/target_builder_lighthouse.c
++++ b/src/xrt/targets/common/target_builder_lighthouse.c
+@@ -59,6 +59,10 @@
+ #include "opengloves/opengloves_interface.h"
+ #endif
+ 
++#ifdef XRT_BUILD_DRIVER_SOLARXR
++#include "solarxr/solarxr_interface.h"
++#endif
++
+ #if defined(XRT_BUILD_DRIVER_SURVIVE)
+ #define DEFAULT_DRIVER "survive"
+ #else
+@@ -748,6 +752,20 @@ end_valve_index:
+ 		try_add_opengloves(left, right, &unobstructed_left_ht, &unobstructed_right_ht);
+ 	}
+ 
++#ifdef XRT_BUILD_DRIVER_SOLARXR
++	if (xsysd->static_roles.body == NULL) {
++		const uint32_t count =
++		    solarxr_device_create_xdevs(head->tracking_origin, &xsysd->static_xdevs[xsysd->static_xdev_count],
++		                                ARRAY_SIZE(xsysd->static_xdevs) - xsysd->static_xdev_count);
++		if (count != 0) {
++			xsysd->static_roles.body = xsysd->static_xdevs[xsysd->static_xdev_count];
++			solarxr_device_set_feeder_devices(xsysd->static_roles.body, xsysd->static_xdevs,
++			                                  xsysd->static_xdev_count);
++		}
++		xsysd->static_xdev_count += count;
++	}
++#endif
++
+ 	// Assign to role(s).
+ 	tbo->head = head;
+ 	tbo->face = face;
+diff --git a/src/xrt/targets/common/target_builder_rift_s.c b/src/xrt/targets/common/target_builder_rift_s.c
+index 637192e9e..d361d66c3 100644
+--- a/src/xrt/targets/common/target_builder_rift_s.c
++++ b/src/xrt/targets/common/target_builder_rift_s.c
+@@ -31,6 +31,10 @@
+ #include "ht_ctrl_emu/ht_ctrl_emu_interface.h"
+ #endif
+ 
++#ifdef XRT_BUILD_DRIVER_SOLARXR
++#include "solarxr/solarxr_interface.h"
++#endif
++
+ #include "rift_s/rift_s_interface.h"
+ #include "rift_s/rift_s.h"
+ 
+@@ -199,6 +203,21 @@ rift_s_open_system_impl(struct xrt_builder *xb,
+ 	}
+ #endif
+ 
++#ifdef XRT_BUILD_DRIVER_SOLARXR
++	if (xsysd->static_roles.body == NULL) {
++		const uint32_t count =
++		    solarxr_device_create_xdevs((hmd_xdev != NULL) ? hmd_xdev->tracking_origin : NULL,
++		                                &xsysd->static_xdevs[xsysd->static_xdev_count],
++		                                ARRAY_SIZE(xsysd->static_xdevs) - xsysd->static_xdev_count);
++		if (count != 0) {
++			xsysd->static_roles.body = xsysd->static_xdevs[xsysd->static_xdev_count];
++			solarxr_device_set_feeder_devices(xsysd->static_roles.body, xsysd->static_xdevs,
++			                                  xsysd->static_xdev_count);
++		}
++		xsysd->static_xdev_count += count;
++	}
++#endif
++
+ 	// Assign to role(s).
+ 	tbo->head = hmd_xdev;
+ 	tbo->left = left_xdev;
+diff --git a/src/xrt/targets/common/target_builder_simulated.c b/src/xrt/targets/common/target_builder_simulated.c
+index a60e3dcf8..1774d0b95 100644
+--- a/src/xrt/targets/common/target_builder_simulated.c
++++ b/src/xrt/targets/common/target_builder_simulated.c
+@@ -22,6 +22,10 @@
+ 
+ #include "simulated/simulated_interface.h"
+ 
++#ifdef XRT_BUILD_DRIVER_SOLARXR
++#include "solarxr/solarxr_interface.h"
++#endif
++
+ #include <assert.h>
+ 
+ 
+@@ -129,6 +133,20 @@ simulated_open_system_impl(struct xrt_builder *xb,
+ 		xsysd->static_xdevs[xsysd->static_xdev_count++] = right;
+ 	}
+ 
++#ifdef XRT_BUILD_DRIVER_SOLARXR
++	if (xsysd->static_roles.body == NULL) {
++		const uint32_t count =
++		    solarxr_device_create_xdevs(head->tracking_origin, &xsysd->static_xdevs[xsysd->static_xdev_count],
++		                                ARRAY_SIZE(xsysd->static_xdevs) - xsysd->static_xdev_count);
++		if (count != 0) {
++			xsysd->static_roles.body = xsysd->static_xdevs[xsysd->static_xdev_count];
++			solarxr_device_set_feeder_devices(xsysd->static_roles.body, xsysd->static_xdevs,
++			                                  xsysd->static_xdev_count);
++		}
++		xsysd->static_xdev_count += count;
++	}
++#endif
++
+ 	// Assign to role(s).
+ 	tbo->head = head;
+ 	tbo->left = left;
+diff --git a/src/xrt/targets/common/target_builder_steamvr.c b/src/xrt/targets/common/target_builder_steamvr.c
+index aad6f0702..989eba873 100644
+--- a/src/xrt/targets/common/target_builder_steamvr.c
++++ b/src/xrt/targets/common/target_builder_steamvr.c
+@@ -36,6 +36,10 @@
+ #include "xrt/xrt_space.h"
+ #include "b_space_overseer.h"
+ 
++#ifdef XRT_BUILD_DRIVER_SOLARXR
++#include "solarxr/solarxr_interface.h"
++#endif
++
+ #ifndef XRT_BUILD_DRIVER_STEAMVR_LIGHTHOUSE
+ #error "This builder requires the SteamVR Lighthouse driver"
+ #endif
+@@ -158,6 +162,21 @@ steamvr_open_system_impl(struct xrt_builder *xb,
+ 		tbo->gamepad = xsysd->static_xdevs[gamepad];
+ 	}
+ 
++#ifdef XRT_BUILD_DRIVER_SOLARXR
++	if (xsysd->static_roles.body == NULL) {
++		const uint32_t count =
++		    solarxr_device_create_xdevs(tbo->head->tracking_origin,
++		                                &xsysd->static_xdevs[xsysd->static_xdev_count],
++		                                ARRAY_SIZE(xsysd->static_xdevs) - xsysd->static_xdev_count);
++		if (count != 0) {
++			xsysd->static_roles.body = xsysd->static_xdevs[xsysd->static_xdev_count];
++			solarxr_device_set_feeder_devices(xsysd->static_roles.body, xsysd->static_xdevs,
++			                                  xsysd->static_xdev_count);
++		}
++		xsysd->static_xdev_count += count;
++	}
++#endif
++
+ 	tbo->T_stage_local = (struct xrt_pose)XRT_POSE_IDENTITY;
+ 
+ 	return result;
+diff --git a/src/xrt/targets/common/target_builder_wmr.c b/src/xrt/targets/common/target_builder_wmr.c
+index c42e0a2e9..18dde239d 100644
+--- a/src/xrt/targets/common/target_builder_wmr.c
++++ b/src/xrt/targets/common/target_builder_wmr.c
+@@ -26,6 +26,10 @@
+ 
+ #include <assert.h>
+ 
++#ifdef XRT_BUILD_DRIVER_SOLARXR
++#include "solarxr/solarxr_interface.h"
++#endif
++
+ #ifndef XRT_BUILD_DRIVER_WMR
+ #error "Must only be built with XRT_BUILD_DRIVER_WMR set"
+ #endif
+@@ -296,6 +300,20 @@ wmr_open_system_impl(struct xrt_builder *xb,
+ 		right = ht_right;
+ 	}
+ 
++#ifdef XRT_BUILD_DRIVER_SOLARXR
++	if (xsysd->static_roles.body == NULL) {
++		const uint32_t count =
++		    solarxr_device_create_xdevs(head->tracking_origin, &xsysd->static_xdevs[xsysd->static_xdev_count],
++		                                ARRAY_SIZE(xsysd->static_xdevs) - xsysd->static_xdev_count);
++		if (count != 0) {
++			xsysd->static_roles.body = xsysd->static_xdevs[xsysd->static_xdev_count];
++			solarxr_device_set_feeder_devices(xsysd->static_roles.body, xsysd->static_xdevs,
++			                                  xsysd->static_xdev_count);
++		}
++		xsysd->static_xdev_count += count;
++	}
++#endif
++
+ 
+ 	// Assign to role(s).
+ 	tbo->head = head;

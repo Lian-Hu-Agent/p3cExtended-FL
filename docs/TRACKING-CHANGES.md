@@ -429,6 +429,16 @@ single-purpose, troubleshooting-free counterparts under
 
 ---
 
+## SolarXR (SlimeVR) full-body tracking integration (local `monado/0051`, 2026-12-21)
+
+* **Context:** the pinned Monado fork already contains rcelyte's SolarXR IPC driver (the `solarxr-integration` series through `41181b37`) and builds `drv_solarxr` with `XRT_BUILD_DRIVER_SOLARXR=ON`, but it lacks the branch's final builder wiring commit (`d222d439 t/common: Load SolarXR driver`). No builder created SolarXR devices or registered the feeder, so the link step omitted the driver entirely.
+* **Change:** port the reference wiring to the legacy, Lighthouse, Rift S, SteamVR and WMR builders, add the simulated builder for a headless validation path, and wire the Rust Pimax builder (bindgen declaration of `solarxr_interface.h`, creation against `tbo.head.tracking_origin`, `static_roles.body`, feeder registration of prior static devices, and `drv_solarxr` linkage for the Pimax crate). Clear feeder devices before `b_system_devices_close` destroys devices and assert in `feeder_fini` that they were cleared. The SteamVR reference wiring dereferenced `static_roles.head` before the helper filled it; the port uses the validated `tbo->head`. The driver itself, its synthetic/raw tracker handling, bones, `XR_FB_body_tracking` / `XR_META_body_tracking_full_body` inputs and feeder protobuf messages are unchanged.
+* **Behaviour:** with SlimeVR v0.14+ running first, Monado enumerates its trackers and exposes them as generic devices and body tracking while feeding HMD/controllers back to SlimeVR. `SOLARXR_RAW_TRACKERS=1` selects physical trackers instead of synthetic ones; `SOLARXR_LOG`, `SOLARXR_STARTUP_TIMEOUT_MS` and `SOLARXR_SYNC_PERIOD_MS` expose the driver's existing options. No hot-plug; without SlimeVR the service logs a path warning and continues without SolarXR devices.
+* **Verification:** clean `9696615` + `0001–0050` chain accepts `0051` and the 12 changed files match the compiled tree; incremental `monado-service` builds with SolarXR symbols and the mock-SlimeVR + simulated-builder smoke test passes 3/3 (2 synthetic trackers enumerated, body/tracker devices listed, HMD + 2 controllers announced to the feeder, bone mask/positions/status exchanged, clean shutdown); CTest `constellation|clock|inertial` **8/8**. Full commands, log excerpts and limits are in `追踪测试结果.md`.
+* **Limits:** mock/simulated validation only; no real headset + SlimeVR FBT run, and the sandbox compositor fails on its missing Vulkan ICD after device creation. Lighthouse/Rift S/SteamVR/WMR/Pimax paths compile (Pimax also links); only the simulated path was exercised at runtime.
+
+---
+
 ## Uncorroborated first-seed fallback lockout (local `monado/0045`)
 
 * **Symptom:** the 2026-12-18 22:20 log has device 1 (right controller) with no usable optical track for the whole 88.5 s session. Output is `NoRelation/0x0` until 61.66 s, then one wrong `Live/0x3f` pose flies to about 4.5 m and later nearly all `Live/0x1b` (no `POSITION_TRACKED`) poses sit around 2.15 m. Device 1 has `prior present 0` at least through 47.1 s while its accepted solves disagree with the seed by 100–175°, and `No rescue candidate` repeats.

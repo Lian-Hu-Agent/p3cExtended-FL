@@ -10,7 +10,7 @@ Status: **done** = works and verified in the headset; **built** = code exists, n
 
 > **Patch-number note:** references such as `monado/0067`, `envision/0032`, or a bare
 > historical patch number are archival pre-consolidation IDs, not current
-  > `patches/local/` filenames. Entries explicitly marked local `monado/0001`–`0043`,
+  > `patches/local/` filenames. Entries explicitly marked local `monado/0001`–`0051`,
 > local `envision/0001`–`0003`, or `basalt/0001` use the current series. See the
 > [current local patch index](../patches/local/README.md).
 
@@ -170,6 +170,15 @@ sleep 900 | VIT_SYSTEM_LIBRARY_PATH=<prefix>/lib64/libbasalt.so SLAM_CAM_COUNT=4
 ```
 `xrctrl` with `XRCTRL_CSV=file` logs head and both controllers (validity, position, orientation) every frame.
 Recordings contain camera images of the room: keep them local.
+
+## Full-body tracking (SolarXR / SlimeVR)
+Monado's SolarXR IPC driver (from rcelyte's `solarxr-integration` branch, already present in the pinned fork) talks to the SlimeVR Server. Local `monado/0051` wires it into the Rust Pimax builder and the legacy, Lighthouse, Rift S, SteamVR, WMR and simulated builders; the SolarXR build option was already enabled in the package but no builder loaded the driver before this patch.
+
+| Item | Status |
+|---|---|
+| SlimeVR Server over SolarXR IPC | **built** (local `monado/0051`): with SlimeVR v0.14.0+ started before Monado, the service connects to `SlimeVRRpc`/`SlimeVRInput`, enumerates synthetic trackers (or raw physical trackers with `SOLARXR_RAW_TRACKERS=1`) as generic tracker devices, exposes `XR_FB_body_tracking` / `XR_META_body_tracking_full_body` body joints, and feeds the HMD/controllers back to SlimeVR. Mock-SlimeVR + simulated-builder smoke test passes (2 synthetic trackers, 3 feeder devices, positions/status, clean teardown); real-headset FBT not yet validated |
+| Hot-plug | not supported: start SlimeVR before Monado and restart Monado if SlimeVR restarts; without SlimeVR the service logs a socket-path warning and starts normally without SolarXR devices |
+| Environment | `SOLARXR_LOG`, `SOLARXR_RAW_TRACKERS`, `SOLARXR_STARTUP_TIMEOUT_MS`, `SOLARXR_SYNC_PERIOD_MS`; see [Configuration Reference](CONFIGURATION.md) |
 
 ## Device info / maintenance
 | Feature | How | Status |

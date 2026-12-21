@@ -116,6 +116,17 @@ Settings marked **Applies live** update immediately without restarting; others r
 
 ---
 
+### SlimeVR Full-Body Tracking (Optional)
+Native SlimeVR support is built in through the SolarXR IPC protocol (local `monado/0051`); no SteamVR driver is needed.
+
+1. Start **SlimeVR Server v0.14.0+** before Monado/Envision and leave it running. Monado discovers its `SlimeVRRpc`/`SlimeVRInput` sockets in `$XDG_RUNTIME_DIR`, the Flatpak runtime path, or `$XDG_DATA_HOME/dev.slimevr.SlimeVR/`.
+2. Start VR from Envision as usual. Monado feeds the headset and controllers to SlimeVR and exposes SlimeVR's solved trackers as generic tracker devices plus `XR_FB_body_tracking` / `XR_META_body_tracking_full_body` body tracking for games that support it.
+3. Restart Monado after starting or stopping SlimeVR; hot-plug is not supported. If SlimeVR is not running, Monado logs a socket-path warning and starts normally without SlimeVR devices.
+
+Optional service variables: `SOLARXR_RAW_TRACKERS=1` exposes the physical/raw trackers instead of synthetic trackers, `SOLARXR_LOG=debug` logs feeder registration, and `SOLARXR_STARTUP_TIMEOUT_MS` / `SOLARXR_SYNC_PERIOD_MS` tune startup and update pacing (see [Configuration Reference](../docs/CONFIGURATION.md)).
+
+---
+
 ## 5. Running Games
 
 - **Native OpenXR games**: work directly when Monado is active (`Envision` sets `~/.config/openxr/1/active_runtime.json`).

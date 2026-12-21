@@ -1,0 +1,377 @@
+constellation: bound stale controller prediction and optical-loss coast
+
+The 2026-12-20 22:02 session (pre-0050) shows controller-local fly-aways
+besides the shared SLAM origin: around +10669 s and +11363 s one hand alone
+is carried to roughly 2.8 m and 5.4 m while the other hand stays tracked and
+no SLAM reset occurs. 0050 only bounds the HMD tracker, and two unguarded
+controller paths remain: SensorFusion::getTrackedPose extrapolates the IMU
+relation history without any age or speed limit while keeping the tracked
+flags, and the 0.2/0.5 s full-IMU window after the last optical fix has no
+total distance bound (the speed-adaptive coast limit only starts anchoring
+once the stale window opens, at wherever the coast already is).
+
+Add RelationHistoryBase::getBounded for controller queries: 100 ms prediction
+age, 10 m/s linear and 40 rad/s angular extrapolation, clearing the tracked
+bits whenever a clamp applies. Anchor every optical-loss excursion at the
+last fused optical pose and enforce the hard distance limit during the full
+IMU window as well; the existing speed-adaptive stale limit is now measured
+from that same anchor. Long-gap reacquisition gates, damping defaults and
+the upstream tracking profile are intentionally unchanged.
+
+Verification: tests_constellation_recovery 37 cases / 263 assertions, CTest
+constellation|clock|inertial 8/8. Deterministic replay of
+session-20261208-132734 accepts 155 more optical rows (25993 -> 26148),
+advances tracked predictions 15303 -> 15391, lowers position RMS
+79.419 -> 62.741 mm and rotation RMS 5.5166 -> 5.1896 deg, and changes 17
+common prediction rows while 101 guard triggers fire (including four previously
+tracked 1-4 m extrapolations that are now untracked). Natural and holdout-masked
+session-20261208-142921 plus live-ab-20261219-100539-on are byte-identical in
+accepted rows and prediction metrics.
+--- a/src/xrt/auxiliary/math/m_relation_history.hpp
++++ b/src/xrt/auxiliary/math/m_relation_history.hpp
+@@ -29,6 +29,7 @@
+ #include "m_relation_history.h"
+ 
+ #include <algorithm>
++#include <cmath>
+ #include <mutex>
+ #include <optional>
+ #include <assert.h>
+@@ -37,6 +38,28 @@
+ 
+ namespace xrt::auxiliary::math {
+ 
++//! Clamps a velocity used only for extrapolating beyond the stored history; returns whether it was clamped.
++static inline bool
++clamp_prediction_speed(xrt_vec3 &velocity, float max_speed)
++{
++	if (!(max_speed > 0.0f)) {
++		return false;
++	}
++	const float speed_sq = velocity.x * velocity.x + velocity.y * velocity.y + velocity.z * velocity.z;
++	if (!std::isfinite(speed_sq)) {
++		velocity = {0.0f, 0.0f, 0.0f};
++		return true;
++	}
++	if (speed_sq <= max_speed * max_speed) {
++		return false;
++	}
++	const float scale = max_speed / std::sqrt(speed_sq);
++	velocity.x *= scale;
++	velocity.y *= scale;
++	velocity.z *= scale;
++	return true;
++}
++
+ struct RelationHistoryEntry
+ {
+ 	xrt_space_relation relation XRT_SPACE_RELATION_ZERO;
+@@ -289,6 +312,74 @@
+ 	}
+ 
+ 	/*!
++	 * Gets the device's relation at the specified timestamp, with bounded extrapolation beyond the stored history.
++	 *
++	 * Interpolation inside the buffer is unchanged. A query outside the buffer is clamped to at most
++	 * @p max_predict_age_ns (zero disables the age cap), and its velocity is clamped to the supplied limits before
++	 * predicting. When either clamp applies the tracked bits are cleared on the returned relation: a pose produced
++	 * from a stale or clamped extrapolation is no longer an observation.
++	 *
++	 * Thread safe, holds @ref mutex itself.
++	 */
++	m_relation_history_result
++	getBounded(timepoint_ns timestamp_ns,
++	           T &out_entry,
++	           time_duration_ns max_predict_age_ns,
++	           float max_linear_speed_m_s,
++	           float max_angular_speed_rad_s,
++	           bool *out_clamped) const
++	{
++		if (out_clamped != nullptr) {
++			*out_clamped = false;
++		}
++		std::unique_lock<os::Mutex> lock(this->mutex);
++		if (this->impl.empty() || timestamp_ns == 0) {
++			out_entry = {};
++			return M_RELATION_HISTORY_RESULT_INVALID;
++		}
++
++		const T &oldest = this->impl.front();
++		const T &newest = this->impl.back();
++		if (timestamp_ns >= oldest.timestamp && timestamp_ns <= newest.timestamp) {
++			return this->getLocked(timestamp_ns, out_entry);
++		}
++
++		const bool future = timestamp_ns > newest.timestamp;
++		const T &base = future ? newest : oldest;
++		time_duration_ns delta_ns = timestamp_ns - base.timestamp;
++		bool clamped = false;
++		if (max_predict_age_ns > 0) {
++			const time_duration_ns max_delta_ns = future ? max_predict_age_ns : -max_predict_age_ns;
++			if ((future && delta_ns > max_delta_ns) || (!future && delta_ns < max_delta_ns)) {
++				delta_ns = max_delta_ns;
++				clamped = true;
++			}
++		}
++
++		T predicted = base;
++		xrt_space_relation &relation = predicted.relation;
++		if (max_linear_speed_m_s > 0.0f &&
++		    (relation.relation_flags & XRT_SPACE_RELATION_LINEAR_VELOCITY_VALID_BIT) != 0) {
++			clamped |= clamp_prediction_speed(relation.linear_velocity, max_linear_speed_m_s);
++		}
++		if (max_angular_speed_rad_s > 0.0f &&
++		    (relation.relation_flags & XRT_SPACE_RELATION_ANGULAR_VELOCITY_VALID_BIT) != 0) {
++			clamped |= clamp_prediction_speed(relation.angular_velocity, max_angular_speed_rad_s);
++		}
++
++		out_entry = predicted.predict(delta_ns);
++		if (clamped) {
++			out_entry.relation.relation_flags = static_cast<enum xrt_space_relation_flags>(
++			    out_entry.relation.relation_flags &
++			    ~(XRT_SPACE_RELATION_ORIENTATION_TRACKED_BIT | XRT_SPACE_RELATION_POSITION_TRACKED_BIT));
++		}
++		if (out_clamped != nullptr) {
++			*out_clamped = clamped;
++		}
++		return future ? M_RELATION_HISTORY_RESULT_PREDICTED : M_RELATION_HISTORY_RESULT_REVERSE_PREDICTED;
++	}
++
++	/*!
+ 	 * Gets an exact entry, if it exists.
+ 	 *
+ 	 * Call with @ref mutex held.
+--- a/src/xrt/tracking/constellation/optimizer/sensor_fusion.cpp
++++ b/src/xrt/tracking/constellation/optimizer/sensor_fusion.cpp
+@@ -199,6 +199,11 @@
+  */
+ constexpr double kMaxSeedVelocityMetersPerSecond = 10.0;
+ 
++//! Bounds on extrapolating a controller relation past the newest (or before the oldest) stored IMU relation.
++constexpr timepoint_ns kMaxControllerPredictionAgeNs = 100 * U_TIME_1MS_IN_NS;
++constexpr float kMaxControllerPredictionLinearSpeedMps = 10.0f;
++constexpr float kMaxControllerPredictionAngularSpeedRadPerSec = 40.0f;
++
+ /*!
+  * Longest IMU interval to propagate a position seed across, roughly how long until we can no longer trust the dead
+  * reckoned position in favour of the PnP position.
+@@ -1588,6 +1593,19 @@
+ 	PoseCovarianceMatrix cov_model = inout_solve.covariance;
+ 
+ 	Vector3d world_velocity = map_vec3_f64(inout_solve.world_velocity);
++	/*
++	 * Anchor every optical-loss excursion to the last fused optical pose, not to wherever the coast happened to be
++	 * when the stale window opened. The full-IMU window is part of the same excursion and must count against its
++	 * bound; otherwise a bad velocity can carry the controller metres away during those 0.2/0.5 seconds before the
++	 * speed-adaptive coast limit starts to apply.
++	 */
++	const bool optical_anchor_valid =
++	    !t_constellation_upstream_profile() && have_optical_fix && fusion->device.latest_solve.has_value();
++	Vector3d optical_anchor = Vector3d::Zero();
++	if (optical_anchor_valid) {
++		optical_anchor = map_vec3_f64(fusion->device.latest_solve->Tcv_world_device);
++	}
++	const double hard_max_coast_m = optical_anchor_valid ? deadReckonMaxCoastMeters() : 0.0;
+ 	for (const auto &sample : imu_samples) {
+ 		const double since_optical_s = time_ns_to_s(sample.timestamp_ns - optical_ns);
+ 		/*
+@@ -1639,6 +1657,29 @@
+ 
+ 		Q_world_model = (Q_world_imu * Q_model_imu.conjugate()).normalized();
+ 
++		if (!stale && optical_anchor_valid && hard_max_coast_m > 0.0) {
++			const Vector3d offset = T_world_device - optical_anchor;
++			const double travelled = offset.norm();
++			if (travelled >= hard_max_coast_m - 1e-9) {
++				if (travelled > hard_max_coast_m) {
++					T_world_device = optical_anchor + offset * (hard_max_coast_m / travelled);
++				}
++				// Keep the internal velocity so the stale damping decision still sees the real motion, but do not
++				// keep reporting a tracked position that is sitting on the bound.
++				trusted = false;
++				static std::atomic<uint64_t> reported[8];
++				const size_t slot = std::min<size_t>((size_t)fusion->device.id, 7);
++				const uint64_t n = ++reported[slot];
++				if (n <= 5 || (n & (n - 1)) == 0) {
++					SF_WARN(fusion,
++					        "Controller %d optical-loss excursion reached the %.2f m hard limit %.0f ms after its "
++					        "last optical fix; position held and tracked cleared at ts %" PRIi64,
++					        (int)fusion->device.id, hard_max_coast_m, since_optical_s * 1e3,
++					        sample.timestamp_ns);
++				}
++			}
++		}
++
+ 		if (stale) {
+ 			// No optical fix for too long. Do not integrate accelerometer samples while stale, because an
+ 			// uncalibrated bias or tilted gravity estimate turns into a constant drift acceleration that pushes
+@@ -1663,10 +1704,11 @@
+ 				world_velocity = sample_start_velocity * exp(-clamped_dt / tau);
+ 				T_world_device = sample_start_position + world_velocity * clamped_dt;
+ 				if (!inout_solve.stale_anchor) {
++					const Vector3d anchor = optical_anchor_valid ? optical_anchor : sample_start_position;
+ 					inout_solve.stale_anchor = xrt_vec3_f64{
+-					    sample_start_position.x(),
+-					    sample_start_position.y(),
+-					    sample_start_position.z(),
++					    anchor.x(),
++					    anchor.y(),
++					    anchor.z(),
+ 					};
+ 					const double limit_m = deadReckonCoastLimitMeters(sample_start_velocity.norm(), tau);
+ 					if (limit_m > 0.0) {
+@@ -1680,16 +1722,23 @@
+ 					const Vector3d anchor = map_vec3_f64(*inout_solve.stale_anchor);
+ 					const Vector3d offset = T_world_device - anchor;
+ 					const double travelled = offset.norm();
+-					if (travelled > max_coast_m) {
+-						T_world_device = anchor + offset * (max_coast_m / travelled);
++					if (travelled >= max_coast_m - 1e-9) {
++						if (travelled > max_coast_m) {
++							T_world_device = anchor + offset * (max_coast_m / travelled);
++						}
+ 						world_velocity = Vector3d::Zero();
++						if (!inout_solve.coast_bounded) {
++							SF_WARN(fusion,
++							        "Controller %d dead-reckon coast stopped at its %.2f m bound from the last optical "
++							        "pose; tracked cleared at ts %" PRIi64,
++							        (int)fusion->device.id, max_coast_m, sample.timestamp_ns);
++						}
+ 						inout_solve.coast_bounded = true;
+ 						trusted = false;
+ 					}
+ 				}
+ 			}
+ 		}
+-
+ 		xrt_space_relation relation = {
+ 		    .relation_flags = static_cast<xrt_space_relation_flags>(
+ 		        XRT_SPACE_RELATION_ORIENTATION_VALID_BIT | XRT_SPACE_RELATION_POSITION_VALID_BIT |
+@@ -3698,13 +3747,37 @@
+ 	}
+ 
+ 	CovarianceRelationHistoryEntry entry{};
+-	auto result = this->device.imu_relation_history.get(requested_time_ns, entry);
++	bool prediction_clamped = false;
++	const auto result = t_constellation_upstream_profile()
++	                        ? this->device.imu_relation_history.get(requested_time_ns, entry)
++	                        : this->device.imu_relation_history.getBounded(requested_time_ns,
++	                                                                        entry,
++	                                                                        kMaxControllerPredictionAgeNs,
++	                                                                        kMaxControllerPredictionLinearSpeedMps,
++	                                                                        kMaxControllerPredictionAngularSpeedRadPerSec,
++	                                                                        &prediction_clamped);
+ 	if (result != M_RELATION_HISTORY_RESULT_INVALID) {
+ 		out_relation = entry.relation;
+ 		if (out_covariance != nullptr) {
+ 			*out_covariance = entry.covariance;
+ 		}
+ 	}
++	if (prediction_clamped) {
++		static std::atomic<uint64_t> reported[8];
++		const size_t slot = std::min<size_t>((size_t)this->device.id, 7);
++		const uint64_t n = ++reported[slot];
++		if (n <= 5 || (n & (n - 1)) == 0) {
++			SF_WARN(this,
++			        "Controller %d pose query at %" PRIi64 " was clamped to %" PRIi64
++			        " (%.1f ms from the history edge): stale pose extrapolation is limited to %.0f ms, "
++			        "%.0f m/s and %.0f rad/s; tracked cleared",
++			        (int)this->device.id, requested_time_ns, entry.timestamp,
++			        time_ns_to_s(requested_time_ns - entry.timestamp) * 1e3,
++			        time_ns_to_s(kMaxControllerPredictionAgeNs) * 1e3,
++			        (double)kMaxControllerPredictionLinearSpeedMps,
++			        (double)kMaxControllerPredictionAngularSpeedRadPerSec);
++		}
++	}
+ 
+ 	SF_TRACE(this, "Used IMU relation history for pose at ts %" PRIi64 ", got result %d", requested_time_ns,
+ 	         static_cast<int>(result));
+--- a/tests/tests_constellation_recovery.cpp
++++ b/tests/tests_constellation_recovery.cpp
+@@ -1341,14 +1341,84 @@
+ 		push_quiet_imu(ts);
+ 	}
+ 	fusion.getTrackedPose(kBaseNs + 5000 * kMs, relation);
+-	CHECK((relation.relation_flags & XRT_SPACE_RELATION_POSITION_TRACKED_BIT) != 0);
+-	CHECK(relation.pose.position.x > 0.85f);
++	// The speed-adaptive 0.75 m bound is measured from the last optical pose, so the full-IMU window no longer
++	// buys extra distance before the coast limit starts to apply.
++	CHECK((relation.relation_flags & XRT_SPACE_RELATION_POSITION_TRACKED_BIT) == 0);
++	CHECK(relation.pose.position.x > 0.74f);
++	CHECK(relation.pose.position.x < 0.76f);
+ 
+ 	for (int64_t ts = kBaseNs + 5002 * kMs; ts <= kBaseNs + 5700 * kMs; ts += 2 * kMs) {
+ 		push_quiet_imu(ts);
+ 	}
+ 	fusion.getTrackedPose(kBaseNs + 5700 * kMs, relation);
+ 	CHECK((relation.relation_flags & XRT_SPACE_RELATION_POSITION_TRACKED_BIT) == 0);
++	CHECK(relation.pose.position.x > 0.74f);
++	CHECK(relation.pose.position.x < 0.76f);
++}
++
++TEST_CASE("Optical-loss excursion limit includes the full-IMU window", "[constellation][recovery][dead-reckon]")
++{
++	using optimizer::sensor_fusion::DeviceSolveState;
++	using optimizer::sensor_fusion::SensorFusion;
++	Fixture fixture;
++	SensorFusion &fusion = *fixture.device->sensor_fusion;
++	DeviceSolveState solve{};
++	solve.time_ns = kBaseNs;
++	solve.Tcv_world_device = {0.0, 0.0, 0.0};
++	solve.Qcv_world_device = XRT_QUAT_IDENTITY;
++	solve.world_velocity = {4.0, 0.0, 0.0};
++	fusion.device.latest_solve = solve;
++	fusion.device.latest_imu_reckon = solve;
++
++	// Fast rotation extends the un-damped window to 0.5 s. A 4 m/s velocity would put the controller 1.6 m from
++	// the last optical pose before the stale window even opens; the excursion bound has to cover this phase.
++	for (int64_t ts = kBaseNs + 2 * kMs; ts <= kBaseNs + 400 * kMs; ts += 2 * kMs) {
++		xrt_imu_sample sample{};
++		sample.timestamp_ns = ts;
++		sample.gyro_rad_secs = {0.0, 0.2, 0.0};
++		fusion.pushImuSample(sample);
++	}
++	xrt_space_relation relation = XRT_SPACE_RELATION_ZERO;
++	fusion.getTrackedPose(kBaseNs + 400 * kMs, relation);
++	CHECK(relation.pose.position.x > 0.99f);
++	CHECK(relation.pose.position.x <= 1.0f + 1e-4f);
++	CHECK((relation.relation_flags & XRT_SPACE_RELATION_POSITION_TRACKED_BIT) == 0);
++	CHECK((relation.relation_flags & XRT_SPACE_RELATION_POSITION_VALID_BIT) != 0);
++}
++
++TEST_CASE("Controller pose queries cannot extrapolate a stale history without bound",
++          "[constellation][recovery][dead-reckon]")
++{
++	using optimizer::sensor_fusion::DeviceSolveState;
++	using optimizer::sensor_fusion::SensorFusion;
++	Fixture fixture;
++	SensorFusion &fusion = *fixture.device->sensor_fusion;
++	DeviceSolveState solve{};
++	solve.time_ns = kBaseNs;
++	solve.Tcv_world_device = {0.0, 0.0, 0.0};
++	solve.Qcv_world_device = XRT_QUAT_IDENTITY;
++	solve.world_velocity = {30.0, 0.0, 0.0};
++	fusion.device.latest_solve = solve;
++	fusion.device.latest_imu_reckon = solve;
++	for (int64_t ts = kBaseNs + 2 * kMs; ts <= kBaseNs + 4 * kMs; ts += 2 * kMs) {
++		xrt_imu_sample sample{};
++		sample.timestamp_ns = ts;
++		fusion.pushImuSample(sample);
++	}
++	// Stop the IMU stream. A far-future query used to extrapolate the last 30 m/s velocity for seconds, flying
++	// out of the room and still reporting the result as tracked. Age (100 ms) and speed (10 m/s) both have to
++	// apply: 30 m/s alone would reach 3 m, and the raw age alone would not bound the speed.
++	xrt_space_relation relation = XRT_SPACE_RELATION_ZERO;
++	fusion.getTrackedPose(kBaseNs + 5000 * kMs, relation);
++	CHECK(relation.pose.position.x > 0.2f);
++	CHECK(relation.pose.position.x < 1.2f);
++	CHECK((relation.relation_flags & XRT_SPACE_RELATION_POSITION_TRACKED_BIT) == 0);
++	CHECK((relation.relation_flags & XRT_SPACE_RELATION_POSITION_VALID_BIT) != 0);
++
++	// A query before the oldest entry is also bounded rather than extrapolating the same velocity backwards.
++	fusion.getTrackedPose(kBaseNs - 5000 * kMs, relation);
++	CHECK(std::abs(relation.pose.position.x) < 1.2f);
++	CHECK((relation.relation_flags & XRT_SPACE_RELATION_POSITION_TRACKED_BIT) == 0);
+ }
+ 
+ TEST_CASE("Fast motion extends the full dead-reckon window past its base limit",

@@ -4,7 +4,7 @@
 
 **Hello! Please go and say a big thank you to everyone who is involded in Monado, Ultradevs Basalt and Envision. Without their groundwork slopviber like me couldnt do things like these. The second their Work is at the same feature list as this the "Fork" will be closed.**
 
-# p3cExtended (`v0.3.2`)
+# p3cExtended (`v0.3.3`)
 
 Native Linux (Wayland) OpenXR stack for **Pimax Crystal Super** and **Dream Air** headsets — no proprietary runtime required.
 

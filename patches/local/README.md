@@ -22,7 +22,7 @@ order, and aborts if one does not apply:
 
 The former 57-file Monado series is consolidated into eight patches, followed by
 subsequent numbered fixes, applied in filename order on top of Monado commit
-`969661530f520560aca61727ec4e6330768ffdc6`:
+`61fda93d0408b34dc9f756e9c280c582858d9ba8`:
 
 | Patch | Contents |
 |---|---|
@@ -358,7 +358,7 @@ option.
    must update this index and the current documentation. Order matters: the PKGBUILD
    applies them by name.
 2. Verify on a clean worktree of the pinned Monado
-   (`969661530f520560aca61727ec4e6330768ffdc6`):
+   (`61fda93d0408b34dc9f756e9c280c582858d9ba8`):
    `git apply --check <patch>`, then apply the whole series in order.
 3. Update this file: one line in the index, plus any option in the table.
 

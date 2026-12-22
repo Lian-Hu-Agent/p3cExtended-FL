@@ -111,7 +111,7 @@ Do **not** set `XRT_COMPOSITOR_DESIRED_MODE`.
 | `CONSTELLATION_DEAD_RECKON_FAST_S` | Full-IMU integration window granted once per stale interval when the calibrated gyro rate at the end of the base window exceeds `CONSTELLATION_DEAD_RECKON_FAST_GYRO_RAD_S`; a value not greater than the base window disables the extension (`0047`) | `0.5 s` |
 | `CONSTELLATION_DEAD_RECKON_FAST_GYRO_RAD_S` | Calibrated gyro angular-rate threshold that grants the fast dead-reckon extension (`0047`) | `0.1 rad/s` |
 | `CONSTELLATION_DEAD_RECKON_SLOW_SPEED_M_S` / `_SLOW_DAMP_S` | Initial stale speed below which the slow damping is captured, and that damping | `0.1 m/s` / `0.05 s` |
-| `CONSTELLATION_DEAD_RECKON_MIN_CM` / `_MAX_CM` | Speed-adaptive coast distance bounds; `_MAX_CM=0` disables the clamp | `5 / 100 cm` |
+| `CONSTELLATION_DEAD_RECKON_MIN_CM` / `_MAX_CM` | Speed-adaptive coast distance bounds, also used as the full-IMU optical-loss hard limit (`0054` raised the defaults from 5/100); `_MAX_CM=0` disables the clamp | `25 / 250 cm` |
 | `CONSTELLATION_DEAD_RECKON_LIMIT_SCALE` | Fraction of `speed * tau` allowed by the stale coast bound; `0.5` restores the previous half-distance bound | `1.0` |
 | `CONSTELLATION_TRACKED_GRACE_S` | Time past `CONSTELLATION_MAX_DEAD_RECKON_S` that `POSITION_TRACKED` is kept while the coast stays credible; `0` clears it with the hold | `5.0 s` |
 | `PIMAX_STICK_DEADZONE` | Thumbstick center dead zone (`0`–`50`%) — **Applies live** | `0` |

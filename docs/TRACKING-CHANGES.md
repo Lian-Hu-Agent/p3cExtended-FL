@@ -448,6 +448,16 @@ single-purpose, troubleshooting-free counterparts under
 
 ---
 
+## Raw-peak local-contrast gate for FOV-exit flight (local `monado/0053`, 2026-12-22)
+
+* **Symptom:** the 2026-12-22 16:37 capture's right-controller FOV-exit episode accepted a raw-peak fallback pose from camera 1 with 64 secondary blobs (5/7 LEDs, 0.355 px RMS) and confirmed a 142 cm / 79° jump while only three real controller LEDs were visible at the image edge. Fusion was reset and the hand remained untracked for about 15 s; a later normal two-camera solve reacquired it.
+* **Cause:** the camera was looking at an IR-lit room. The frame immediately after the false solve contains three normal controller LED blobs and 187 raw local maxima above the threshold-75 floor; the ambient peaks have 9×9 local-median contrast ≤35 counts while the real LEDs have about 225. Raw-peak detection only checked a 3×3 local maximum and an absolute grey level, so background texture was reported as LED observations. Those peaks gave the combined correspondence search enough false points to form a 5/7-LED pose from a partial ring.
+* **Fix:** in `raw_peak_recovery_detect`, a secondary peak must exceed the median of its 9×9 neighbourhood by at least 40 intensity counts before it is reported. This is a detection-stage gate before the fallback's combined search; pose acceptance, priors, jump confirmation, fusion and the raw-peak threshold default 75 are unchanged. The bright-texture/dim-isolated-point regression covers the new rule.
+* **Verification:** `tests_constellation_raw_peak_recovery` **5 cases / 41 assertions**, CTest `constellation|clock|inertial` **8/8**. The 0053 patch applies to the `0001–0052` baseline and matches the compiled files; candidate package 176 contains it. No real-headset A/B yet.
+* **Limits:** the 40-count gate and 9×9 median were selected from this capture and the event-window frames; real-headset use must confirm it removes ambient texture without dropping dim but genuine LEDs. The raw-peak fallback still exists and all other reacquisition rules remain unchanged.
+
+---
+
 ## Uncorroborated first-seed fallback lockout (local `monado/0045`)
 
 * **Symptom:** the 2026-12-18 22:20 log has device 1 (right controller) with no usable optical track for the whole 88.5 s session. Output is `NoRelation/0x0` until 61.66 s, then one wrong `Live/0x3f` pose flies to about 4.5 m and later nearly all `Live/0x1b` (no `POSITION_TRACKED`) poses sit around 2.15 m. Device 1 has `prior present 0` at least through 47.1 s while its accepted solves disagree with the seed by 100–175°, and `No rescue candidate` repeats.

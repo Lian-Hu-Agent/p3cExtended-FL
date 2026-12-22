@@ -81,7 +81,7 @@ Do **not** set `XRT_COMPOSITOR_DESIRED_MODE`.
 |---|---|---|
 | `PIMAX_CONSTELLATION` | Inside-out LED controller tracking (`1` / `0`) | `1` |
 | `CONSTELLATION_RAW_PEAK_FALLBACK` | Retry ordinary-search failures with secondary raw IR peaks (`1` / `0`; explicit `0` disables) | `1` |
-| `CONSTELLATION_RAW_PEAK_THRESHOLD` | Secondary raw-peak grey level when fallback is enabled; ordinary blobs remain at threshold 80 | `75` |
+| `CONSTELLATION_RAW_PEAK_THRESHOLD` | Secondary raw-peak grey level when fallback is enabled; ordinary blobs remain at threshold 80. Since local `0053`, a secondary peak must also exceed its 9×9 local median by 40 counts, so ambient-lit texture is not emitted as a peak | `75` |
 | `CONSTELLATION_P3P_CACHE` | Reuse exact P3P results when consecutive quadruples share their first three LED/blob pairs; about 20% faster with unchanged output (`0` disables) | `1` |
 | `PIMAX_CTRL_IMU_CALIBRATED` | Measured per-hand gyro bias/affine calibration; explicit `1` enables it in either tracker profile, `0` selects raw gyro; clock auto-calibration stays on | `1` for Pimax Extended; `0` for `upstream`/`stock`/`beyley` when unset |
 | `PIMAX_CTRL_IMU_OFFSET_MS` | Optional fixed controller IMU-to-camera offset override (`-50`–`50` ms); unset uses the model seed and per-hand online auto-lock | Unset / automatic |

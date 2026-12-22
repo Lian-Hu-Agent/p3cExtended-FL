@@ -181,19 +181,25 @@ export CONSTELLATION_TRACKER_DATA_RECORDER_OUTPUT="$SESSION/samples.ctdat"
 export CONSTELLATION_TRACKER_LOG=warn
 export PIMAX_CTRL_IMU_CSV="$SESSION/imu.csv"
 export PIMAX_BLOB_DUMP="$SESSION/blobs.csv"
+# Per-solve provenance (path, LED/blob counts, prior residuals) plus HMD IMU/SLAM pose traces.
+export PIMAX_TRACKING_DIAG="$SESSION/diag"
 export PIMAX_SESSION_LOG=1
 export PIMAX_LOG=info
 
 if [[ "$MODE" == game-on ]]; then
     envision-pimax 2>&1 | tee "$SESSION/capture.log"
 else
+    # Keep a long post-roll: a false re-acquisition can land several seconds after the gap ends.
     p3c-ir-event-capture \
         --output "$SESSION/events" \
         --pose "$SESSION/pose.csv" \
-        --max-events 4 \
-        --max-bytes 2000000000 \
-        --max-bands 240 \
-        --max-active-s 8 \
+        --max-events 32 \
+        --max-bytes 16000000000 \
+        --max-bands 720 \
+        --max-active-s 12 \
+        --pre 2 \
+        --post 8 \
+        --gap-ms 2000 \
         -- envision-pimax 2>&1 | tee "$SESSION/capture.log"
 fi
 

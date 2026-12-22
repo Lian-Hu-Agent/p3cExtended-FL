@@ -10,8 +10,11 @@ Status: **done** = works and verified in the headset; **built** = code exists, n
 
 > **Patch-number note:** references such as `monado/0067`, `envision/0032`, or a bare
 > historical patch number are archival pre-consolidation IDs, not current
-  > `patches/local/` filenames. Entries explicitly marked local `monado/0001`–`0051`,
-> local `envision/0001`–`0003`, or `basalt/0001` use the current series. See the
+> `patches/local/` filenames. The current Monado series is consolidated as
+> `monado/0001`–`0007`; entries written before the 2026-12-22 consolidation that
+> mention Monado `0002`–`0054` feature patches refer to the former series, whose
+> final tree is preserved by the seven current files. The Envision `0001`–`0003`
+> and Basalt `0001` series are unchanged. See the
 > [current local patch index](../patches/local/README.md).
 
 ## Envision UI (branch `pimax` of `src/envision`, patches in `patches/local/envision/`)

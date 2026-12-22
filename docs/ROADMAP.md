@@ -2,6 +2,10 @@
 
 Open work, roughly in priority order. Status of every feature: [FEATURES.md](FEATURES.md).
 
+> **Patch-number note:** local Monado feature numbers below refer to the former
+> pre-2026-12-22 `0001`–`0054` series; current consolidated files are
+> `monado/0001`–`0007` (see the [local patch index](../patches/local/README.md)).
+
 ## 1. Tracking
 - **Cross-scene numeric tuning:** local `monado/0015`–`0017` adopt multiview coverage, prior-gate and gap-ambiguity values after independent reviews and full-chain replay. A further six-axis coast search completed 729 cells and 189 seven-scene candidate replays but found no dynamically safe improvement. See the [joint tuning results and negative controls](../追踪测试结果.md#numeric-exhaustion-20261212).
 - **Controller offline scheme and finite-grid audit:** the 2026-12-12 pass rechecked upstream proposals and completed explicit temporal, fusion-noise, bias-anchor, coast, raw-IR split and robust-PnP grids. Local `monado/0014` adopts rescue 6, 75% gyro noise densities and speed-selected coast damping; fixed strong damping and the other candidates were rejected. See the [full measurements and negative controls](../追踪测试结果.md#web-numeric-20261212).

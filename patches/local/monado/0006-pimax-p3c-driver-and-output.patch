@@ -1,0 +1,2346 @@
+pimax_p3c: consolidate capture/runtime, calibrated IMU, status recovery, output diagnostics and controller jump filtering
+
+diff --git a/src/xrt/auxiliary/math/m_relation_history.hpp b/src/xrt/auxiliary/math/m_relation_history.hpp
+index 4550963..061b648 100644
+--- a/src/xrt/auxiliary/math/m_relation_history.hpp
++++ b/src/xrt/auxiliary/math/m_relation_history.hpp
+@@ -29,6 +29,7 @@
+ #include "m_relation_history.h"
+ 
+ #include <algorithm>
++#include <cmath>
+ #include <mutex>
+ #include <optional>
+ #include <assert.h>
+@@ -37,6 +38,28 @@
+ 
+ namespace xrt::auxiliary::math {
+ 
++//! Clamps a velocity used only for extrapolating beyond the stored history; returns whether it was clamped.
++static inline bool
++clamp_prediction_speed(xrt_vec3 &velocity, float max_speed)
++{
++	if (!(max_speed > 0.0f)) {
++		return false;
++	}
++	const float speed_sq = velocity.x * velocity.x + velocity.y * velocity.y + velocity.z * velocity.z;
++	if (!std::isfinite(speed_sq)) {
++		velocity = {0.0f, 0.0f, 0.0f};
++		return true;
++	}
++	if (speed_sq <= max_speed * max_speed) {
++		return false;
++	}
++	const float scale = max_speed / std::sqrt(speed_sq);
++	velocity.x *= scale;
++	velocity.y *= scale;
++	velocity.z *= scale;
++	return true;
++}
++
+ struct RelationHistoryEntry
+ {
+ 	xrt_space_relation relation XRT_SPACE_RELATION_ZERO;
+@@ -288,6 +311,85 @@ public: // Methods (thread-unsafe)
+ 		return M_RELATION_HISTORY_RESULT_INTERPOLATED;
+ 	}
+ 
++	/*!
++	 * Gets the device's relation at the specified timestamp, with bounded extrapolation beyond the stored history.
++	 *
++	 * Interpolation inside the buffer is unchanged. A query outside the buffer is clamped to at most
++	 * @p max_predict_age_ns (zero disables the age cap), and its velocity is clamped to the supplied limits before
++	 * predicting. Only the age cap clears the tracked bits on the returned relation: a pose extrapolated past the
++	 * history horizon is no longer an observation, while a pose within that horizon whose extrapolation velocity had
++	 * to be clamped remains tracked. @p out_clamped reports either clamp and @p out_age_clamped reports specifically
++	 * the history-horizon clamp.
++	 *
++	 * Thread safe, holds @ref mutex itself.
++	 */
++	m_relation_history_result
++	getBounded(timepoint_ns timestamp_ns,
++	           T &out_entry,
++	           time_duration_ns max_predict_age_ns,
++	           float max_linear_speed_m_s,
++	           float max_angular_speed_rad_s,
++	           bool *out_clamped,
++	           bool *out_age_clamped = nullptr) const
++	{
++		if (out_clamped != nullptr) {
++			*out_clamped = false;
++		}
++		if (out_age_clamped != nullptr) {
++			*out_age_clamped = false;
++		}
++		std::unique_lock<os::Mutex> lock(this->mutex);
++		if (this->impl.empty() || timestamp_ns == 0) {
++			out_entry = {};
++			return M_RELATION_HISTORY_RESULT_INVALID;
++		}
++
++		const T &oldest = this->impl.front();
++		const T &newest = this->impl.back();
++		if (timestamp_ns >= oldest.timestamp && timestamp_ns <= newest.timestamp) {
++			return this->getLocked(timestamp_ns, out_entry);
++		}
++
++		const bool future = timestamp_ns > newest.timestamp;
++		const T &base = future ? newest : oldest;
++		time_duration_ns delta_ns = timestamp_ns - base.timestamp;
++		bool clamped = false;
++		bool age_clamped = false;
++		if (max_predict_age_ns > 0) {
++			const time_duration_ns max_delta_ns = future ? max_predict_age_ns : -max_predict_age_ns;
++			if ((future && delta_ns > max_delta_ns) || (!future && delta_ns < max_delta_ns)) {
++				delta_ns = max_delta_ns;
++				clamped = true;
++				age_clamped = true;
++			}
++		}
++
++		T predicted = base;
++		xrt_space_relation &relation = predicted.relation;
++		if (max_linear_speed_m_s > 0.0f &&
++		    (relation.relation_flags & XRT_SPACE_RELATION_LINEAR_VELOCITY_VALID_BIT) != 0) {
++			clamped |= clamp_prediction_speed(relation.linear_velocity, max_linear_speed_m_s);
++		}
++		if (max_angular_speed_rad_s > 0.0f &&
++		    (relation.relation_flags & XRT_SPACE_RELATION_ANGULAR_VELOCITY_VALID_BIT) != 0) {
++			clamped |= clamp_prediction_speed(relation.angular_velocity, max_angular_speed_rad_s);
++		}
++
++		out_entry = predicted.predict(delta_ns);
++		if (age_clamped) {
++			out_entry.relation.relation_flags = static_cast<enum xrt_space_relation_flags>(
++			    out_entry.relation.relation_flags &
++			    ~(XRT_SPACE_RELATION_ORIENTATION_TRACKED_BIT | XRT_SPACE_RELATION_POSITION_TRACKED_BIT));
++		}
++		if (out_clamped != nullptr) {
++			*out_clamped = clamped;
++		}
++		if (out_age_clamped != nullptr) {
++			*out_age_clamped = age_clamped;
++		}
++		return future ? M_RELATION_HISTORY_RESULT_PREDICTED : M_RELATION_HISTORY_RESULT_REVERSE_PREDICTED;
++	}
++
+ 	/*!
+ 	 * Gets an exact entry, if it exists.
+ 	 *
+diff --git a/src/xrt/drivers/pimax_p3c/src/device/camera/camera_settings.rs b/src/xrt/drivers/pimax_p3c/src/device/camera/camera_settings.rs
+index 4fdae1d..ca090ed 100644
+--- a/src/xrt/drivers/pimax_p3c/src/device/camera/camera_settings.rs
++++ b/src/xrt/drivers/pimax_p3c/src/device/camera/camera_settings.rs
+@@ -7,6 +7,8 @@ pub struct CameraSettings {
+     gain_visual: AtomicU16,
+     exposure_ir_us: AtomicU16,
+     gain_ir: AtomicU16,
++    /// `PIMAX_IR_EXPOSURE_US` or `PIMAX_IR_GAIN` was set at startup, pinning the IR values.
++    ir_fixed_override: bool,
+ }
+ 
+ impl CameraSettings {
+@@ -65,6 +67,7 @@ impl CameraSettings {
+             gain_visual: AtomicU16::new(Self::DEFAULT_GAIN_VISUAL),
+             exposure_ir_us: AtomicU16::new(exposure_ir_us),
+             gain_ir: AtomicU16::new(gain_ir),
++            ir_fixed_override: overridden,
+         }
+     }
+ 
+@@ -103,15 +106,65 @@ impl CameraSettings {
+         self.exposure_ir_us.store(exposure_us, Ordering::Relaxed);
+         self.gain_ir.store(gain, Ordering::Relaxed);
+     }
++
++    /// True when `PIMAX_IR_EXPOSURE_US` or `PIMAX_IR_GAIN` pinned the IR values at startup.
++    /// `IrAutoExposure` must leave the IR settings alone in that case.
++    pub fn ir_fixed_override(&self) -> bool {
++        self.ir_fixed_override
++    }
+ }
+ 
+ impl Default for CameraSettings {
+     fn default() -> Self {
++        let mut exposure_ir_us = Self::DEFAULT_EXPOSURE_IR_US;
++        let mut gain_ir = Self::DEFAULT_GAIN_IR;
++        let mut exposure_source = "default";
++        let mut gain_source = "default";
++
++        let exposure_env = std::env::var("PIMAX_IR_EXPOSURE_US").ok();
++        let gain_env = std::env::var("PIMAX_IR_GAIN").ok();
++
++        if let Some(raw) = exposure_env.as_deref() {
++            match raw.trim().parse::<u32>() {
++                Ok(value) => {
++                    let (lo, hi) = Self::EXPOSURE_IR_RANGE;
++                    exposure_ir_us = value.clamp(lo as u32, hi as u32) as u16;
++                    exposure_source = "env PIMAX_IR_EXPOSURE_US";
++                }
++                Err(_) => warn!(
++                    "PIMAX_IR_EXPOSURE_US={raw}: expected an integer in {}..={}, using default {}",
++                    Self::EXPOSURE_IR_RANGE.0, Self::EXPOSURE_IR_RANGE.1, exposure_ir_us
++                ),
++            }
++        }
++
++        if let Some(raw) = gain_env.as_deref() {
++            match raw.trim().parse::<u16>() {
++                Ok(value) => {
++                    let (lo, hi) = Self::GAIN_IR_RANGE;
++                    gain_ir = value.clamp(lo, hi);
++                    gain_source = "env PIMAX_IR_GAIN";
++                }
++                Err(_) => warn!(
++                    "PIMAX_IR_GAIN={raw}: expected an integer in {}..={}, using default {}",
++                    Self::GAIN_IR_RANGE.0, Self::GAIN_IR_RANGE.1, gain_ir
++                ),
++            }
++        }
++
++        let ir_fixed_override = exposure_env.is_some() || gain_env.is_some();
++        if ir_fixed_override {
++            info!(
++                "IR fixed exposure: exposure_us={exposure_ir_us} ({exposure_source}), gain={gain_ir} ({gain_source}), IR auto exposure disabled"
++            );
++        }
++
+         Self {
+             exposure_visual_us: AtomicU16::new(Self::DEFAULT_EXPOSURE_VISUAL_US),
+             gain_visual: AtomicU16::new(Self::DEFAULT_GAIN_VISUAL),
+-            exposure_ir_us: AtomicU16::new(Self::DEFAULT_EXPOSURE_IR_US),
+-            gain_ir: AtomicU16::new(Self::DEFAULT_GAIN_IR),
++            exposure_ir_us: AtomicU16::new(exposure_ir_us),
++            gain_ir: AtomicU16::new(gain_ir),
++            ir_fixed_override,
+         }
+     }
+ }
+diff --git a/src/xrt/drivers/pimax_p3c/src/device/camera/exposure.rs b/src/xrt/drivers/pimax_p3c/src/device/camera/exposure.rs
+index 84c0b39..6b3b72c 100644
+--- a/src/xrt/drivers/pimax_p3c/src/device/camera/exposure.rs
++++ b/src/xrt/drivers/pimax_p3c/src/device/camera/exposure.rs
+@@ -107,7 +107,12 @@ impl IrAutoExposure {
+     pub fn update(&mut self, tracking: &Tracking, header: &FrameHeader, band: &FrameRef) {
+         // Pimax Play keeps IR fixed at 40 us / gain 62 (0x28 / 0x3e). Dynamic IR dimming dropped
+         // gain down to 4 after close-up passes, starving grazing-angle LEDs at arm's length.
+-        // Set PIMAX_IR_AUTO_EXPOSURE=1 to re-enable dynamic IR auto-exposure.
++        // Set PIMAX_IR_AUTO_EXPOSURE=1 to re-enable dynamic IR auto-exposure; PIMAX_IR_EXPOSURE_US
++        // and PIMAX_IR_GAIN pin other fixed values at startup and always disable this loop.
++        let settings = &tracking.camera_settings;
++        if settings.ir_fixed_override() {
++            return;
++        }
+         static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+         let enabled = *ENABLED.get_or_init(|| {
+             std::env::var("PIMAX_IR_AUTO_EXPOSURE")
+@@ -117,7 +122,6 @@ impl IrAutoExposure {
+         if !enabled {
+             return;
+         }
+-        let settings = &tracking.camera_settings;
+         let (exposure, gain) = settings.ir();
+         if !ready(header, exposure, gain) {
+             return;
+diff --git a/src/xrt/drivers/pimax_p3c/src/device/camera/mod.rs b/src/xrt/drivers/pimax_p3c/src/device/camera/mod.rs
+index 969757c..96e5810 100644
+--- a/src/xrt/drivers/pimax_p3c/src/device/camera/mod.rs
++++ b/src/xrt/drivers/pimax_p3c/src/device/camera/mod.rs
+@@ -61,6 +61,7 @@ impl Cameras {
+             visual_exposure: VisualAutoExposure::new(),
+             ir_exposure: IrAutoExposure,
+             tap: FrameTap::new(),
++            ir_tap: FrameTap::new_ir(),
+             passthrough,
+         }));
+         // The hub has a single layout and its frame rate is set over HID, so any mode will do.
+@@ -120,6 +121,7 @@ struct CameraSource {
+     visual_exposure: VisualAutoExposure,
+     ir_exposure: IrAutoExposure,
+     tap: Option<FrameTap>,
++    ir_tap: Option<FrameTap>,
+     passthrough: Option<PassthroughSink>,
+ }
+ 
+@@ -158,19 +160,22 @@ impl CameraSource {
+         let Some(timestamp_ns) = self.host_timestamp_ns(&header) else { return };
+         let Some(band) = FrameRef::band(captured, &header, timestamp_ns) else { return };
+         if header.kind == Kind::Ir {
+-            self.on_ir_frame(&header, &band);
++            self.on_ir_frame(&header, &band, timestamp_ns);
+         } else {
+             self.on_visual_frame(&header, &band, timestamp_ns);
+         }
+         trace!("finished processing frame: {timestamp_ns}");
+     }
+ 
+-    fn on_ir_frame(&mut self, header: &FrameHeader, band: &FrameRef) {
++    fn on_ir_frame(&mut self, header: &FrameHeader, band: &FrameRef, timestamp_ns: i64) {
+         self.ir_frames += 1;
+         if self.ir_frames % IR_AUTO_EXPOSURE_EVERY == 0 {
+             self.ir_exposure.update(&self.tracking, header, band);
+         }
+         push_cams(band, &self.ir_sinks);
++        if let Some(tap) = &mut self.ir_tap {
++            tap.push(timestamp_ns, band);
++        }
+     }
+ 
+     fn on_visual_frame(&mut self, header: &FrameHeader, band: &FrameRef, timestamp_ns: i64) {
+diff --git a/src/xrt/drivers/pimax_p3c/src/device/camera/tap.rs b/src/xrt/drivers/pimax_p3c/src/device/camera/tap.rs
+index a491d21..1a98702 100644
+--- a/src/xrt/drivers/pimax_p3c/src/device/camera/tap.rs
++++ b/src/xrt/drivers/pimax_p3c/src/device/camera/tap.rs
+@@ -12,7 +12,8 @@
+ //! slot (16 B + n_cams*width*height): ts_ns i64, seq u32, pad u32, images (camera 0 first)
+ //! ```
+ //!
+-//! Eight slots, round robin. Nothing is written unless the variable is set.
++//! Eight slots, round robin. Odd global sequence means busy; only an even global sequence publishes completed slots.
++//! Write failures leave the header busy and permanently disable this tap rather than exposing a partial band.
+ 
+ use super::frame::FrameRef;
+ use crate::util::{env_flag_enabled, runtime_dir};
+@@ -26,24 +27,48 @@ const VERSION: u32 = 1;
+ const HDR: usize = 32;
+ const SLOTS: usize = 8;
+ 
+-fn path() -> PathBuf {
+-    std::env::var_os("PIMAX_ROOMMAP_FRAMES_FILE")
++fn path_from(env: &str, default_name: &str) -> PathBuf {
++    std::env::var_os(env)
+         .filter(|v| !v.is_empty())
+         .map(PathBuf::from)
+-        .unwrap_or_else(|| runtime_dir().join("p3c-cam.frames"))
++        .unwrap_or_else(|| runtime_dir().join(default_name))
+ }
+ 
+ pub struct FrameTap {
+     file: File,
+     seq: u32,
++    failed: bool,
+ }
+ 
+ impl FrameTap {
+     pub fn new() -> Option<FrameTap> {
+-        if !env_flag_enabled("PIMAX_ROOMMAP_FRAMES", "PIMAX_ROOMMAP", true) {
++        FrameTap::open(
++            "PIMAX_ROOMMAP_FRAMES",
++            "PIMAX_ROOMMAP",
++            true,
++            "PIMAX_ROOMMAP_FRAMES_FILE",
++            "p3c-cam.frames",
++        )
++    }
++
++    // The IR stream, the one the controller LEDs are actually visible in. Off by default: at
++    // 60 Hz a band is 1.2 MB, so leaving it on would write ~74 MB/s into the runtime tmpfs.
++    // Turn it on only while measuring (PIMAX_ROOMMAP_IR_FRAMES=1).
++    pub fn new_ir() -> Option<FrameTap> {
++        FrameTap::open(
++            "PIMAX_ROOMMAP_IR_FRAMES",
++            "PIMAX_ROOMMAP_IR",
++            false,
++            "PIMAX_ROOMMAP_IR_FRAMES_FILE",
++            "p3c-ir.frames",
++        )
++    }
++
++    fn open(flag: &str, alias: &str, default: bool, file_env: &str, default_name: &str) -> Option<FrameTap> {
++        if !env_flag_enabled(flag, alias, default) {
+             return None;
+         }
+-        let p = path();
++        let p = path_from(file_env, default_name);
+         let mut file = OpenOptions::new()
+             .read(true)
+             .write(true)
+@@ -53,7 +78,9 @@ impl FrameTap {
+             .ok()?;
+         let slot = 16 + CAM_W * CAM_H * N_CAMS;
+         file.set_len((HDR + SLOTS * slot) as u64).ok()?;
+-        // Clear the previous session's frames so a reader cannot pair them with new head poses.
++        // Invalidate the old session before clearing slots so no reader can pair old frames with this run.
++        file.seek(SeekFrom::Start(0)).ok()?;
++        file.write_all(&[0u8; HDR]).ok()?;
+         file.seek(SeekFrom::Start(HDR as u64)).ok()?;
+         let zeros = vec![0u8; slot];
+         for _ in 0..SLOTS {
+@@ -71,35 +98,45 @@ impl FrameTap {
+         file.seek(SeekFrom::Start(0)).ok()?;
+         file.write_all(&hdr).ok()?;
+         info!("room-map frame tap: {}", p.display());
+-        Some(FrameTap { file, seq: 0 })
++        Some(FrameTap { file, seq: 0, failed: false })
+     }
+ 
+     pub fn push(&mut self, ts_ns: i64, band: &FrameRef) {
+-        let mut buf = Vec::with_capacity(CAM_W * CAM_H * N_CAMS);
+-        for i in 0..N_CAMS {
+-            let cam = band.cams(i, 1);
+-            for row in cam.rows() {
+-                buf.extend_from_slice(row);
+-            }
+-        }
+-        if buf.len() != CAM_W * CAM_H * N_CAMS {
++        if self.failed {
+             return;
+         }
+-        let seq_odd = self.seq.wrapping_add(1); // odd: writing
+-        let seq_even = seq_odd.wrapping_add(1); // even: idle
+-        let slot = ((self.seq / 2) as usize) % SLOTS;
+-        let slot_len = 16 + buf.len();
+-        let base = HDR + slot * slot_len;
+-        let mut head = [0u8; 16];
+-        head[0..8].copy_from_slice(&(ts_ns.max(0) as u64).to_le_bytes());
+-        head[8..12].copy_from_slice(&seq_even.to_le_bytes());
+-        let _ = self.file.seek(SeekFrom::Start(8));
+-        let _ = self.file.write_all(&seq_odd.to_le_bytes());
+-        let _ = self.file.seek(SeekFrom::Start(base as u64));
+-        let _ = self.file.write_all(&head);
+-        let _ = self.file.write_all(&buf);
+-        self.seq = seq_even;
+-        let _ = self.file.seek(SeekFrom::Start(8));
+-        let _ = self.file.write_all(&self.seq.to_le_bytes());
++        let result = (|| -> std::io::Result<()> {
++            let mut buf = Vec::with_capacity(CAM_W * CAM_H * N_CAMS);
++            for i in 0..N_CAMS {
++                let cam = band.cams(i, 1);
++                for row in cam.rows() {
++                    buf.extend_from_slice(row);
++                }
++            }
++            if buf.len() != CAM_W * CAM_H * N_CAMS {
++                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "short camera band"));
++            }
++            let seq_odd = self.seq.wrapping_add(1); // odd: writing
++            let seq_even = seq_odd.wrapping_add(1); // even: idle
++            let slot = ((self.seq / 2) as usize) % SLOTS;
++            let slot_len = 16 + buf.len();
++            let base = HDR + slot * slot_len;
++            let mut head = [0u8; 16];
++            head[0..8].copy_from_slice(&(ts_ns.max(0) as u64).to_le_bytes());
++            head[8..12].copy_from_slice(&seq_even.to_le_bytes());
++            self.file.seek(SeekFrom::Start(8))?;
++            self.file.write_all(&seq_odd.to_le_bytes())?;
++            self.file.seek(SeekFrom::Start(base as u64))?;
++            self.file.write_all(&head)?;
++            self.file.write_all(&buf)?;
++            self.seq = seq_even;
++            self.file.seek(SeekFrom::Start(8))?;
++            self.file.write_all(&self.seq.to_le_bytes())?;
++            Ok(())
++        })();
++        if let Err(e) = result {
++            self.failed = true;
++            warn!("frame tap write failed; capture disabled with header left busy: {e}");
++        }
+     }
+ }
+diff --git a/src/xrt/drivers/pimax_p3c/src/device/constellation/blobs.rs b/src/xrt/drivers/pimax_p3c/src/device/constellation/blobs.rs
+index 733e392..f6f0901 100644
+--- a/src/xrt/drivers/pimax_p3c/src/device/constellation/blobs.rs
++++ b/src/xrt/drivers/pimax_p3c/src/device/constellation/blobs.rs
+@@ -1,4 +1,4 @@
+-use crate::util::option_str;
++use crate::util::{option_bool, option_num, option_str};
+ 
+ use std::fs::File;
+ use std::io::{BufWriter, Write};
+@@ -8,16 +8,30 @@ use monado_sys::{t_blob_observation, t_blob_sink, t_blobwatch, t_constellation_t
+ 
+ /// The dump's format is what `scripts/led_layout.py` reads.
+ pub const BLOB_DUMP_ENV: &str = "PIMAX_BLOB_DUMP";
++pub const RAW_PEAK_FALLBACK_ENV: &str = "CONSTELLATION_RAW_PEAK_FALLBACK";
++pub const RAW_PEAK_THRESHOLD_ENV: &str = "CONSTELLATION_RAW_PEAK_THRESHOLD";
+ 
+ /// The lenient (CV1) end of the Rift blobwatch's range, as the frames are near black apart
+ /// from the LEDs. `PIXEL_THRESHOLD` must match `auto_exposure::IR_LIT`.
+ /// `BLOB_REQUIRED_THRESHOLD` matches `LedObjectPoseEstimator.dll`'s 140 (0x8C) gate so dim
+ /// background clutter doesn't flood correspondence search while real LEDs keep full centroiding.
+ const PIXEL_THRESHOLD: u8 = 0x50;
++const DEFAULT_RAW_PEAK_FALLBACK: bool = true;
++// Best zero-removal point in the 2026-12-09 same-frame 40..120 threshold sweep.
++// This is deliberately separate from the ordinary blob threshold above.
++const DEFAULT_RAW_PEAK_THRESHOLD: u8 = 75;
+ const BLOB_REQUIRED_THRESHOLD: u8 = 0x8C;
+ const MAX_MATCH_DIST_PX: f32 = 50.0;
+ const MAX_BLOB_WIDTH_PX: u16 = 50;
+ 
++fn raw_peak_threshold(value: i64) -> u8 {
++    if value <= 0 {
++        DEFAULT_RAW_PEAK_THRESHOLD
++    } else {
++        value.min(u8::MAX as i64) as u8
++    }
++}
++
+ pub type DumpFile = Arc<Mutex<BufWriter<File>>>;
+ 
+ pub fn open_dump() -> Option<DumpFile> {
+@@ -44,11 +58,17 @@ pub fn create_blobwatch(
+     camera: &t_constellation_tracker_camera,
+     camera_origin: *mut t_constellation_tracker_tracking_source,
+ ) -> *mut xrt_frame_sink {
++    let recovery = super::experimental_optimizations()
++        && option_bool(RAW_PEAK_FALLBACK_ENV, DEFAULT_RAW_PEAK_FALLBACK);
++    let requested_recovery_threshold =
++        option_num(RAW_PEAK_THRESHOLD_ENV, DEFAULT_RAW_PEAK_THRESHOLD as i64);
++    let recovery_threshold = raw_peak_threshold(requested_recovery_threshold);
+     let params = t_rift_blobwatch_params {
+         pixel_threshold: PIXEL_THRESHOLD,
+         blob_required_threshold: BLOB_REQUIRED_THRESHOLD,
+         max_match_dist: MAX_MATCH_DIST_PX,
+         max_blob_width: MAX_BLOB_WIDTH_PX,
++        recovery_pixel_threshold: if recovery { recovery_threshold } else { 0 },
+         camera_calibration: camera.calibration,
+         camera_origin,
+         camera_pose_in_origin: camera.pose_in_origin,
+@@ -60,6 +80,16 @@ pub fn create_blobwatch(
+         error!("t_rift_blobwatch_create failed for camera {cam} ({ret})");
+         return ptr::null_mut();
+     }
++    if recovery {
++        info!(
++            "raw-peak fallback secondary observations on cam {cam}: threshold {recovery_threshold}, normal blobs unchanged"
++        );
++        if requested_recovery_threshold != recovery_threshold as i64 {
++            warn!(
++                "{RAW_PEAK_THRESHOLD_ENV}={requested_recovery_threshold} resolved to {recovery_threshold}; use 1..=255, or 0 for the default {DEFAULT_RAW_PEAK_THRESHOLD}"
++            );
++        }
++    }
+     let mut queued: *mut xrt_frame_sink = ptr::null_mut();
+     if !unsafe { u_sink_simple_queue_create(xfctx, frame_sink, &mut queued) } || queued.is_null() {
+         warn!("no queue for camera {cam}'s blobwatch; pushing straight into it");
+@@ -68,6 +98,27 @@ pub fn create_blobwatch(
+     queued
+ }
+ 
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn raw_peak_threshold_is_bounded_and_preserves_the_default() {
++        assert!(DEFAULT_RAW_PEAK_FALLBACK);
++        assert_eq!(PIXEL_THRESHOLD, 80);
++        assert_eq!(DEFAULT_RAW_PEAK_THRESHOLD, 75);
++        assert_eq!(raw_peak_threshold(i64::MIN), DEFAULT_RAW_PEAK_THRESHOLD);
++        assert_eq!(raw_peak_threshold(-1), DEFAULT_RAW_PEAK_THRESHOLD);
++        assert_eq!(raw_peak_threshold(0), DEFAULT_RAW_PEAK_THRESHOLD);
++        assert_eq!(raw_peak_threshold(1), 1);
++        assert_eq!(raw_peak_threshold(PIXEL_THRESHOLD as i64), PIXEL_THRESHOLD);
++        assert_eq!(raw_peak_threshold(254), 254);
++        assert_eq!(raw_peak_threshold(255), 255);
++        assert_eq!(raw_peak_threshold(256), 255);
++        assert_eq!(raw_peak_threshold(i64::MAX), 255);
++    }
++}
++
+ #[repr(C)]
+ pub struct BlobTee {
+     base: t_blob_sink,
+diff --git a/src/xrt/drivers/pimax_p3c/src/device/constellation/mod.rs b/src/xrt/drivers/pimax_p3c/src/device/constellation/mod.rs
+index a3a035c..2f0bcb6 100644
+--- a/src/xrt/drivers/pimax_p3c/src/device/constellation/mod.rs
++++ b/src/xrt/drivers/pimax_p3c/src/device/constellation/mod.rs
+@@ -21,6 +21,14 @@ use std::sync::{Arc, Mutex, Weak};
+ /// Basalt's hard-coded `g` (`basalt/utils/imu_types.h`), which its world is built around.
+ const BASALT_GRAVITY_M_S2: f64 = 9.81;
+ 
++/// True while the optimizations that default on are enabled by their master switch.
++pub fn experimental_optimizations() -> bool {
++    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *V.get_or_init(|| {
++        crate::util::option_bool("CONSTELLATION_EXPERIMENTAL_OPTIMIZATIONS", true)
++    })
++}
++
+ /// True when `CONSTELLATION_TRACKER_PROFILE` selects stock upstream Beyley constellation behaviour.
+ pub fn upstream_profile() -> bool {
+     static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+diff --git a/src/xrt/drivers/pimax_p3c/src/device/constellation/slot/mod.rs b/src/xrt/drivers/pimax_p3c/src/device/constellation/slot/mod.rs
+index c290551..116e00b 100644
+--- a/src/xrt/drivers/pimax_p3c/src/device/constellation/slot/mod.rs
++++ b/src/xrt/drivers/pimax_p3c/src/device/constellation/slot/mod.rs
+@@ -19,12 +19,58 @@ pub struct Slot {
+     tracker: *mut t_constellation_tracker,
+     imu_sink: AtomicPtr<xrt_imu_sink>,
+     t_imu_device: xrt_pose,
++    gyro_bias: [f64; 3],
++    gyro_matrix: [[f64; 3]; 3],
+     id: t_constellation_device_id_t,
+     pose_filter: Mutex<pose::PoseFilter>,
+ }
+ 
++fn measured_gyro_calibration(hand: Hand) -> ([f64; 3], [[f64; 3]; 3]) {
++    // Robust multi-camera fits from sessions 132734/142102; session 142921 and
++    // deterministic replay were held out. The bias is only a mean seed: Ceres
++    // continues to estimate the power-on-specific residual online.
++    match hand {
++        Hand::Left => (
++            [0.0039243196, 0.0000819675, 0.0102726868],
++            [
++                [0.9850732000, 0.0087812553, 0.0187436687],
++                [-0.0021505130, 1.0091062034, 0.0668946070],
++                [0.0045226269, -0.0608718315, 0.9922115505],
++            ],
++        ),
++        Hand::Right => (
++            [0.0054149030, -0.0049715383, 0.0074451923],
++            [
++                [1.0202252779, -0.0180652496, 0.0121363669],
++                [0.0126120754, 1.0059821487, -0.0345402020],
++                [-0.0076445969, 0.0255266724, 1.0018570183],
++            ],
++        ),
++    }
++}
++
++fn apply_gyro_calibration(
++    bias: [f64; 3],
++    matrix: [[f64; 3]; 3],
++    gyro: [f64; 3],
++) -> [f64; 3] {
++    let centered = [gyro[0] - bias[0], gyro[1] - bias[1], gyro[2] - bias[2]];
++    matrix.map(|row| row[0] * centered[0] + row[1] * centered[1] + row[2] * centered[2])
++}
++
+ impl Slot {
+-    fn new(tracker: *mut t_constellation_tracker, t_imu_device: xrt_pose) -> Box<Self> {
++    fn new(tracker: *mut t_constellation_tracker, t_imu_device: xrt_pose, hand: Hand) -> Box<Self> {
++        let calibrated = crate::util::env_flag_enabled(
++            "PIMAX_CTRL_IMU_CALIBRATED",
++            "PIMAX_CTRL_IMU_CALIBRATED",
++            !super::upstream_profile(),
++        );
++        let (gyro_bias, gyro_matrix) = if calibrated {
++            measured_gyro_calibration(hand)
++        } else {
++            ([0.0; 3], [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
++        };
++        info!("{hand:?} fixed controller gyro calibration: {calibrated}");
+         Box::new(Slot {
+             base: t_constellation_tracker_device {
+                 push_constellation_tracker_sample: Some(slot_push_sample),
+@@ -32,34 +78,35 @@ impl Slot {
+             tracker,
+             imu_sink: AtomicPtr::new(ptr::null_mut()),
+             t_imu_device,
++            gyro_bias,
++            gyro_matrix,
+             id: XRT_CONSTELLATION_INVALID_DEVICE_ID as t_constellation_device_id_t,
+-            pose_filter: Mutex::new(pose::PoseFilter::default()),
++            pose_filter: Mutex::new(pose::PoseFilter::new(hand)),
+         })
+     }
+ 
+     pub fn add_to_tracker(
+         tracker: *mut t_constellation_tracker,
+         imu_format: ImuFormat,
+-        imu_sample_interval_ns: i64,
++        _imu_sample_interval_ns: i64,
+         hand: Hand,
+         mut model: LedModel,
+     ) -> Option<Box<Self>> {
+         model_to_imu_frame(&mut model);
+-        let mut slot = Self::new(tracker, model.device_to_imu);
++        let mut slot = Self::new(tracker, model.device_to_imu, hand);
++        // Measured per-hand intervals replace the model-level period here.
+         let mut imu_calibration = xrt_imu_noise_calibration {
+-            nominal_sample_interval_ns: if super::upstream_profile() {
+-                2_000_000
+-            } else {
+-                imu_sample_interval_ns
+-            },
++            // Measured 2026-12-08 captures: left 396.83 Hz, right 399.68 Hz.
++            nominal_sample_interval_ns: if hand == Hand::Left { 2_520_000 } else { 2_503_000 },
+             gyro: xrt_imu_sensor_calibration {
+-                noise_density: if super::upstream_profile() { 1.5e-3 } else { 1.0e-3 },
+-                // 0.5% scale factor and 0.25% cross axis error per sample
+-                scale_factor_noise_density: 4.3301270e-4,
+-                cross_axis_noise_density: 2.1650635e-4,
++                // Replay-validated Pimax controller density in the Pimax profile; upstream keeps its own.
++                noise_density: if super::upstream_profile() { 1.5e-3 } else { 1.125e-3 },
++                // 0.375% scale factor and 0.1875% cross axis error per sample
++                scale_factor_noise_density: if super::upstream_profile() { 4.3301270e-4 } else { 3.24759525e-4 },
++                cross_axis_noise_density: if super::upstream_profile() { 2.1650635e-4 } else { 1.623797625e-4 },
+                 // 0.97 * 4000 deg/s in rad/s (overridden from controller IMU config below)
+                 axis_saturation: 67.719,
+-                saturated_noise_density: 0.15114995,
++                saturated_noise_density: if super::upstream_profile() { 0.15114995 } else { 0.1133624625 },
+                 // Measured Pimax controller raw gyro bias is ~1.1-1.4 deg/s (~0.025 rad/s); allow Ceres to learn it.
+                 bias_random_walk: 1.0e-4,
+                 bias_initial_sigma: 0.05,
+@@ -112,6 +159,7 @@ impl Slot {
+     pub fn push_imu(&self, timestamp_ns: i64, accel_m_s2: [f64; 3], gyro_rad_s: [f64; 3]) {
+         let sink = self.imu_sink.load(Ordering::Acquire);
+         if !sink.is_null() {
++            let gyro_rad_s = apply_gyro_calibration(self.gyro_bias, self.gyro_matrix, gyro_rad_s);
+             let mut sample =
+                 create_xrt_imu_sample(timestamp_ns, accel_m_s2.into(), gyro_rad_s.into());
+             unsafe { xrt_sink_push_imu(sink, &mut sample) };
+@@ -119,6 +167,24 @@ impl Slot {
+     }
+ }
+ 
++#[cfg(test)]
++mod tests {
++    use super::{apply_gyro_calibration, measured_gyro_calibration};
++    use super::Hand;
++
++    #[test]
++    fn calibration_removes_mean_bias_and_applies_measured_matrix() {
++        for hand in Hand::BOTH {
++            let (bias, matrix) = measured_gyro_calibration(hand);
++            assert_eq!(apply_gyro_calibration(bias, matrix, bias), [0.0; 3]);
++            let output = apply_gyro_calibration(bias, matrix, [bias[0] + 1.0, bias[1], bias[2]]);
++            for axis in 0..3 {
++                assert!((output[axis] - matrix[axis][0]).abs() < 1e-12);
++            }
++        }
++    }
++}
++
+ fn model_to_imu_frame(model: &mut LedModel) {
+     for led in &mut model.leds {
+         led.position = pose_transform_point(&model.device_to_imu, &led.position);
+diff --git a/src/xrt/drivers/pimax_p3c/src/device/constellation/slot/pose.rs b/src/xrt/drivers/pimax_p3c/src/device/constellation/slot/pose.rs
+index 9fe46d3..f9ab689 100644
+--- a/src/xrt/drivers/pimax_p3c/src/device/constellation/slot/pose.rs
++++ b/src/xrt/drivers/pimax_p3c/src/device/constellation/slot/pose.rs
+@@ -1,4 +1,4 @@
+-use super::Slot;
++use super::{Hand, Slot};
+ use monado_sys::{
+     m_relation_chain_push_pose, m_relation_chain_push_relation, m_relation_chain_resolve,
+     t_constellation_tracker_get_last_optical_orientation, t_constellation_tracker_get_tracked_pose,
+@@ -16,6 +16,10 @@ const MAX_DT_S: f64 = 0.25;
+ const SAME_TS_TOL_NS: i64 = 50_000_000;
+ const SNAP_POS_M: f64 = 0.20;
+ const SNAP_ROT_RAD: f64 = 1.0;
++const JUMP_CONFIRM_NS: i64 = 20_000_000;
++const JUMP_PENDING_MAX_NS: i64 = 250_000_000;
++const CORRECTION_MAX_SPEED_M_S: f64 = 10.0;
++const CORRECTION_MAX_RATE_DEG_S: f64 = 1200.0;
+ 
+ fn smoothing_enabled() -> bool {
+     crate::live::get_str(SMOOTHING_ENV)
+@@ -44,6 +48,62 @@ pub(super) struct PoseFilter {
+     rot: [f64; 4],
+     pos_vel: [f64; 3],
+     rot_vel: [f64; 3],
++    pending: bool,
++    pending_since_ns: i64,
++    correcting: bool,
++    hand: Option<Hand>,
++    last_raw_ts_ns: i64,
++    last_raw_pos: [f64; 3],
++    last_raw_rot: [f64; 4],
++    last_pending_log_ns: i64,
++}
++
++impl PoseFilter {
++    pub(super) fn new(hand: Hand) -> Self {
++        Self {
++            hand: Some(hand),
++            ..Self::default()
++        }
++    }
++
++    fn hand_name(&self) -> &'static str {
++        match self.hand {
++            Some(Hand::Left) => "Left",
++            Some(Hand::Right) => "Right",
++            None => "Unknown",
++        }
++    }
++
++    fn note_raw_pose(&mut self, when_ns: i64, pos: [f64; 3], rot: [f64; 4]) {
++        if self.last_raw_ts_ns != 0 && when_ns > self.last_raw_ts_ns {
++            let dt_ns = when_ns - self.last_raw_ts_ns;
++            if dt_ns >= 1_000_000 {
++                let dx = pos[0] - self.last_raw_pos[0];
++                let dy = pos[1] - self.last_raw_pos[1];
++                let dz = pos[2] - self.last_raw_pos[2];
++                let moved = (dx * dx + dy * dy + dz * dz).sqrt();
++                let dot = (rot[0] * self.last_raw_rot[0]
++                    + rot[1] * self.last_raw_rot[1]
++                    + rot[2] * self.last_raw_rot[2]
++                    + rot[3] * self.last_raw_rot[3])
++                    .abs()
++                    .clamp(-1.0, 1.0);
++                let angle_deg = 2.0 * dot.acos().to_degrees();
++                if moved > 0.20 || angle_deg > 45.0 {
++                    warn!(
++                        "PoseFilter {} raw jump at ts {}: dt_ms={:.3} moved_mm={:.1} angle_deg={:.2} raw_pos=({:.4},{:.4},{:.4}) raw_quat=({:.4},{:.4},{:.4},{:.4})",
++                        self.hand_name(), when_ns, dt_ns as f64 * 1e-6, moved * 1000.0, angle_deg,
++                        pos[0], pos[1], pos[2], rot[0], rot[1], rot[2], rot[3]
++                    );
++                }
++            }
++        }
++        if when_ns > self.last_raw_ts_ns {
++            self.last_raw_ts_ns = when_ns;
++            self.last_raw_pos = pos;
++            self.last_raw_rot = rot;
++        }
++    }
+ }
+ 
+ impl PoseFilter {
+@@ -54,6 +114,69 @@ impl PoseFilter {
+         self.rot = rot;
+         self.pos_vel = [0.0; 3];
+         self.rot_vel = [0.0; 3];
++        self.pending = false;
++        self.pending_since_ns = 0;
++        self.correcting = false;
++    }
++
++    fn slerp_quat(a: [f64; 4], b: [f64; 4], t: f64) -> [f64; 4] {
++        let mut dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
++        let mut bb = b;
++        if dot < 0.0 {
++            dot = -dot;
++            bb = [-b[0], -b[1], -b[2], -b[3]];
++        }
++        dot = dot.clamp(-1.0, 1.0);
++        if dot > 0.9995 {
++            return normalize_quat([
++                a[0] + t * (bb[0] - a[0]),
++                a[1] + t * (bb[1] - a[1]),
++                a[2] + t * (bb[2] - a[2]),
++                a[3] + t * (bb[3] - a[3]),
++            ])
++            .unwrap_or(a);
++        }
++        let theta = dot.acos();
++        let sin_theta = theta.sin();
++        let wa = ((1.0 - t) * theta).sin() / sin_theta;
++        let wb = (t * theta).sin() / sin_theta;
++        normalize_quat([
++            wa * a[0] + wb * bb[0],
++            wa * a[1] + wb * bb[1],
++            wa * a[2] + wb * bb[2],
++            wa * a[3] + wb * bb[3],
++        ])
++        .unwrap_or(a)
++    }
++
++    fn advance_correction(&mut self, raw_pos: [f64; 3], raw_rot: [f64; 4], dt: f64) {
++        let dx = raw_pos[0] - self.pos[0];
++        let dy = raw_pos[1] - self.pos[1];
++        let dz = raw_pos[2] - self.pos[2];
++        let dist = (dx * dx + dy * dy + dz * dz).sqrt();
++        let step = (CORRECTION_MAX_SPEED_M_S * dt).min(dist);
++        if dist > 1e-12 {
++            self.pos[0] += dx * step / dist;
++            self.pos[1] += dy * step / dist;
++            self.pos[2] += dz * step / dist;
++        }
++        let mut dot = self.rot[0] * raw_rot[0]
++            + self.rot[1] * raw_rot[1]
++            + self.rot[2] * raw_rot[2]
++            + self.rot[3] * raw_rot[3];
++        let mut target = raw_rot;
++        if dot < 0.0 {
++            dot = -dot;
++            target = [-raw_rot[0], -raw_rot[1], -raw_rot[2], -raw_rot[3]];
++        }
++        let angle = 2.0 * dot.clamp(-1.0, 1.0).acos();
++        let max_step = (CORRECTION_MAX_RATE_DEG_S * std::f64::consts::PI / 180.0) * dt;
++        if angle > 1e-9 {
++            let frac = (max_step / angle).min(1.0);
++            self.rot = Self::slerp_quat(self.rot, target, frac);
++        }
++        self.pos_vel = [0.0; 3];
++        self.rot_vel = [0.0; 3];
+     }
+ 
+     fn write_pose(rel: &mut xrt_space_relation, pos: [f64; 3], rot: [f64; 4]) {
+@@ -70,7 +193,8 @@ impl PoseFilter {
+         let required = xrt_space_relation_flags::XRT_SPACE_RELATION_POSITION_VALID_BIT
+             | xrt_space_relation_flags::XRT_SPACE_RELATION_ORIENTATION_VALID_BIT;
+         if (rel.relation_flags & required) != required {
+-            self.initialized = false;
++            // Preserve the last stable pose across a tracking-validity gap. Clearing it here made the first
++            // valid re-acquisition seed immediately and bypassed the large-jump confirmation below.
+             return rel;
+         }
+ 
+@@ -92,6 +216,7 @@ impl PoseFilter {
+             self.initialized = false;
+             return rel;
+         };
++        self.note_raw_pose(when_ns, raw_pos, raw_rot);
+ 
+         if !self.initialized {
+             self.seed(when_ns, raw_pos, raw_rot);
+@@ -123,10 +248,71 @@ impl PoseFilter {
+         let dz = raw_pos[2] - self.pos[2];
+         let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+ 
+-        if dt > MAX_DT_S || dist > SNAP_POS_M || theta > SNAP_ROT_RAD {
++        if dt > MAX_DT_S && dist <= SNAP_POS_M && theta <= SNAP_ROT_RAD {
++            // A small, plausible correction after a long query gap does not need confirmation. A large one must
++            // still pass the hold below instead of using the old unconditional long-gap reseed shortcut.
+             self.seed(when_ns, raw_pos, raw_rot);
+             return rel;
+         }
++        if dist > SNAP_POS_M || theta > SNAP_ROT_RAD {
++            if self.correcting {
++                self.advance_correction(raw_pos, raw_rot, dt);
++                self.last_ts_ns = when_ns;
++                Self::write_pose(&mut rel, self.pos, self.rot);
++                return rel;
++            }
++            // Expire a stale pending jump before reusing its timestamp.
++            if self.pending && when_ns.saturating_sub(self.pending_since_ns) > JUMP_PENDING_MAX_NS {
++                self.pending = false;
++            }
++            if self.pending && when_ns.saturating_sub(self.pending_since_ns) >= JUMP_CONFIRM_NS {
++                warn!(
++                    "PoseFilter {} raw jump released at ts {}: pending_ms={:.1} moved_mm={:.1} angle_deg={:.2} raw_pos=({:.4},{:.4},{:.4}) raw_quat=({:.4},{:.4},{:.4},{:.4}) correction=rate_limited",
++                    self.hand_name(), when_ns,
++                    when_ns.saturating_sub(self.pending_since_ns) as f64 * 1e-6, dist * 1000.0,
++                    theta.to_degrees(), raw_pos[0], raw_pos[1], raw_pos[2], raw_rot[0], raw_rot[1], raw_rot[2],
++                    raw_rot[3]
++                );
++                self.pending = false;
++                self.correcting = true;
++                self.advance_correction(raw_pos, raw_rot, dt);
++                self.last_ts_ns = when_ns;
++                Self::write_pose(&mut rel, self.pos, self.rot);
++                return rel;
++            }
++            if !self.pending {
++                self.pending = true;
++                self.pending_since_ns = when_ns;
++                warn!(
++                    "PoseFilter {} raw jump held at ts {}: moved_mm={:.1} angle_deg={:.2} filtered_pos=({:.4},{:.4},{:.4}) raw_pos=({:.4},{:.4},{:.4}) raw_quat=({:.4},{:.4},{:.4},{:.4})",
++                    self.hand_name(), when_ns, dist * 1000.0, theta.to_degrees(), self.pos[0], self.pos[1],
++                    self.pos[2], raw_pos[0], raw_pos[1], raw_pos[2], raw_rot[0], raw_rot[1], raw_rot[2],
++                    raw_rot[3]
++                );
++                self.last_pending_log_ns = when_ns;
++            } else if when_ns.saturating_sub(self.last_pending_log_ns) >= 50_000_000 {
++                warn!(
++                    "PoseFilter {} raw jump pending update at ts {}: moved_mm={:.1} angle_deg={:.2} raw_pos=({:.4},{:.4},{:.4}) total_pending_ms={:.1}",
++                    self.hand_name(), when_ns, dist * 1000.0, theta.to_degrees(), raw_pos[0], raw_pos[1],
++                    raw_pos[2], when_ns.saturating_sub(self.pending_since_ns) as f64 * 1e-6
++                );
++                self.last_pending_log_ns = when_ns;
++            }
++            // Hold a single far pose for the confirmation window, but never restart that window just because the
++            // far pose keeps moving. Fast swings used to keep resetting pending and freeze the output for hundreds
++            // of milliseconds. Returning near the old pose below still cancels the pending jump.
++            self.last_ts_ns = when_ns;
++            Self::write_pose(&mut rel, self.pos, self.rot);
++            return rel;
++        }
++        if self.pending {
++            warn!(
++                "PoseFilter {} raw jump cancelled at ts {}: moved_mm={:.1} angle_deg={:.2} filtered_pos=({:.4},{:.4},{:.4})",
++                self.hand_name(), when_ns, dist * 1000.0, theta.to_degrees(), self.pos[0], self.pos[1], self.pos[2]
++            );
++        }
++        self.pending = false;
++        self.correcting = false;
+ 
+         let a_d = one_euro_alpha(D_CUTOFF_HZ, dt);
+         let vx = dx / dt;
+@@ -259,6 +445,19 @@ mod tests {
+         }
+     }
+ 
++    fn settle_position(f: &mut PoseFilter, mut when_ns: i64, dt_ns: i64, x: f32) -> f32 {
++        let mut out_x = f32::NAN;
++        for _ in 0..20 {
++            when_ns += dt_ns;
++            let out = f.filter(when_ns, make_rel(x, 0.0, 0.0, [0.0, 0.0, 0.0, 1.0]));
++            out_x = out.pose.position.x;
++            if (out_x - x).abs() < 1e-5 {
++                break;
++            }
++        }
++        out_x
++    }
++
+     #[test]
+     fn stationary_jitter_is_heavily_attenuated() {
+         let mut f = PoseFilter::default();
+@@ -301,10 +500,121 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn large_jump_snaps_immediately() {
++    fn large_jump_waits_for_stable_confirmation() {
++        let mut f = PoseFilter::default();
++        f.filter(0, make_rel(0.0, 0.0, 0.0, [0.0, 0.0, 0.0, 1.0]));
++        let held = f.filter(11_111_111, make_rel(0.30, 0.0, 0.0, [0.0, 0.0, 0.0, 1.0]));
++        assert!((held.pose.position.x - 0.0).abs() < 1e-6);
++        let still_held = f.filter(22_222_222, make_rel(0.30, 0.0, 0.0, [0.0, 0.0, 0.0, 1.0]));
++        assert!((still_held.pose.position.x - 0.0).abs() < 1e-6);
++        let released = f.filter(33_333_333, make_rel(0.30, 0.0, 0.0, [0.0, 0.0, 0.0, 1.0]));
++        let first_step = released.pose.position.x;
++        assert!(first_step > 0.05 && first_step < 0.25, "first step {first_step}");
++        assert!((settle_position(&mut f, 33_333_333, 11_111_111, 0.30) - 0.30).abs() < 1e-5);
++    }
++
++    #[test]
++    fn moving_large_jump_releases_at_confirmation_deadline() {
++        let mut f = PoseFilter::default();
++        f.filter(0, make_rel(0.0, 0.0, 0.0, [0.0, 0.0, 0.0, 1.0]));
++        let first = f.filter(11_111_111, make_rel(0.30, 0.0, 0.0, [0.0, 0.0, 0.0, 1.0]));
++        assert!(first.pose.position.x.abs() < 1e-6);
++        let moving = f.filter(22_222_222, make_rel(0.52, 0.0, 0.0, [0.0, 0.0, 0.0, 1.0]));
++        assert!(moving.pose.position.x.abs() < 1e-6);
++        // At 22.2 ms the far pose has persisted past the 20 ms window even though it moved faster than
++        // the old 5 cm agreement threshold. Fast swings must be followed instead of freezing until they stop.
++        let released = f.filter(33_333_333, make_rel(0.39, 0.0, 0.0, [0.0, 0.0, 0.0, 1.0]));
++        assert!(released.pose.position.x > 0.05 && released.pose.position.x < 0.35);
++        assert!((settle_position(&mut f, 33_333_333, 11_111_111, 0.39) - 0.39).abs() < 1e-5);
++    }
++
++    #[test]
++    fn confirmed_large_jump_smooths_at_bounded_speed() {
++        let mut f = PoseFilter::default();
++        f.filter(0, make_rel(0.0, 0.0, 0.0, [0.0, 0.0, 0.0, 1.0]));
++        f.filter(11_111_111, make_rel(1.0, 0.0, 0.0, [0.0, 0.0, 0.0, 1.0]));
++        let held = f.filter(22_222_222, make_rel(1.0, 0.0, 0.0, [0.0, 0.0, 0.0, 1.0]));
++        assert!(held.pose.position.x.abs() < 1e-6);
++        let released = f.filter(33_333_333, make_rel(1.0, 0.0, 0.0, [0.0, 0.0, 0.0, 1.0]));
++        let first = released.pose.position.x as f64;
++        // 10 m/s for an 11.11 ms step is 0.111 m; a 1 m recovery must not land in one frame.
++        assert!(first > 0.10 && first <= 0.112, "first correction step {first}");
++        let mut previous = first;
++        let mut ts = 33_333_333;
++        for _ in 0..20 {
++            ts += 11_111_111;
++            let out = f.filter(ts, make_rel(1.0, 0.0, 0.0, [0.0, 0.0, 0.0, 1.0]));
++            let x = out.pose.position.x as f64;
++            assert!(x >= previous - 1e-6, "correction moved backwards: {previous} -> {x}");
++            previous = x;
++            if (x - 1.0).abs() < 1e-4 {
++                break;
++            }
++        }
++        assert!((previous - 1.0).abs() < 1e-4, "did not converge: {previous}");
++    }
++
++    #[test]
++    fn returning_pose_still_cancels_pending_jump() {
++        let mut f = PoseFilter::default();
++        f.filter(0, make_rel(0.0, 0.0, 0.0, [0.0, 0.0, 0.0, 1.0]));
++        let held = f.filter(11_111_111, make_rel(0.30, 0.0, 0.0, [0.0, 0.0, 0.0, 1.0]));
++        assert!(held.pose.position.x.abs() < 1e-6);
++        let returned = f.filter(22_222_222, make_rel(0.0, 0.0, 0.0, [0.0, 0.0, 0.0, 1.0]));
++        assert!(returned.pose.position.x.abs() < 1e-6);
++        assert!(!f.pending);
++    }
++
++    #[test]
++    fn long_gap_does_not_bypass_large_jump_confirmation() {
++        let mut f = PoseFilter::default();
++        f.filter(0, make_rel(0.0, 0.0, 0.0, [0.0, 0.0, 0.0, 1.0]));
++        let held = f.filter(
++            1_000_000_000,
++            make_rel(0.84, 0.0, 0.0, [0.0, 0.0, 0.0, 1.0]),
++        );
++        assert!(held.pose.position.x.abs() < 1e-6);
++        let still_held = f.filter(
++            1_011_111_111,
++            make_rel(0.84, 0.0, 0.0, [0.0, 0.0, 0.0, 1.0]),
++        );
++        assert!(still_held.pose.position.x.abs() < 1e-6);
++        let accepted = f.filter(
++            1_022_222_222,
++            make_rel(0.84, 0.0, 0.0, [0.0, 0.0, 0.0, 1.0]),
++        );
++        assert!(accepted.pose.position.x > 0.05 && accepted.pose.position.x < 0.80);
++        assert!((settle_position(&mut f, 1_022_222_222, 11_111_111, 0.84) - 0.84).abs() < 1e-5);
++    }
++
++    #[test]
++    fn invalid_output_does_not_bypass_large_jump_confirmation() {
++        let mut f = PoseFilter::default();
++        f.filter(0, make_rel(0.0, 0.0, 0.0, [0.0, 0.0, 0.0, 1.0]));
++        let invalid = f.filter(11_111_111, xrt_space_relation::default());
++        assert_eq!(invalid.relation_flags.0, 0);
++        let held = f.filter(22_222_222, make_rel(0.64, 0.0, 0.0, [0.0, 0.0, 0.0, 1.0]));
++        assert!(held.pose.position.x.abs() < 1e-6);
++        let accepted = f.filter(44_444_444, make_rel(0.64, 0.0, 0.0, [0.0, 0.0, 0.0, 1.0]));
++        assert!(accepted.pose.position.x > 0.05 && accepted.pose.position.x < 0.60);
++        assert!((settle_position(&mut f, 44_444_444, 11_111_111, 0.64) - 0.64).abs() < 1e-5);
++    }
++
++    #[test]
++    fn stale_pending_jump_does_not_confirm_after_a_long_gap() {
+         let mut f = PoseFilter::default();
+         f.filter(0, make_rel(0.0, 0.0, 0.0, [0.0, 0.0, 0.0, 1.0]));
+-        let snapped = f.filter(11_111_111, make_rel(0.30, 0.0, 0.0, [0.0, 0.0, 0.0, 1.0]));
+-        assert!((snapped.pose.position.x - 0.30).abs() < 1e-6);
++        f.filter(11_111_111, make_rel(0.69, 0.0, 0.0, [0.0, 0.0, 0.0, 1.0]));
++        let held = f.filter(
++            1_000_000_000,
++            make_rel(0.69, 0.0, 0.0, [0.0, 0.0, 0.0, 1.0]),
++        );
++        assert!(held.pose.position.x.abs() < 1e-6);
++        let accepted = f.filter(
++            1_022_222_222,
++            make_rel(0.69, 0.0, 0.0, [0.0, 0.0, 0.0, 1.0]),
++        );
++        assert!(accepted.pose.position.x > 0.05 && accepted.pose.position.x < 0.65);
++        assert!((settle_position(&mut f, 1_022_222_222, 11_111_111, 0.69) - 0.69).abs() < 1e-5);
+     }
+ }
+diff --git a/src/xrt/drivers/pimax_p3c/src/device/controller/mod.rs b/src/xrt/drivers/pimax_p3c/src/device/controller/mod.rs
+index f7186d4..c81b3bb 100644
+--- a/src/xrt/drivers/pimax_p3c/src/device/controller/mod.rs
++++ b/src/xrt/drivers/pimax_p3c/src/device/controller/mod.rs
+@@ -6,15 +6,192 @@ use crate::device::constellation::Hand;
+ use crate::device::tracking::{ControllerHapticFrame, Tracking};
+ use crate::util::set_str;
+ 
+-use std::sync::Arc;
++use std::sync::{Arc, Mutex};
+ use monado_sys::{
+     m_relation_chain_push_pose, m_relation_chain_push_relation, m_relation_chain_resolve,
+     u_device_populate_function_pointers, xrt_device, xrt_device_name, xrt_device_type,
+     xrt_input_name, xrt_output, xrt_output_name, xrt_output_value, xrt_output_value_type,
+     xrt_pose, xrt_quat, xrt_relation_chain, xrt_result, xrt_result_t, xrt_space_relation,
+-    xrt_tracking_origin, xrt_vec3,
++    xrt_space_relation_flags, xrt_tracking_origin, xrt_vec3,
+ };
+ 
++const RESET_POSE_HOLD_NS: i64 = 250_000_000;
++
++#[derive(Clone, Copy)]
++struct CachedControllerPose {
++    timestamp_ns: i64,
++    relation: xrt_space_relation,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum ControllerPoseSource {
++    TrackerMissing,
++    NoRelation,
++    Live,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum ControllerCacheState {
++    Missing,
++    Fresh,
++    Expired,
++    Backwards,
++    Disabled,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++struct ControllerOutputSnapshot {
++    source: ControllerPoseSource,
++    raw_flags: u64,
++    output_flags: u64,
++}
++
++const POSE_TRACE_INTERVAL_NS: i64 = 50_000_000;
++const POSE_JUMP_MAX_DT_NS: i64 = 120_000_000;
++const POSE_JUMP_DISTANCE_M: f32 = 0.20;
++const POSE_JUMP_ANGLE_DEG: f32 = 45.0;
++const POSE_JUMP_SPEED_M_S: f32 = 20.0;
++const POSE_JUMP_RATE_DEG_S: f32 = 3000.0;
++
++#[derive(Clone, Copy)]
++struct LastControllerPose {
++    timestamp_ns: i64,
++    position: [f32; 3],
++    orientation: [f32; 4],
++}
++
++#[derive(Default)]
++struct ControllerOutputDiag {
++    last: Option<ControllerOutputSnapshot>,
++    last_pose: Option<LastControllerPose>,
++    last_trace_ns: i64,
++}
++
++#[derive(Default)]
++struct ControllerPoseNote {
++    trace_due: bool,
++    dt_ns: Option<i64>,
++    moved_m: Option<f32>,
++    angle_deg: Option<f32>,
++    anomaly: bool,
++}
++
++impl ControllerOutputDiag {
++    fn note(&mut self, next: ControllerOutputSnapshot) -> bool {
++        if self.last == Some(next) {
++            return false;
++        }
++        self.last = Some(next);
++        true
++    }
++
++    fn note_pose(&mut self, timestamp_ns: i64, position: [f32; 3], orientation: [f32; 4]) -> ControllerPoseNote {
++        if self.last_pose.is_some_and(|last| timestamp_ns <= last.timestamp_ns) {
++            return ControllerPoseNote::default();
++        }
++        let finite = position.iter().all(|v| v.is_finite()) && orientation.iter().all(|v| v.is_finite());
++        let mut note = ControllerPoseNote {
++            trace_due: self.last_trace_ns == 0 || timestamp_ns - self.last_trace_ns >= POSE_TRACE_INTERVAL_NS,
++            anomaly: !finite,
++            ..ControllerPoseNote::default()
++        };
++        if let Some(last) = self.last_pose {
++            let dt_ns = timestamp_ns - last.timestamp_ns;
++            let dx = position[0] - last.position[0];
++            let dy = position[1] - last.position[1];
++            let dz = position[2] - last.position[2];
++            let moved_m = (dx * dx + dy * dy + dz * dz).sqrt();
++            let dot = (orientation[0] * last.orientation[0]
++                + orientation[1] * last.orientation[1]
++                + orientation[2] * last.orientation[2]
++                + orientation[3] * last.orientation[3])
++                .abs()
++                .min(1.0);
++            let angle_deg = 2.0 * dot.acos().to_degrees();
++            note.dt_ns = Some(dt_ns);
++            note.moved_m = Some(moved_m);
++            note.angle_deg = Some(angle_deg);
++            if dt_ns > 0 {
++                let dt_s = dt_ns as f32 * 1e-9;
++                let speed = moved_m / dt_s;
++                let rate = angle_deg / dt_s;
++                note.anomaly |= !moved_m.is_finite()
++                    || !angle_deg.is_finite()
++                    || (dt_ns <= POSE_JUMP_MAX_DT_NS && (moved_m > POSE_JUMP_DISTANCE_M || angle_deg > POSE_JUMP_ANGLE_DEG))
++                    || speed > POSE_JUMP_SPEED_M_S
++                    || rate > POSE_JUMP_RATE_DEG_S;
++            }
++        }
++        self.last_pose = Some(LastControllerPose {
++            timestamp_ns,
++            position,
++            orientation,
++        });
++        if note.trace_due {
++            self.last_trace_ns = timestamp_ns;
++        }
++        note
++    }
++}
++
++fn controller_cache_state(
++    cache: &Option<CachedControllerPose>,
++    at_ns: i64,
++    hold_ns: i64,
++) -> (ControllerCacheState, Option<i64>) {
++    let Some(cached) = *cache else {
++        return (ControllerCacheState::Missing, None);
++    };
++    let age_ns = at_ns.saturating_sub(cached.timestamp_ns);
++    let state = if age_ns < 0 {
++        ControllerCacheState::Backwards
++    } else if hold_ns <= 0 {
++        ControllerCacheState::Disabled
++    } else if age_ns > hold_ns {
++        ControllerCacheState::Expired
++    } else {
++        ControllerCacheState::Fresh
++    };
++    (state, Some(age_ns))
++}
++
++fn select_controller_relation(
++    current: Option<xrt_space_relation>,
++    cache: &mut Option<CachedControllerPose>,
++    at_ns: i64,
++    hold_ns: i64,
++) -> xrt_space_relation {
++    let valid = xrt_space_relation_flags::XRT_SPACE_RELATION_ORIENTATION_VALID_BIT
++        | xrt_space_relation_flags::XRT_SPACE_RELATION_POSITION_VALID_BIT;
++    if let Some(relation) = current {
++        if relation.relation_flags.0 != 0 {
++            if relation.relation_flags & valid == valid
++                && cache.as_ref().map_or(true, |cached| at_ns >= cached.timestamp_ns)
++            {
++                *cache = Some(CachedControllerPose {
++                    timestamp_ns: at_ns,
++                    relation,
++                });
++            }
++            return relation;
++        }
++    }
++
++    let Some(cached) = *cache else {
++        return xrt_space_relation::default();
++    };
++    let age_ns = at_ns.saturating_sub(cached.timestamp_ns);
++    if hold_ns <= 0 || age_ns < 0 || age_ns > hold_ns {
++        return xrt_space_relation::default();
++    }
++
++    let mut relation = cached.relation;
++    relation.relation_flags &= valid;
++    relation.linear_velocity = xrt_vec3::default();
++    relation.angular_velocity = xrt_vec3::default();
++    relation
++}
++
+ #[repr(C)]
+ pub struct PimaxController {
+     base: xrt_device, // must be first
+@@ -23,6 +200,8 @@ pub struct PimaxController {
+     hand: Hand,
+     tracking: Arc<Tracking>,
+     anchor: Option<Arc<Anchor>>,
++    pose_cache: Mutex<Option<CachedControllerPose>>,
++    output_diag: Mutex<ControllerOutputDiag>,
+ }
+ 
+ impl PimaxController {
+@@ -40,6 +219,8 @@ impl PimaxController {
+             hand,
+             tracking,
+             anchor,
++            pose_cache: Mutex::new(None),
++            output_diag: Mutex::new(ControllerOutputDiag::default()),
+         });
+ 
+         for (input, name) in me.inputs.iter_mut().zip(inputs::names(hand)) {
+@@ -157,6 +338,14 @@ unsafe extern "C" fn set_output(
+     let intensity = haptic_intensity();
+     let scaled_amplitude = scale_haptic_amplitude(vibration.amplitude, intensity);
+     if vibration.amplitude > 0.0 && scaled_amplitude <= 0.0 {
++        if crate::device::session::status::input_log() {
++            info!(
++                "{} controller haptic muted (raw {:.3}, gain {:.2})",
++                if me.hand == Hand::Left { "left" } else { "right" },
++                vibration.amplitude,
++                intensity
++            );
++        }
+         return xrt_result::XRT_SUCCESS;
+     }
+ 
+@@ -165,6 +354,20 @@ unsafe extern "C" fn set_output(
+         amplitude: scaled_amplitude,
+         duration_ms: (vibration.duration_ns / 1_000_000) as u16,
+     };
++    if crate::device::session::status::input_log() {
++        let side = if me.hand == Hand::Left { "left" } else { "right" };
++        if (intensity - 1.0).abs() > 1e-3 {
++            info!(
++                "{side} controller haptic: amplitude {:.3} (raw {:.3}, gain {:.2}) duration {} ms ({} ns)",
++                scaled_amplitude, vibration.amplitude, intensity, controller_frame.duration_ms, vibration.duration_ns
++            );
++        } else {
++            info!(
++                "{side} controller haptic: amplitude {:.3} duration {} ms ({} ns)",
++                scaled_amplitude, controller_frame.duration_ms, vibration.duration_ns
++            );
++        }
++    }
+     me.tracking.queue_haptic_frame(controller_frame);
+     xrt_result::XRT_SUCCESS
+ }
+@@ -224,19 +427,52 @@ unsafe extern "C" fn get_tracked_pose(
+         return xrt_result::XRT_ERROR_INPUT_UNSUPPORTED;
+     }
+     let me = unsafe { &*(xdev as *const PimaxController) };
+-    // Nothing valid until the tracker has seen the controller; apps show it hidden.
+-    let mut relation = me
+-        .tracking
+-        .constellation
+-        .get()
+-        .and_then(|c| c.get_pose(me.hand, at_ns))
+-        .unwrap_or_default();
++    let constellation = me.tracking.constellation.get();
++    let current = constellation
++        .as_ref()
++        .and_then(|c| c.get_pose(me.hand, at_ns));
++    let source = if constellation.is_none() {
++        ControllerPoseSource::TrackerMissing
++    } else if current.is_some() {
++        ControllerPoseSource::Live
++    } else {
++        ControllerPoseSource::NoRelation
++    };
++    let raw_flags = current.as_ref().map_or(0, |relation| relation.relation_flags.0 as u64);
++    let hold_ns = if super::constellation::experimental_optimizations() {
++        RESET_POSE_HOLD_NS
++    } else {
++        0
++    };
++    let mut cache = me.pose_cache.lock().unwrap();
++    let (cache_state, cache_age_ns) = controller_cache_state(&cache, at_ns, hold_ns);
++    let mut relation = select_controller_relation(current, &mut cache, at_ns, hold_ns);
++    let raw_relation = relation;
++    drop(cache);
+     if relation.relation_flags.0 != 0 {
+         let grip = matches!(
+             name,
+             xrt_input_name::XRT_INPUT_PIMAX_GRIP_POSE | xrt_input_name::XRT_INPUT_TOUCH_GRIP_POSE
+         );
+-        let local_pose = if grip { DEFAULT_GRIP_POSE } else { DEFAULT_AIM_POSE };
++        let offsets = pose_offsets(me.hand);
++        let (orientation, position) = if grip {
++            (offsets.grip, offsets.grip_lever)
++        } else {
++            (offsets.aim, [0.0; 3])
++        };
++        let local_pose = xrt_pose {
++            orientation: xrt_quat {
++                x: orientation[0],
++                y: orientation[1],
++                z: orientation[2],
++                w: orientation[3],
++            },
++            position: xrt_vec3 {
++                x: position[0],
++                y: position[1],
++                z: position[2],
++            },
++        };
+         let mut chain = xrt_relation_chain::default();
+         let mut resolved = xrt_space_relation::default();
+         unsafe {
+@@ -249,6 +485,72 @@ unsafe extern "C" fn get_tracked_pose(
+             anchor.apply(&mut relation);
+         }
+     }
++    let output_flags = relation.relation_flags.0 as u64;
++    let required = xrt_space_relation_flags::XRT_SPACE_RELATION_ORIENTATION_VALID_BIT
++        | xrt_space_relation_flags::XRT_SPACE_RELATION_POSITION_VALID_BIT;
++    let (changed, pose_note) = {
++        let mut diag = me.output_diag.lock().unwrap();
++        let changed = diag.note(ControllerOutputSnapshot {
++            source,
++            raw_flags,
++            output_flags,
++        });
++        let pose_note = if raw_relation.relation_flags & required == required {
++            diag.note_pose(
++                at_ns,
++                [
++                    raw_relation.pose.position.x,
++                    raw_relation.pose.position.y,
++                    raw_relation.pose.position.z,
++                ],
++                [
++                    raw_relation.pose.orientation.x,
++                    raw_relation.pose.orientation.y,
++                    raw_relation.pose.orientation.z,
++                    raw_relation.pose.orientation.w,
++                ],
++            )
++        } else {
++            ControllerPoseNote::default()
++        };
++        (changed, pose_note)
++    };
++    if changed {
++        let cache_age_ms = cache_age_ns.map_or(-1.0, |age| age as f64 * 1e-6);
++        let tracked = xrt_space_relation_flags::XRT_SPACE_RELATION_ORIENTATION_TRACKED_BIT
++            | xrt_space_relation_flags::XRT_SPACE_RELATION_POSITION_TRACKED_BIT;
++        if relation.relation_flags & tracked != tracked {
++            warn!(
++                "controller {:?} output transition at {}: source={:?} raw_flags={:#x} output_flags={:#x} cache={:?} cache_age_ms={:.3} hold_ms={}",
++                me.hand, at_ns, source, raw_flags, output_flags, cache_state, cache_age_ms, hold_ns / 1_000_000
++            );
++        } else {
++            info!(
++                "controller {:?} output transition at {}: source={:?} raw_flags={:#x} output_flags={:#x} cache={:?} cache_age_ms={:.3} hold_ms={}",
++                me.hand, at_ns, source, raw_flags, output_flags, cache_state, cache_age_ms, hold_ns / 1_000_000
++            );
++        }
++    }
++    if pose_note.trace_due || pose_note.anomaly {
++        let p = raw_relation.pose.position;
++        let q = raw_relation.pose.orientation;
++        let dt_ms = pose_note.dt_ns.map_or(-1.0, |dt| dt as f64 * 1e-6);
++        let moved_mm = pose_note.moved_m.map_or(0.0, |m| m * 1000.0);
++        let angle_deg = pose_note.angle_deg.unwrap_or(0.0);
++        if pose_note.anomaly {
++            warn!(
++                "controller {:?} pose anomaly at {}: dt_ms={:.3} moved_mm={:.1} angle_deg={:.2} pos=({:.4},{:.4},{:.4}) quat=({:.4},{:.4},{:.4},{:.4}) raw_flags={:#x} output_flags={:#x} source={:?}",
++                me.hand, at_ns, dt_ms, moved_mm, angle_deg, p.x, p.y, p.z, q.x, q.y, q.z, q.w, raw_flags,
++                output_flags, source
++            );
++        } else {
++            info!(
++                "controller {:?} pose trace at {}: dt_ms={:.3} moved_mm={:.1} angle_deg={:.2} pos=({:.4},{:.4},{:.4}) quat=({:.4},{:.4},{:.4},{:.4}) raw_flags={:#x} output_flags={:#x} source={:?}",
++                me.hand, at_ns, dt_ms, moved_mm, angle_deg, p.x, p.y, p.z, q.x, q.y, q.z, q.w, raw_flags,
++                output_flags, source
++            );
++        }
++    }
+     unsafe { *out = relation };
+     xrt_result::XRT_SUCCESS
+ }
+@@ -258,21 +560,239 @@ unsafe extern "C" fn destroy(xdev: *mut xrt_device) {
+     drop(unsafe { Box::from_raw(xdev as *mut PimaxController) });
+ }
+ 
+-/// Default aim pose in the LED-model frame: -26.0 deg about device X (-60.0 deg relative to grip at
+-/// +34.0 deg), matching OpenXR §6.4.2 and Monado's PSVR2 Sense reference.
+-const DEFAULT_AIM_POSE: xrt_pose = xrt_pose {
+-    orientation: xrt_quat { x: -0.224_951, y: 0.0, z: 0.0, w: 0.974_370 },
+-    position: xrt_vec3 { x: 0.0, y: 0.0, z: 0.0 },
+-};
+-/// Default grip pose in the LED-model frame: +34 deg about device X, lever = Rx(34 deg) * (0, 0, -36.209 mm).
+-const DEFAULT_GRIP_POSE: xrt_pose = xrt_pose {
+-    orientation: xrt_quat { x: 0.292_372, y: 0.0, z: 0.0, w: 0.956_305 },
+-    position: xrt_vec3 { x: 0.0, y: 0.020_248, z: -0.030_019 },
+-};
++/// Default aim offset: -26.0 deg about device X for both hands (-60.0 deg relative to DEFAULT_GRIP_OFFSET at
++/// +34.0 deg), matching the OpenXR spec (§6.4.2) and Monado's PSVR2 Sense reference. A rotation about X is its own
++/// mirror image about device X, so both hands share it.
++const DEFAULT_AIM_OFFSET: [f32; 4] = [-0.224_951, 0.0, 0.0, 0.974_370];
++/// Default grip offset: +34 deg about device X for both hands. With it the hands sit right in VRChat through
++/// xrizer (2026-11-25); with the aim offset they were about 90 deg too far forward.
++const DEFAULT_GRIP_OFFSET: [f32; 4] = [0.292_372, 0.0, 0.0, 0.956_305];
++/// Default grip origin offset in the LED-model frame, metres. Calibrated on 2026-12-06 by holding the controller in a
++/// known pose and nudging this until the rendered hand matched the real one; the previous value (Rx(34 deg) *
++/// (0, 0, -36.209 mm), i.e. (0, 0.0202, -0.0300)) sat about 7 cm away from the grip the user actually holds.
++const DEFAULT_GRIP_LEVER: [f32; 3] = [0.0, 0.035_248, 0.035_019];
++
++struct PoseOffsets {
++    grip: [f32; 4],
++    aim: [f32; 4],
++    grip_lever: [f32; 3],
++}
++
++/// Controller (LED-model) frame -> grip and aim frames. Overrides, "x,y,z,w": `PIMAX_GRIP_OFFSET_L/R`,
++/// `PIMAX_AIM_OFFSET_L/R`; grip origin "x,y,z" in metres: `PIMAX_GRIP_LEVER_L/R`.
++fn pose_offsets(hand: Hand) -> &'static PoseOffsets {
++    static OFFSETS: std::sync::OnceLock<[PoseOffsets; 2]> = std::sync::OnceLock::new();
++    &OFFSETS.get_or_init(|| {
++        let floats = |var: &str| -> Option<Vec<f32>> {
++            let raw = std::env::var(var).ok()?;
++            let v: Vec<f32> = raw.split(',').map(|c| c.trim().parse().ok()).collect::<Option<_>>()?;
++            Some(v)
++        };
++        let quat = |var: &str, default: [f32; 4]| -> [f32; 4] {
++            if std::env::var_os(var).is_none() {
++                return default;
++            }
++            match floats(var) {
++                Some(v) if v.len() == 4 => {
++                    if !v.iter().all(|c| c.is_finite()) {
++                        warn!("{var}: quaternion must contain finite numbers; using the default");
++                        return default;
++                    }
++                    let n = v.iter().map(|c| c * c).sum::<f32>().sqrt();
++                    if !n.is_finite() || n <= 1e-6 {
++                        warn!("{var}: zero or non-normalisable quaternion; using the default");
++                        return default;
++                    }
++                    [v[0] / n, v[1] / n, v[2] / n, v[3] / n]
++                }
++                _ => {
++                    warn!("{var}: want x,y,z,w; using the default");
++                    default
++                }
++            }
++        };
++        let vec3 = |var: &str, default: [f32; 3]| -> [f32; 3] {
++            if std::env::var_os(var).is_none() {
++                return default;
++            }
++            match floats(var) {
++                Some(v) if v.len() == 3 && v.iter().all(|c| c.is_finite()) => [v[0], v[1], v[2]],
++                _ => {
++                    warn!("{var}: want x,y,z in metres; using the default");
++                    default
++                }
++            }
++        };
++        let o = ["L", "R"].map(|h| PoseOffsets {
++            grip: quat(&format!("PIMAX_GRIP_OFFSET_{h}"), DEFAULT_GRIP_OFFSET),
++            aim: quat(&format!("PIMAX_AIM_OFFSET_{h}"), DEFAULT_AIM_OFFSET),
++            grip_lever: vec3(&format!("PIMAX_GRIP_LEVER_{h}"), DEFAULT_GRIP_LEVER),
++        });
++        for (h, p) in ["L", "R"].iter().zip(&o) {
++            info!("controller {h} offsets: grip {:?} lever {:?} m, aim {:?}", p.grip, p.grip_lever, p.aim);
++        }
++        o
++    })[hand as usize]
++}
+ 
+ #[cfg(test)]
+ mod tests {
+-    use super::scale_haptic_amplitude;
++    use super::{
++        scale_haptic_amplitude, select_controller_relation, CachedControllerPose, ControllerOutputDiag,
++        ControllerOutputSnapshot, ControllerPoseSource, RESET_POSE_HOLD_NS,
++    };
++    use monado_sys::{xrt_space_relation, xrt_space_relation_flags};
++
++    fn test_relation(position_x: f32) -> xrt_space_relation {
++        let mut relation = xrt_space_relation::default();
++        relation.relation_flags = xrt_space_relation_flags::XRT_SPACE_RELATION_ORIENTATION_VALID_BIT
++            | xrt_space_relation_flags::XRT_SPACE_RELATION_POSITION_VALID_BIT
++            | xrt_space_relation_flags::XRT_SPACE_RELATION_ORIENTATION_TRACKED_BIT
++            | xrt_space_relation_flags::XRT_SPACE_RELATION_POSITION_TRACKED_BIT
++            | xrt_space_relation_flags::XRT_SPACE_RELATION_LINEAR_VELOCITY_VALID_BIT
++            | xrt_space_relation_flags::XRT_SPACE_RELATION_ANGULAR_VELOCITY_VALID_BIT;
++        relation.pose.orientation.w = 1.0;
++        relation.pose.position.x = position_x;
++        relation.linear_velocity.x = 3.0;
++        relation.angular_velocity.y = 4.0;
++        relation
++    }
++
++    #[test]
++    fn output_diag_reports_transitions_without_repeating_each_query() {
++        let valid = xrt_space_relation_flags::XRT_SPACE_RELATION_ORIENTATION_VALID_BIT
++            | xrt_space_relation_flags::XRT_SPACE_RELATION_POSITION_VALID_BIT;
++        let live = ControllerOutputSnapshot {
++            source: ControllerPoseSource::Live,
++            raw_flags: test_relation(0.0).relation_flags.0 as u64,
++            output_flags: test_relation(0.0).relation_flags.0 as u64,
++        };
++        let held = ControllerOutputSnapshot {
++            source: ControllerPoseSource::NoRelation,
++            raw_flags: 0,
++            output_flags: valid.0 as u64,
++        };
++        let zero = ControllerOutputSnapshot {
++            output_flags: 0,
++            ..held
++        };
++        let mut diag = ControllerOutputDiag::default();
++        assert!(diag.note(live));
++        assert!(!diag.note(live));
++        assert!(diag.note(held));
++        assert!(!diag.note(held));
++        assert!(diag.note(zero));
++        assert!(diag.note(live));
++    }
++
++    #[test]
++    fn pose_diag_traces_at_interval_and_flags_jumps() {
++        let mut diag = ControllerOutputDiag::default();
++        let identity = [0.0, 0.0, 0.0, 1.0];
++        let first = diag.note_pose(1_000_000_000, [0.0; 3], identity);
++        assert!(first.trace_due);
++        assert!(!first.anomaly);
++        assert!(first.dt_ns.is_none());
++
++        let close = diag.note_pose(1_008_000_000, [0.0; 3], identity);
++        assert!(!close.trace_due);
++        assert!(!close.anomaly);
++        assert_eq!(close.dt_ns, Some(8_000_000));
++
++        let jump = diag.note_pose(1_016_000_000, [1.0, 0.0, 0.0], identity);
++        assert!(!jump.trace_due);
++        assert!(jump.anomaly);
++        assert!(jump.moved_m.unwrap() > 0.99);
++
++        let backwards = diag.note_pose(1_000_000_000, [0.0; 3], identity);
++        assert!(!backwards.trace_due);
++        assert!(!backwards.anomaly);
++        assert!(backwards.dt_ns.is_none());
++
++        let due = diag.note_pose(1_060_000_000, [1.0, 0.0, 0.0], identity);
++        assert!(due.trace_due);
++        assert!(!due.anomaly);
++    }
++
++    #[test]
++    fn reset_pose_hold_bridges_empty_output_and_yields_to_live_pose() {
++        let mut cache = None;
++        let base_ns = 1_000_000_000;
++        let live = select_controller_relation(
++            Some(test_relation(1.0)),
++            &mut cache,
++            base_ns,
++            RESET_POSE_HOLD_NS,
++        );
++        assert_eq!(live.pose.position.x, 1.0);
++
++        let held = select_controller_relation(None, &mut cache, base_ns + 40_000_000, RESET_POSE_HOLD_NS);
++        let valid = xrt_space_relation_flags::XRT_SPACE_RELATION_ORIENTATION_VALID_BIT
++            | xrt_space_relation_flags::XRT_SPACE_RELATION_POSITION_VALID_BIT;
++        assert_eq!(held.pose.position.x, 1.0);
++        assert_eq!(held.pose.orientation.w, 1.0);
++        assert_eq!(held.relation_flags.0, valid.0);
++        assert_eq!(held.linear_velocity.x, 0.0);
++        assert_eq!(held.angular_velocity.y, 0.0);
++
++        let live = select_controller_relation(
++            Some(test_relation(2.0)),
++            &mut cache,
++            base_ns + 80_000_000,
++            RESET_POSE_HOLD_NS,
++        );
++        assert_eq!(live.pose.position.x, 2.0);
++        assert_eq!(live.relation_flags.0, test_relation(2.0).relation_flags.0);
++        let held = select_controller_relation(None, &mut cache, base_ns + 120_000_000, RESET_POSE_HOLD_NS);
++        assert_eq!(held.pose.position.x, 2.0);
++    }
++
++    #[test]
++    fn reset_pose_hold_rejects_startup_backwards_and_expired_queries() {
++        let mut cache: Option<CachedControllerPose> = None;
++        let base_ns = 1_000_000_000;
++        assert_eq!(
++            select_controller_relation(None, &mut cache, base_ns, RESET_POSE_HOLD_NS)
++                .relation_flags
++                .0,
++            0
++        );
++        select_controller_relation(
++            Some(test_relation(1.0)),
++            &mut cache,
++            base_ns,
++            RESET_POSE_HOLD_NS,
++        );
++        assert_eq!(
++            select_controller_relation(None, &mut cache, base_ns - 1, RESET_POSE_HOLD_NS)
++                .relation_flags
++                .0,
++            0
++        );
++        assert_eq!(
++            select_controller_relation(None, &mut cache, base_ns + 1, 0)
++                .relation_flags
++                .0,
++            0
++        );
++        assert_ne!(
++            select_controller_relation(None, &mut cache, base_ns + RESET_POSE_HOLD_NS, RESET_POSE_HOLD_NS)
++                .relation_flags
++                .0,
++            0
++        );
++        assert_eq!(
++            select_controller_relation(
++                None,
++                &mut cache,
++                base_ns + RESET_POSE_HOLD_NS + 1,
++                RESET_POSE_HOLD_NS,
++            )
++            .relation_flags
++            .0,
++            0
++        );
++    }
+ 
+     #[test]
+     fn scale_haptic_amplitude_behaviour() {
+@@ -287,4 +807,3 @@ mod tests {
+         assert_eq!(scale_haptic_amplitude(0.5, f32::INFINITY), 0.0);
+     }
+ }
+-
+diff --git a/src/xrt/drivers/pimax_p3c/src/device/hmd/mod.rs b/src/xrt/drivers/pimax_p3c/src/device/hmd/mod.rs
+index d4dc54d..fab9a9c 100644
+--- a/src/xrt/drivers/pimax_p3c/src/device/hmd/mod.rs
++++ b/src/xrt/drivers/pimax_p3c/src/device/hmd/mod.rs
+@@ -47,7 +47,10 @@ impl PimaxP3CHmdDisplay {
+         } else {
+             match self {
+                 Self::DreamAir | Self::DreamAirSE => -11.5,
+-                _ => 0.0,
++            // Four Crystal Light recordings fit -8.53 to -8.74 ms per hand;
++            // the online per-hand estimator still performs its final lock.
++            Self::CrystalLight => -8.65,
++            _ => 0.0,
+             }
+         }
+     }
+diff --git a/src/xrt/drivers/pimax_p3c/src/device/session/command.rs b/src/xrt/drivers/pimax_p3c/src/device/session/command.rs
+index f9ff1d5..052b55c 100644
+--- a/src/xrt/drivers/pimax_p3c/src/device/session/command.rs
++++ b/src/xrt/drivers/pimax_p3c/src/device/session/command.rs
+@@ -29,7 +29,11 @@ impl Command for SetPanelPower {
+ 
+ const HEARTBEAT_INTERVAL: Duration = Duration::from_millis(200);
+ /// Bounds how late a heartbeat or a `stop` can be noticed.
+-const CMD_POLL_MS: i32 = 10;
++const CMD_POLL_MS: i32 = 5;
++/// At most this many haptic frames are sent per poll. Apps stream haptics at frame rate (two hands at 90 Hz is
++/// 180 frames/s), which outruns a one-frame-per-10 ms loop and fills the 16-deep queue: the oldest frame then
++/// plays up to 160 ms late. Draining the queue every tick keeps the lag at one poll interval.
++const MAX_HAPTICS_PER_TICK: usize = 8;
+ 
+ pub(super) struct CommandSession {
+     pub(super) cmd: CommandDevice,
+@@ -172,7 +176,10 @@ impl CommandSession {
+             if let Some(f) = self.status_file.as_mut() {
+                 f.tick(&self.tracking);
+             }
+-            if let Some(haptic_frame) = self.tracking.pop_haptic_frame() {
++            for _ in 0..MAX_HAPTICS_PER_TICK {
++                let Some(haptic_frame) = self.tracking.pop_haptic_frame() else {
++                    break;
++                };
+                 let device = match haptic_frame.hand {
+                     Hand::Left => PimaxSubDevice::ControllerLeft,
+                     Hand::Right => PimaxSubDevice::ControllerRight,
+@@ -181,7 +188,7 @@ impl CommandSession {
+                     device,
+                     haptic_frame.amplitude,
+                     haptic_frame.duration_ms,
+-                ).unwrap())?
++                ).unwrap())?;
+             }
+             self.idle(CMD_POLL_MS)?;
+         }
+diff --git a/src/xrt/drivers/pimax_p3c/src/device/session/status.rs b/src/xrt/drivers/pimax_p3c/src/device/session/status.rs
+index 072629b..077a38d 100644
+--- a/src/xrt/drivers/pimax_p3c/src/device/session/status.rs
++++ b/src/xrt/drivers/pimax_p3c/src/device/session/status.rs
+@@ -6,6 +6,8 @@ use monado_sys::MATH_GRAVITY_M_S2;
+ use pimax_protocol::status::controller::ControllerStatus;
+ use pimax_protocol::status::hmd::HmdStatus;
+ use pimax_protocol::{Error, ImuPoll};
++use std::fs::File;
++use std::io::{BufWriter, Write};
+ use std::marker::PhantomData;
+ 
+ use pimax_protocol::device::PimaxSubDevice;
+@@ -23,6 +25,74 @@ pub(super) struct ControllerReport {
+ 
+ pub(super) struct ControllerReportStream(pub(super) ControllerStatusStream);
+ 
++/// `PIMAX_CTRL_LOG=1`: log the controller's raw input bytes when they change, and every haptic request. Off by
++/// default. This is the only way to tell a firmware layout difference from a dead capacitive sensor.
++pub fn input_log() -> bool {
++    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *V.get_or_init(|| crate::util::option_bool("PIMAX_CTRL_LOG", false))
++}
++
++/// Optional full-rate controller IMU stream, written at the same filtered point used by constellation tracking.
++/// Unset by default. The output directory must already exist.
++static CONTROLLER_IMU_CSV: std::sync::OnceLock<Option<std::sync::Mutex<BufWriter<File>>>> =
++    std::sync::OnceLock::new();
++static CONTROLLER_IMU_CSV_WARNED: AtomicBool = AtomicBool::new(false);
++
++fn controller_imu_csv_writer() -> Option<&'static std::sync::Mutex<BufWriter<File>>> {
++    CONTROLLER_IMU_CSV
++        .get_or_init(|| {
++            let path = std::env::var_os("PIMAX_CTRL_IMU_CSV").filter(|p| !p.is_empty())?;
++            match File::create(&path) {
++                Ok(mut file) => {
++                    if let Err(e) = file
++                        .write_all(
++                            b"device,ts_ns,ax_m_s2,ay_m_s2,az_m_s2,gx_rad_s,gy_rad_s,gz_rad_s\n",
++                        )
++                        .and_then(|_| file.flush()) {
++                        warn!(
++                            "cannot write controller IMU CSV header {}: {e}",
++                            path.to_string_lossy()
++                        );
++                        return None;
++                    }
++                    Some(std::sync::Mutex::new(BufWriter::new(file)))
++                }
++                Err(e) => {
++                    warn!(
++                        "cannot create controller IMU CSV {}: {e}",
++                        path.to_string_lossy()
++                    );
++                    None
++                }
++            }
++        })
++        .as_ref()
++}
++
++fn log_controller_imu_sample(hand: Hand, timestamp_ns: i64, sample: &ImuSample) {
++    let Some(writer) = controller_imu_csv_writer() else {
++        return;
++    };
++    let accel = sample.accel.map(|g| g as f64 * MATH_GRAVITY_M_S2);
++    let gyro = sample.gyro.map(|dps| dps.to_radians() as f64);
++    let result = (|| -> std::io::Result<()> {
++        let mut file = writer
++            .lock()
++            .map_err(|_| std::io::Error::other("controller IMU CSV mutex poisoned"))?;
++        writeln!(
++            file,
++            "{},{},{:.9},{:.9},{:.9},{:.9},{:.9},{:.9}",
++            hand as usize, timestamp_ns, accel[0], accel[1], accel[2], gyro[0], gyro[1], gyro[2]
++        )?;
++        file.flush()
++    })();
++    if let Err(e) = result
++        && !CONTROLLER_IMU_CSV_WARNED.swap(true, Ordering::Relaxed)
++    {
++        warn!("controller IMU CSV write failed; later errors are suppressed: {e}");
++    }
++}
++
+ fn diag_log_imu_sample(hand: Hand, ts_ns: i64, accel: [f64; 3], gyro: [f64; 3]) {
+     use std::io::{BufWriter, Write};
+     use std::sync::{Mutex, OnceLock};
+@@ -119,49 +189,116 @@ impl ControllerDiag {
+     }
+ }
+ 
++/// How far a report may be from its mapped host time and still count as a timely observation of the device clock.
++const HMD_REPORT_SLACK_NS: i64 = 20_000_000;
++/// Two consecutive reports of a new device timeline must agree this closely before the clock is rebased.
++const HMD_DISCONTINUITY_AGREE_NS: i64 = 20_000_000;
++
++/// What the status thread should do with an HMD report.
++#[derive(Debug, PartialEq, Eq)]
++enum HmdReportDecision {
++    /// Out-of-order, future-dated or still waiting for a discontinuity to be confirmed.
++    Drop,
++    /// Timely: update the shared clock estimate with this report.
++    Observe,
++    /// Delayed by a host stall or USB backlog: use this host timestamp, but keep the low-latency clock estimate.
++    Delayed(i64),
++    /// A confirmed device clock discontinuity: replace the published clock offset.
++    Rebase,
++}
++
+ /// Gate for the HMD's device clock before it reaches the shared skew tracker (which also times camera frames and
+-/// controllers). A report is accepted when its device clock advanced like the host clock (within 100 ms) since the
+-/// last accepted report. Otherwise it becomes a candidate, and the next report consistent with the candidate rebases
+-/// onto it. So a single outlier (a corrupted report, or the stale report left in the USB buffer from before start-up,
+-/// seen 6 s old; also flushed for the first 300 ms) never reaches the tracker, and a genuine device clock restart costs one report.
+-fn hmd_timestamp_plausible(device_ns: i64) -> bool {
++/// controllers). Delayed reports (host stalls, USB catch-up) are valid samples with a timestamp in the past: they must
++/// not update the low-latency clock estimate, because their larger arrival latency would map newer samples and camera
++/// frames into the future and make the SLAM IMU stream jump. Only a persistently different device timestamp (a real
++/// clock discontinuity, confirmed by two consecutive reports) replaces the published offset.
++#[derive(Default)]
++struct HmdClockGate {
++    last_device_ns: Option<i64>,
++    candidate: Option<(i64, i64)>,
++    delay_logged: bool,
++}
++
++impl HmdClockGate {
++    fn classify(&mut self, device_ns: i64, host_ns: i64, mapped_ns: Option<i64>) -> HmdReportDecision {
++        if let Some((candidate_device, candidate_host)) = self.candidate {
++            let agrees = device_ns > candidate_device
++                && ((device_ns - candidate_device) - (host_ns - candidate_host)).abs()
++                    < HMD_DISCONTINUITY_AGREE_NS;
++            if agrees {
++                let had_base = self.last_device_ns.is_some();
++                self.candidate = None;
++                self.last_device_ns = Some(device_ns);
++                self.delay_logged = false;
++                if had_base {
++                    warn!("HMD clock rebased after a confirmed device-clock discontinuity at device {device_ns}");
++                    return HmdReportDecision::Rebase;
++                }
++                return HmdReportDecision::Observe;
++            }
++            // A single outlier does not replace a good base: if this report still continues the old timeline,
++            // discard the candidate and process it normally.
++            let continues_old_timeline = self.last_device_ns.is_some_and(|last| {
++                device_ns > last && mapped_ns.is_some_and(|mapped| mapped <= host_ns + HMD_REPORT_SLACK_NS)
++            });
++            if !continues_old_timeline {
++                self.candidate = Some((device_ns, host_ns));
++                return HmdReportDecision::Drop;
++            }
++            self.candidate = None;
++        }
++
++        let Some(last) = self.last_device_ns else {
++            // Wait for a second report that agrees with this first timestamp before starting the clock.
++            self.candidate = Some((device_ns, host_ns));
++            return HmdReportDecision::Drop;
++        };
++        if device_ns <= last {
++            warn!("HMD report dropped: device clock went backwards by {:.3} ms", (last - device_ns) as f64 / 1e6);
++            self.candidate = Some((device_ns, host_ns));
++            return HmdReportDecision::Drop;
++        }
++
++        let Some(mapped) = mapped_ns else {
++            self.last_device_ns = Some(device_ns);
++            return HmdReportDecision::Observe;
++        };
++        if mapped > host_ns + HMD_REPORT_SLACK_NS {
++            let ahead_ms = (mapped - host_ns) as f64 / 1e6;
++            warn!("HMD report timestamp maps {ahead_ms:.3} ms into the future; waiting for confirmation");
++            self.candidate = Some((device_ns, host_ns));
++            return HmdReportDecision::Drop;
++        }
++
++        self.last_device_ns = Some(device_ns);
++        if mapped < host_ns - HMD_REPORT_SLACK_NS {
++            if !self.delay_logged {
++                let late_ms = (host_ns - mapped) as f64 / 1e6;
++                warn!("HMD reports delayed by {late_ms:.3} ms; keeping the low-latency clock estimate");
++                self.delay_logged = true;
++            }
++            HmdReportDecision::Delayed(mapped)
++        } else {
++            self.delay_logged = false;
++            HmdReportDecision::Observe
++        }
++    }
++}
++
++fn hmd_report_decision(device_ns: i64, host_ns: i64, mapped_ns: Option<i64>) -> HmdReportDecision {
+     use std::sync::Mutex;
+-    static STATE: Mutex<(Option<(i64, i64)>, Option<(i64, i64)>)> = Mutex::new((None, None));
+-    let host = now_ns();
++    static STATE: Mutex<HmdClockGate> = Mutex::new(HmdClockGate {
++        last_device_ns: None,
++        candidate: None,
++        delay_logged: false,
++    });
+     // The USB buffer still holds reports from before start-up (seen 6 s old) and they arrive back to back, so
+-    // they are consistent with each other: discard everything from the first 300 ms of the stream.
++    // discard everything from the first 300 ms of the stream.
+     static FIRST: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+-    if host - *FIRST.get_or_init(|| host) < 300_000_000 {
+-        return false;
+-    }
+-    let consistent = |(d, h): (i64, i64)| device_ns > d && ((device_ns - d) - (host - h)).abs() < 100_000_000;
+-    let mut state = STATE.lock().unwrap();
+-    let (last, candidate) = &mut *state;
+-    if last.is_some_and(consistent) {
+-        *last = Some((device_ns, host));
+-        *candidate = None;
+-        return true;
+-    }
+-    if candidate.is_some_and(consistent) {
+-        if let Some((d, h)) = *last {
+-            warn!(
+-                "HMD clock rebased: reports now {:.3} ms off the previous base",
+-                ((device_ns - d) - (host - h)) as f64 / 1e6
+-            );
+-        }
+-        *last = Some((device_ns, host));
+-        *candidate = None;
+-        return true;
+-    }
+-    if let Some((d, h)) = *last {
+-        warn!(
+-            "HMD report dropped: device clock advanced {:.3} ms while the host advanced {:.3} ms",
+-            (device_ns - d) as f64 / 1e6,
+-            (host - h) as f64 / 1e6
+-        );
++    if host_ns - *FIRST.get_or_init(|| host_ns) < 300_000_000 {
++        return HmdReportDecision::Drop;
+     }
+-    *candidate = Some((device_ns, host));
+-    false
++    STATE.lock().unwrap().classify(device_ns, host_ns, mapped_ns)
+ }
+ 
+ /// A sample without a measurement: all three gyro axes at the same large negative value (the placeholder a
+@@ -256,7 +393,7 @@ impl<R: OnReport, S: StatusStream<R> + Send + 'static> StatusSession<R, S> {
+             move || {
+                 let mut status = Self::new(stream, tracking, stop);
+                 if let Err(e) = status.run() {
+-                    error!("status stream dropped, restart Monado to reconnect: {e}");
++                    error!("status stream stopped unexpectedly: {e}");
+                 }
+             }
+         })
+@@ -272,9 +409,25 @@ impl<R: OnReport, S: StatusStream<R> + Send + 'static> StatusSession<R, S> {
+     }
+ 
+     pub(super) fn run(&mut self) -> Result<(), Error> {
++        let mut read_errors = 0_u64;
+         while !self.stop.load(Ordering::Relaxed) {
+-            if let ImuPoll::Report(report) = self.stream.poll(2)? {
+-                report.on_status(self.tracking.as_ref());
++            match self.stream.poll(2) {
++                Ok(poll) => {
++                    if read_errors > 0 {
++                        warn!("status stream recovered after {read_errors} read error(s)");
++                        read_errors = 0;
++                    }
++                    if let ImuPoll::Report(report) = poll {
++                        report.on_status(self.tracking.as_ref());
++                    }
++                }
++                Err(e) => {
++                    read_errors = read_errors.saturating_add(1);
++                    if read_errors == 1 || read_errors % 500 == 0 {
++                        warn!("status stream read failed {read_errors} time(s); retrying: {e}");
++                    }
++                    thread::sleep(std::time::Duration::from_millis(10));
++                }
+             }
+         }
+         Ok(())
+@@ -288,10 +441,17 @@ pub(super) trait OnReport: Sized {
+ impl OnReport for HmdStatus {
+     fn on_status(self, tracking: &Tracking) {
+         let device_ns = self.imu[0].timestamp_us as i64 * 1000;
+-        if !hmd_timestamp_plausible(device_ns) {
+-            return;
+-        }
+-        let host_ns = tracking.clock.lock().unwrap().observe(device_ns, now_ns());
++        let now = now_ns();
++        let host_ns = {
++            let mut clock = tracking.clock.lock().unwrap();
++            let mapped = clock.to_host(device_ns);
++            match hmd_report_decision(device_ns, now, mapped) {
++                HmdReportDecision::Drop => return,
++                HmdReportDecision::Observe => clock.observe(device_ns, now),
++                HmdReportDecision::Delayed(host_ns) => host_ns,
++                HmdReportDecision::Rebase => clock.rebase(device_ns, now),
++            }
++        };
+         trace!("received HMD status: {device_ns} => {host_ns}");
+         log_controller_diag(now_ns());
+ 
+@@ -380,12 +540,14 @@ impl OnReport for ControllerStatus {
+         if tracking.constellation.get().is_none() {
+             diag.no_tracker.fetch_add(1, Ordering::Relaxed);
+         }
+-        let Some(host_ns) = to_host(&self.imu[0]) else {
++        let host_ns = to_host(&self.imu[0]);
++        if host_ns.is_none() {
+             diag.no_clock.fetch_add(1, Ordering::Relaxed);
+-            return;
+-        };
++        }
+ 
+-        if let Some(constellation) = tracking.constellation.get() {
++        if host_ns.is_some()
++            && let Some(constellation) = tracking.constellation.get()
++        {
+             let mut last_ns = i64::MIN;
+             for sample in &self.imu {
+                 let Some(raw_host_ns) = to_host(sample) else {
+@@ -418,14 +580,226 @@ impl OnReport for ControllerStatus {
+                     });
+                     *m = Some((sample.gyro, change));
+                 }
++                if constellation.has_controller(hand) {
++                    log_controller_imu_sample(hand, sample_ns, sample);
++                }
+                 diag_log_imu_sample(hand, sample_ns, accel_m_s2, gyro_rad_s);
+                 constellation.push_controller_imu(hand, sample_ns, accel_m_s2, gyro_rad_s);
+             }
+         }
+-        crate::device::controller::buttons::process(hand, &self, host_ns, tracking);
++        let timestamp_ns = host_ns.unwrap_or_else(now_ns);
++        crate::device::controller::buttons::process(hand, &self, timestamp_ns, tracking);
+         *tracking.controller_status[hand as usize].lock().unwrap() = Some(Latest {
+             status: self,
+-            timestamp_ns: host_ns,
++            timestamp_ns,
+         });
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use monado_sys::xrt_pose;
++    use pimax_protocol::status::ControllerButtons;
++    use std::collections::VecDeque;
++    use std::io;
++    use std::sync::Mutex;
++
++    const MS: i64 = 1_000_000;
++
++    const SKEW: i64 = 1_000_000_000;
++
++    fn mapped(device: i64) -> i64 {
++        device + SKEW
++    }
++
++    fn running_gate() -> (HmdClockGate, i64, i64) {
++        let mut gate = HmdClockGate::default();
++        let device = 1_000_000_000;
++        let host = mapped(device);
++        assert_eq!(gate.classify(device, host, None), HmdReportDecision::Drop);
++        let device = device + 2 * MS;
++        let host = host + 2 * MS;
++        assert_eq!(gate.classify(device, host, Some(mapped(device))), HmdReportDecision::Observe);
++        (gate, device, host)
++    }
++
++    #[test]
++    fn delayed_reports_keep_the_timeline_and_do_not_update_the_clock() {
++        let (mut gate, device, host) = running_gate();
++
++        // A host stall leaves several reports queued. They must be accepted with their original capture times, not
++        // treated as a clock discontinuity or allowed to raise the low-latency clock estimate.
++        let stalled_device = device + 2 * MS;
++        let stalled_host = host + 154 * MS;
++        assert_eq!(
++            gate.classify(stalled_device, stalled_host, Some(mapped(stalled_device))),
++            HmdReportDecision::Delayed(mapped(stalled_device))
++        );
++        let queued_device = device + 4 * MS;
++        assert_eq!(
++            gate.classify(queued_device, stalled_host + MS / 1000, Some(mapped(queued_device))),
++            HmdReportDecision::Delayed(mapped(queued_device))
++        );
++
++        // Once USB catches up, a fresh report is a timely observation again.
++        let fresh_device = stalled_device + 154 * MS;
++        let fresh_host = host + 156 * MS;
++        assert_eq!(gate.classify(fresh_device, fresh_host, Some(mapped(fresh_device))), HmdReportDecision::Observe);
++        assert_eq!(gate.last_device_ns, Some(fresh_device));
++        assert!(gate.candidate.is_none());
++    }
++
++    #[test]
++    fn one_forward_outlier_does_not_replace_a_good_clock_base() {
++        let (mut gate, device, host) = running_gate();
++        let outlier = device + 500 * MS;
++        assert_eq!(
++            gate.classify(outlier, host + 2 * MS, Some(mapped(outlier))),
++            HmdReportDecision::Drop
++        );
++        let next_device = device + 2 * MS;
++        let next_host = host + 4 * MS;
++        assert_eq!(
++            gate.classify(next_device, next_host, Some(mapped(next_device))),
++            HmdReportDecision::Observe
++        );
++        assert_eq!(gate.candidate, None);
++        assert_eq!(gate.last_device_ns, Some(next_device));
++    }
++
++    #[test]
++    fn persistent_forward_discontinuity_still_rebases() {
++        let (mut gate, device, host) = running_gate();
++        let jumped = device + 500 * MS;
++        assert_eq!(
++            gate.classify(jumped, host + 2 * MS, Some(mapped(jumped))),
++            HmdReportDecision::Drop
++        );
++        let confirmed = jumped + 2 * MS;
++        assert_eq!(
++            gate.classify(confirmed, host + 4 * MS, Some(mapped(confirmed))),
++            HmdReportDecision::Rebase
++        );
++        assert_eq!(gate.last_device_ns, Some(confirmed));
++    }
++
++    #[test]
++    fn device_clock_restart_still_rebases() {
++        let (mut gate, device, host) = running_gate();
++        let restarted = device / 2;
++        assert_eq!(
++            gate.classify(restarted, host + 2 * MS, Some(mapped(restarted))),
++            HmdReportDecision::Drop
++        );
++        assert_eq!(
++            gate.classify(restarted + 2 * MS, host + 4 * MS, Some(mapped(restarted + 2 * MS))),
++            HmdReportDecision::Rebase
++        );
++        assert_eq!(gate.last_device_ns, Some(restarted + 2 * MS));
++    }
++
++    fn controller_status() -> ControllerStatus {
++        let imu = ImuSample {
++            timestamp_us: 1_000,
++            accel: [0.0, 0.0, 1.0],
++            gyro: [0.1, 0.2, 0.3],
++        };
++        ControllerStatus {
++            device: PimaxSubDevice::ControllerLeft,
++            imu: [imu; 2],
++            thumbstick: [0.25, -0.5],
++            trigger: 0.75,
++            grip: 0.5,
++            battery_percent: 80,
++            buttons: ControllerButtons::from_raw(0x02),
++            pimax_button: true,
++            touch: ControllerButtons::from_raw_touch(0x01),
++        }
++    }
++
++    #[test]
++    fn controller_input_is_published_without_an_imu_clock() {
++        let tracking = Tracking::new(xrt_pose::default());
++        controller_status().on_status(&tracking);
++
++        let latest = tracking.controller_status[Hand::Left as usize]
++            .lock()
++            .unwrap()
++            .expect("input must survive an unavailable IMU clock");
++        assert!(latest.timestamp_ns > 0);
++        assert!(latest.status.buttons.get_xa());
++        assert!(latest.status.touch.get_xa());
++        assert!(latest.status.pimax_button);
++        assert_eq!(latest.status.thumbstick, [0.25, -0.5]);
++        assert_eq!(latest.status.trigger, 0.75);
++    }
++
++    struct TestReport {
++        stop: Arc<AtomicBool>,
++        received: Arc<AtomicU64>,
++    }
++
++    impl OnReport for TestReport {
++        fn on_status(self, _tracking: &Tracking) {
++            self.received.fetch_add(1, Ordering::Relaxed);
++            self.stop.store(true, Ordering::Relaxed);
++        }
++    }
++
++    struct RecoveringHid {
++        results: Mutex<VecDeque<io::Result<usize>>>,
++    }
++
++    impl HidTransport for RecoveringHid {
++        fn write(&self, buf: &[u8]) -> io::Result<usize> {
++            Ok(buf.len())
++        }
++
++        fn read(&self, _buf: &mut [u8], _timeout_ms: i32) -> io::Result<usize> {
++            self.results.lock().unwrap().pop_front().unwrap_or(Ok(0))
++        }
++    }
++
++    struct RecoveringStream {
++        hid: RecoveringHid,
++        stop: Arc<AtomicBool>,
++        received: Arc<AtomicU64>,
++    }
++
++    impl StatusStream<TestReport> for RecoveringStream {
++        fn hid(&self) -> &dyn HidTransport {
++            &self.hid
++        }
++
++        fn parse(&self, report: &[u8]) -> Option<TestReport> {
++            (!report.is_empty()).then(|| TestReport {
++                stop: self.stop.clone(),
++                received: self.received.clone(),
++            })
++        }
++    }
++
++    #[test]
++    fn status_session_recovers_after_a_transient_read_error() {
++        let stop = Arc::new(AtomicBool::new(false));
++        let received = Arc::new(AtomicU64::new(0));
++        let stream = RecoveringStream {
++            hid: RecoveringHid {
++                results: Mutex::new(VecDeque::from([
++                    Err(io::Error::other("transient HID read failure")),
++                    Ok(1),
++                ])),
++            },
++            stop: stop.clone(),
++            received: received.clone(),
++        };
++        let tracking = Arc::new(Tracking::new(xrt_pose::default()));
++        let mut session = StatusSession::new(stream, tracking, stop);
++
++        session.run().unwrap();
++
++        assert_eq!(received.load(Ordering::Relaxed), 1);
++        assert!(session.stream.hid.results.lock().unwrap().is_empty());
++    }
++}

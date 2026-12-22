@@ -1,5 +1,7 @@
+solarxr: consolidate IPC driver builder wiring and feeder teardown
+
 diff --git a/src/xrt/base/devices/CMakeLists.txt b/src/xrt/base/devices/CMakeLists.txt
-index 3d0ef372f..573a09853 100644
+index 3d0ef37..573a098 100644
 --- a/src/xrt/base/devices/CMakeLists.txt
 +++ b/src/xrt/base/devices/CMakeLists.txt
 @@ -21,3 +21,8 @@ target_link_libraries(
@@ -12,7 +14,7 @@ index 3d0ef372f..573a09853 100644
 +	target_link_libraries(base_devices PRIVATE drv_solarxr)
 +endif()
 diff --git a/src/xrt/base/devices/b_system_devices.c b/src/xrt/base/devices/b_system_devices.c
-index 35bfc38d3..f5687936e 100644
+index 35bfc38..f568793 100644
 --- a/src/xrt/base/devices/b_system_devices.c
 +++ b/src/xrt/base/devices/b_system_devices.c
 @@ -20,12 +20,17 @@
@@ -45,7 +47,7 @@ index 35bfc38d3..f5687936e 100644
  		xrt_device_destroy(&bsysd->base.static_xdevs[i]);
  	}
 diff --git a/src/xrt/drivers/CMakeLists.txt b/src/xrt/drivers/CMakeLists.txt
-index 246eb33a1..7510ffd11 100644
+index 246eb33..7510ffd 100644
 --- a/src/xrt/drivers/CMakeLists.txt
 +++ b/src/xrt/drivers/CMakeLists.txt
 @@ -697,6 +697,9 @@ if(XRT_BUILD_DRIVER_PIMAX_P3C)
@@ -59,7 +61,7 @@ index 246eb33a1..7510ffd11 100644
  endif()
  
 diff --git a/src/xrt/drivers/pimax_p3c/src/builder.rs b/src/xrt/drivers/pimax_p3c/src/builder.rs
-index b4f9f9dd5..cad89667a 100644
+index b4f9f9d..cad8966 100644
 --- a/src/xrt/drivers/pimax_p3c/src/builder.rs
 +++ b/src/xrt/drivers/pimax_p3c/src/builder.rs
 @@ -211,6 +211,43 @@ unsafe extern "C" fn open_system_impl(
@@ -107,7 +109,7 @@ index b4f9f9dd5..cad89667a 100644
      unsafe {
          ht.unobstructed.left = u_system_devices_get_ht_device_unobstructed_left(xsysd);
 diff --git a/src/xrt/drivers/solarxr/feeder.c b/src/xrt/drivers/solarxr/feeder.c
-index 3c79eef8b..469ed0efb 100644
+index 3c79eef..469ed0e 100644
 --- a/src/xrt/drivers/solarxr/feeder.c
 +++ b/src/xrt/drivers/solarxr/feeder.c
 @@ -317,6 +317,22 @@ feeder_init(struct feeder *const feeder, const enum u_logging_level log_level)
@@ -143,7 +145,7 @@ index 3c79eef8b..469ed0efb 100644
  		feeder_send_feedback(feeder);
  		u_hashmap_int_for_each(feeder->devices, feeder_device_free_cb, NULL);
 diff --git a/src/xrt/rust/monado-sys/wrapper.h b/src/xrt/rust/monado-sys/wrapper.h
-index 04ef93401..7e64a29f0 100644
+index 04ef934..7e64a29 100644
 --- a/src/xrt/rust/monado-sys/wrapper.h
 +++ b/src/xrt/rust/monado-sys/wrapper.h
 @@ -18,3 +18,7 @@
@@ -155,7 +157,7 @@ index 04ef93401..7e64a29f0 100644
 +#include "solarxr/solarxr_interface.h"
 +#endif
 diff --git a/src/xrt/targets/common/target_builder_legacy.c b/src/xrt/targets/common/target_builder_legacy.c
-index d257fd742..8136cb94c 100644
+index d257fd7..8136cb9 100644
 --- a/src/xrt/targets/common/target_builder_legacy.c
 +++ b/src/xrt/targets/common/target_builder_legacy.c
 @@ -20,6 +20,10 @@
@@ -192,7 +194,7 @@ index d257fd742..8136cb94c 100644
  	tbo->head = head;
  	tbo->eyes = eyes;
 diff --git a/src/xrt/targets/common/target_builder_lighthouse.c b/src/xrt/targets/common/target_builder_lighthouse.c
-index 67e5e2cc1..7c4a09a17 100644
+index 67e5e2c..7c4a09a 100644
 --- a/src/xrt/targets/common/target_builder_lighthouse.c
 +++ b/src/xrt/targets/common/target_builder_lighthouse.c
 @@ -59,6 +59,10 @@
@@ -228,7 +230,7 @@ index 67e5e2cc1..7c4a09a17 100644
  	tbo->head = head;
  	tbo->face = face;
 diff --git a/src/xrt/targets/common/target_builder_rift_s.c b/src/xrt/targets/common/target_builder_rift_s.c
-index 637192e9e..d361d66c3 100644
+index 637192e..d361d66 100644
 --- a/src/xrt/targets/common/target_builder_rift_s.c
 +++ b/src/xrt/targets/common/target_builder_rift_s.c
 @@ -31,6 +31,10 @@
@@ -265,7 +267,7 @@ index 637192e9e..d361d66c3 100644
  	tbo->head = hmd_xdev;
  	tbo->left = left_xdev;
 diff --git a/src/xrt/targets/common/target_builder_simulated.c b/src/xrt/targets/common/target_builder_simulated.c
-index a60e3dcf8..1774d0b95 100644
+index a60e3dc..1774d0b 100644
 --- a/src/xrt/targets/common/target_builder_simulated.c
 +++ b/src/xrt/targets/common/target_builder_simulated.c
 @@ -22,6 +22,10 @@
@@ -301,7 +303,7 @@ index a60e3dcf8..1774d0b95 100644
  	tbo->head = head;
  	tbo->left = left;
 diff --git a/src/xrt/targets/common/target_builder_steamvr.c b/src/xrt/targets/common/target_builder_steamvr.c
-index aad6f0702..989eba873 100644
+index aad6f07..989eba8 100644
 --- a/src/xrt/targets/common/target_builder_steamvr.c
 +++ b/src/xrt/targets/common/target_builder_steamvr.c
 @@ -36,6 +36,10 @@
@@ -338,7 +340,7 @@ index aad6f0702..989eba873 100644
  
  	return result;
 diff --git a/src/xrt/targets/common/target_builder_wmr.c b/src/xrt/targets/common/target_builder_wmr.c
-index c42e0a2e9..18dde239d 100644
+index c42e0a2..18dde23 100644
 --- a/src/xrt/targets/common/target_builder_wmr.c
 +++ b/src/xrt/targets/common/target_builder_wmr.c
 @@ -26,6 +26,10 @@

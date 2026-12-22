@@ -1,0 +1,143 @@
+clock: consolidate host-stall holdoff, current-timeline conversion and skew-window fixes
+
+diff --git a/src/xrt/auxiliary/math/m_clock_tracking.c b/src/xrt/auxiliary/math/m_clock_tracking.c
+index b7283b5..b9dac16 100644
+--- a/src/xrt/auxiliary/math/m_clock_tracking.c
++++ b/src/xrt/auxiliary/math/m_clock_tracking.c
+@@ -91,6 +91,7 @@ m_clock_windowed_skew_tracker_reset(struct m_clock_windowed_skew_tracker *t)
+ 	// Clear time tracking
+ 	t->have_last_observation = false;
+ 	t->current_window_samples = 0;
++	t->current_window_pos = 0;
+ }
+ 
+ void
+@@ -117,12 +118,36 @@ m_clock_windowed_skew_tracker_push(struct m_clock_windowed_skew_tracker *t,
+ 
+ 			t->have_last_observation = true;
+ 			t->last_observation = obs;
++			/*
++			 * A smaller skew is a new, lower-latency timeline and must be published immediately: retaining the old
++			 * offset would map new frames into the future. A larger skew is commonly just a delayed host observation;
++			 * publishing it would instead postdate every newer camera frame. Keep the previous lower estimate until
++			 * the reset holdoff expires and the new window proves that the larger offset is persistent.
++			 */
++			if (!t->have_skew_estimate || obs.skew < t->current_skew) {
++				t->current_skew = obs.skew;
++			}
++			if (!t->have_skew_estimate || obs.skew < t->current_min_skew) {
++				t->current_min_skew = obs.skew;
++			}
++			t->current_local_anchor = local_ts;
++			t->have_skew_estimate = true;
+ 			return;
+ 		}
+ 
+ 		// After a reset, ignore all samples briefly in order to
+ 		// let the new timeline settle.
+ 		if (local_ts - t->clock_reset_ts < CLOCK_RESET_HOLDOFF) {
++			/* Track the new timeline without refilling the smoothing window, but never raise the published skew. */
++			t->last_observation = obs;
++			if (!t->have_skew_estimate || obs.skew < t->current_skew) {
++				t->current_skew = obs.skew;
++			}
++			if (!t->have_skew_estimate || obs.skew < t->current_min_skew) {
++				t->current_min_skew = obs.skew;
++			}
++			t->current_local_anchor = local_ts;
++			t->have_skew_estimate = true;
+ 			return;
+ 		}
+ 		t->clock_reset_ts = 0;
+@@ -135,10 +160,16 @@ m_clock_windowed_skew_tracker_push(struct m_clock_windowed_skew_tracker *t,
+ 		/* Window is still being filled */
+ 
+ 		if (t->current_window_pos == 0) {
+-			/* First sample. Take it as-is */
+-			t->current_min_skew = t->current_skew = obs.skew;
+-			t->current_local_anchor = local_ts;
+-			t->current_min_skew_pos = 0;
++			/*
++			 * First sample of a fresh window. Do not raise an estimate that was just published by a reset or rebase just
++			 * because this sample was delayed (for example by a host stall); only accept a lower skew or a missing
++			 * initial estimate.
++			 */
++			if (!t->have_skew_estimate || obs.skew <= t->current_min_skew) {
++				t->current_min_skew = t->current_skew = obs.skew;
++				t->current_local_anchor = local_ts;
++				t->current_min_skew_pos = 0;
++			}
+ 		} else if (obs.skew <= t->current_min_skew) {
+ 			/* We found a new minimum. Take it */
+ 			t->current_min_skew = obs.skew;
+@@ -188,6 +219,25 @@ m_clock_windowed_skew_tracker_push(struct m_clock_windowed_skew_tracker *t,
+ 	t->have_skew_estimate = true;
+ }
+ 
++void
++m_clock_windowed_skew_tracker_rebase(struct m_clock_windowed_skew_tracker *t,
++                                     const timepoint_ns local_ts,
++                                     const timepoint_ns remote_ts)
++{
++	struct m_clock_observation obs = m_clock_observation_init(local_ts, remote_ts);
++
++	t->have_last_observation = true;
++	t->last_observation = obs;
++	t->current_window_pos = 0;
++	t->current_window_samples = 0;
++	t->current_min_skew = obs.skew;
++	t->current_min_skew_pos = 0;
++	t->current_skew = obs.skew;
++	t->current_local_anchor = local_ts;
++	t->have_skew_estimate = true;
++	t->clock_reset_ts = 0;
++}
++
+ bool
+ m_clock_windowed_skew_tracker_to_local(struct m_clock_windowed_skew_tracker *t,
+                                        const timepoint_ns remote_ts,
+diff --git a/src/xrt/auxiliary/math/m_clock_tracking.h b/src/xrt/auxiliary/math/m_clock_tracking.h
+index 1cf1f10..4f09b7b 100644
+--- a/src/xrt/auxiliary/math/m_clock_tracking.h
++++ b/src/xrt/auxiliary/math/m_clock_tracking.h
+@@ -133,6 +133,15 @@ m_clock_windowed_skew_tracker_push(struct m_clock_windowed_skew_tracker *t,
+                                    const timepoint_ns local_ts,
+                                    const timepoint_ns remote_ts);
+ 
++/*!
++ * Replace the published timeline after a confirmed clock discontinuity.
++ * The new local/remote pair becomes both the current estimate and the start of a fresh smoothing window.
++ */
++void
++m_clock_windowed_skew_tracker_rebase(struct m_clock_windowed_skew_tracker *t,
++                                     const timepoint_ns local_ts,
++                                     const timepoint_ns remote_ts);
++
+ bool
+ m_clock_windowed_skew_tracker_to_local(struct m_clock_windowed_skew_tracker *t,
+                                        const timepoint_ns remote_ts,
+diff --git a/src/xrt/drivers/pimax_p3c/src/xrt/skew_tracker.rs b/src/xrt/drivers/pimax_p3c/src/xrt/skew_tracker.rs
+index 3b64925..7827efc 100644
+--- a/src/xrt/drivers/pimax_p3c/src/xrt/skew_tracker.rs
++++ b/src/xrt/drivers/pimax_p3c/src/xrt/skew_tracker.rs
+@@ -1,6 +1,6 @@
+ use monado_sys::{
+     m_clock_windowed_skew_tracker, m_clock_windowed_skew_tracker_alloc, m_clock_windowed_skew_tracker_destroy,
+-    m_clock_windowed_skew_tracker_push, m_clock_windowed_skew_tracker_to_local,
++    m_clock_windowed_skew_tracker_push, m_clock_windowed_skew_tracker_rebase, m_clock_windowed_skew_tracker_to_local,
+ };
+ use std::ptr::NonNull;
+ 
+@@ -18,6 +18,12 @@ impl SkewTracker {
+         self.to_host(device_ns).unwrap_or(host_ns)
+     }
+ 
++    /// Replace the published mapping after a confirmed device-clock discontinuity.
++    pub fn rebase(&mut self, device_ns: i64, host_ns: i64) -> i64 {
++        unsafe { m_clock_windowed_skew_tracker_rebase(self.0.as_ptr(), host_ns, device_ns) };
++        self.to_host(device_ns).unwrap_or(host_ns)
++    }
++
+     pub fn to_host(&mut self, device_ns: i64) -> Option<i64> {
+         let mut host_ns = 0;
+         unsafe { m_clock_windowed_skew_tracker_to_local(self.0.as_ptr(), device_ns, &mut host_ns) }

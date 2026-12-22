@@ -20,7 +20,7 @@ Basalt（`pimax_p3c` 用的 VIO）每次启动都会新建一个世界坐标系�
 ## 前置条件
 
 - 已安装带 roommap 的包（`p3c-extended`，`/usr/bin/p3c-roommap`）或通过 `scripts/install.sh` 安装（`~/.local/bin/p3c-roommap`）。
-- Monado 的 `pimax_p3c` 带 `PIMAX_ANCHOR` 和 `PIMAX_ROOMMAP_FRAMES`（本仓库锁定的 Monado fork 已包含，本地修复见 `patches/local/monado/0002`）。
+- Monado 的 `pimax_p3c` 带 `PIMAX_ANCHOR` 和 `PIMAX_ROOMMAP_FRAMES`（本仓库锁定的 Monado fork 已包含，本地修复见 `patches/local/monado/0006`）。
 - Envision 带房间地图钩子（本仓库锁定的 Envision fork 已包含；配置路径、手动重定位和显式尺寸由本地 `envision/0002` 叠加在上游 Capture 上提供）。
 - 不需要手动准备标定文件：Monado 启动 SLAM 后会写出 `$XDG_RUNTIME_DIR/pimax-p3c/calibration.json`；也可以用 `--calib` 指定其他 JSON（格式见 `ROOM-MAP.md` 的 “Calibration JSON”，也接受 Basalt 的 `intrinsics` + `T_imu_cam`）。
 

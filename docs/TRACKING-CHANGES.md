@@ -6,6 +6,11 @@ This page documents the specific changes in this repository that **actually impr
 >
 > *(Envision does not perform SLAM or controller tracking — it only launches `monado-service` with environment variables.)*
 
+> **Patch-number note:** local Monado feature numbers below refer to the former
+> pre-2026-12-22 `0001`–`0054` series unless they name a consolidated file; the
+> current consolidated series is `monado/0001`–`0007` (see the
+> [local patch index](../patches/local/README.md)).
+
 ---
 
 ## Clean upstream-tracking patch index (`patches/upstream-tracking/`)
@@ -74,7 +79,7 @@ This page documents the specific changes in this repository that **actually impr
 * **Verification:** The regression calls the production `processImu`; before the fix both changed frontends rewrote a 2.5 ms future sample to 2.0 ms and modified its measurements. After the fix all three optical-flow implementations preserve the shared inputs.
 
 ### 6. Calibrate dead-reckoning prediction and Pimax Basalt bias sign
-* **Local patch:** [`monado/0021`](../patches/local/monado/0021-slam-calibrate-dead-reckoning-and-basalt-bias.patch)
+* **Local patch:** [`monado/0004`](../patches/local/monado/0004-slam-calibration-and-prediction-bounds.patch) (former `0021`)
 * **Files:** `src/xrt/auxiliary/tracking/t_tracker_slam.cpp`, `src/xrt/auxiliary/tracking/t_tracking.h`, `src/xrt/drivers/pimax_p3c/src/device/slam/basalt.rs`, `tests/CMakeLists.txt`, `tests/tests_inertial_calibration.cpp`
 * **What went wrong:** Monado's dead-reckoning prediction FIFOs received the raw HMD gyro/accel even though the driver supplied `t_slam_calibration`; the SLAM backend applied calibrated poses. Between 25 Hz Basalt updates the predicted pose therefore drifted at the raw bias and snapped back at each visual update (measured on the 2026-12-15 head ring: ~0.06–0.075° and 0.2–0.45 mm sawtooth at `PIMAX_CAMERA_HZ=50`). The Pimax Basalt JSON also wrote `t_inertial_calibration.offset` (additive) directly as Basalt's subtracted `calib_*_bias`, inverting the static bias correction.
 * **What we changed:** Prediction-only copies are calibrated as `transform * raw + offset` via `t_inertial_calibration_apply`; raw samples still go to the SLAM backend and records. The Basalt JSON writer negates the offsets. Added C++ helper/regression and Rust calibration-JSON tests.

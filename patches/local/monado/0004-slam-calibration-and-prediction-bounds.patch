@@ -1,0 +1,477 @@
+slam: consolidate calibrated dead-reckoning prediction, bias sign, watchdog acceleration and prediction bounds
+
+diff --git a/src/xrt/auxiliary/tracking/t_tracker_slam.cpp b/src/xrt/auxiliary/tracking/t_tracker_slam.cpp
+index 97d0d8a..74c25a2 100644
+--- a/src/xrt/auxiliary/tracking/t_tracker_slam.cpp
++++ b/src/xrt/auxiliary/tracking/t_tracker_slam.cpp
+@@ -110,6 +110,10 @@ namespace xrt::auxiliary::tracking::slam {
+ constexpr int UI_TIMING_POSE_COUNT = 192;
+ constexpr int UI_FEATURES_POSE_COUNT = 192;
+ constexpr int UI_GTDIFF_POSE_COUNT = 192;
++//! Prediction may not extrapolate a stale SLAM pose for longer than this.
++constexpr timepoint_ns SLAM_PREDICTION_MAX_AGE_NS = 100 * U_TIME_1MS_IN_NS;
++//! Maximum linear speed used by rotation/translation prediction.
++constexpr float SLAM_PREDICTION_MAX_SPEED_M_S = 4.0f;
+ 
+ using os::Mutex;
+ using std::deque;
+@@ -315,6 +319,13 @@ struct TrackerSlam
+ 	u_var_combo pred_combo;         //!< UI combo box to select @ref pred_type
+ 	RelationHistory slam_rels{};    //!< A history of relations produced purely from external SLAM tracker data
+ 	Mutex flush_mutex{};            //!< Serializes @ref flush_poses and protects @ref watchdog
++	//! Static driver IMU calibration applied only to prediction samples, while the SLAM backend keeps the raw samples.
++	struct
++	{
++		bool valid = false;
++		struct t_inertial_calibration accel = {};
++		struct t_inertial_calibration gyro = {};
++	} prediction_calibration;
+ 
+ 	//! Runaway divergence watchdog and world-anchor state across SLAM resets
+ 	struct
+@@ -330,6 +341,15 @@ struct TrackerSlam
+ 		bool awaiting_reset = false;
+ 		timepoint_ns reset_requested_ns = 0;
+ 		timepoint_ns last_reset_ns = 0;
++		//! World position preserved across a burst of divergence resets. A post-reset pose must not become the next
++		//! reset's anchor, or repeated resets walk the user's world position away.
++		xrt_vec3 episode_position = XRT_VEC3_ZERO;
++		bool episode_active = false;
++		timepoint_ns episode_last_activity_ns = 0;
++		//! Post-reanchor world-drift guard active even during the short jump-check grace period.
++		bool settle_active = false;
++		timepoint_ns settle_start_wall_ns = 0;
++		xrt_vec3 settle_start_position = XRT_VEC3_ZERO;
+ 		int high_vel_streak = 0;
+ 		bool still_active = false;
+ 		timepoint_ns still_start_ns = 0;
+@@ -829,6 +849,25 @@ quat_is_finite(const xrt_quat &q)
+ 	return std::isfinite(q.x) && std::isfinite(q.y) && std::isfinite(q.z) && std::isfinite(q.w);
+ }
+ 
++//! Begin or continue a divergence-reset episode. The world position from before the first reset in the episode is
++//! kept until the filter has been stable for a while, so a flying pose cannot become the next re-anchor target.
++static void
++watchdog_begin_reset_episode(TrackerSlam &t)
++{
++	auto &wd = t.watchdog;
++	const timepoint_ns now = (timepoint_ns)os_monotonic_get_ns();
++	// Reset bursts can span tens of seconds with multi-second gaps between individual resets (observed 22 s bursts
++	// with gaps up to 21 s). Keeping the pre-burst position through the whole burst stops a repeatedly drifting
++	// last-good pose from becoming the next world anchor; an isolated reset after a longer stable period still adopts
++	// the current pose so normal movement is preserved.
++	constexpr timepoint_ns kEpisodeHoldNs = 30 * U_TIME_1S_IN_NS;
++	if (!wd.episode_active || now - wd.episode_last_activity_ns > kEpisodeHoldNs) {
++		wd.episode_position = wd.last_good_world_pose.position;
++		wd.episode_active = true;
++	}
++	wd.episode_last_activity_ns = now;
++}
++
+ //! Compute a pure Z-up yaw + translation offset so that @p raw_pose maps onto @p target_world_pose
+ //! while preserving @p raw_pose's gravity-aligned roll and pitch.
+ static void
+@@ -838,6 +877,7 @@ watchdog_reanchor(TrackerSlam &t, const xrt_pose &raw_pose)
+ 	if (!wd.has_good_pose) {
+ 		return;
+ 	}
++	const xrt_vec3 target_position = wd.episode_active ? wd.episode_position : wd.last_good_world_pose.position;
+ 
+ 	xrt_quat raw_inv = raw_pose.orientation;
+ 	math_quat_invert(&raw_inv, &raw_inv);
+@@ -854,16 +894,19 @@ watchdog_reanchor(TrackerSlam &t, const xrt_pose &raw_pose)
+ 
+ 	xrt_vec3 rotated_raw_pos;
+ 	math_quat_rotate_vec3(&wd.anchor_yaw, &raw_pose.position, &rotated_raw_pos);
+-	wd.anchor_pos = wd.last_good_world_pose.position - rotated_raw_pos;
++	wd.anchor_pos = target_position - rotated_raw_pos;
+ }
+ 
+-//! Check whether raw IMU samples over the last ~150 ms indicate the headset is stationary.
++//! Check whether calibrated IMU samples over the last ~150 ms indicate the headset is stationary.
+ static bool
+-watchdog_imu_is_still(TrackerSlam &t, timepoint_ns nts)
++watchdog_imu_is_still(TrackerSlam &t, timepoint_ns nts, const xrt_quat &orientation)
+ {
+ 	constexpr time_duration_ns kWindowNs = 150 * U_TIME_1MS_IN_NS;
+ 	constexpr float kMaxGyroRadS = 0.08f;
+-	constexpr float kMaxAccelDevMS2 = 0.45f;
++	// Compare the gravity-removed acceleration vector with zero. Checking only |a| - g misses horizontal
++	// acceleration almost completely (it changes the norm quadratically), which made slow head translations
++	// look stationary and triggered false position-drift resets.
++	constexpr float kMaxLinearAccelMS2 = 0.30f;
+ 	constexpr int kMinSamples = 10;
+ 
+ 	os_mutex_lock(&t.lock_ff);
+@@ -893,6 +936,7 @@ watchdog_imu_is_still(TrackerSlam &t, timepoint_ns nts)
+ 	}
+ 
+ 	if (still) {
++		xrt_vec3 accel_sum = XRT_VEC3_ZERO;
+ 		for (size_t i = 0; i < n_accel; i++) {
+ 			xrt_vec3 a{};
+ 			uint64_t ts = 0;
+@@ -905,11 +949,14 @@ watchdog_imu_is_still(TrackerSlam &t, timepoint_ns nts)
+ 			if (nts - (int64_t)ts > kWindowNs) {
+ 				break;
+ 			}
++			const xrt_vec3 linear = t_slam_linear_acceleration(&orientation, &a, &t.gravity_correction);
++			accel_sum.x += linear.x;
++			accel_sum.y += linear.y;
++			accel_sum.z += linear.z;
+ 			accel_count++;
+-			if (std::fabs(m_vec3_len(a) - (float)MATH_GRAVITY_M_S2) > kMaxAccelDevMS2) {
+-				still = false;
+-				break;
+-			}
++		}
++		if (accel_count > 0 && m_vec3_len(accel_sum) > kMaxLinearAccelMS2 * (float)accel_count) {
++			still = false;
+ 		}
+ 	}
+ 	os_mutex_unlock(&t.lock_ff);
+@@ -921,6 +968,7 @@ static void
+ watchdog_request_reset(TrackerSlam &t, timepoint_ns nts, const char *reason)
+ {
+ 	auto &wd = t.watchdog;
++	watchdog_begin_reset_episode(t);
+ 	wd.reset_count++;
+ 	wd.high_vel_streak = 0;
+ 	wd.still_active = false;
+@@ -1054,9 +1102,10 @@ flush_poses(TrackerSlam &t)
+ 			wd.last_reset_ns = nts;
+ 			wd.high_vel_streak = 0;
+ 			wd.still_active = false;
++			const xrt_vec3 anchor_position =
++			    wd.episode_active ? wd.episode_position : wd.last_good_world_pose.position;
+ 			SLAM_INFO("SLAM re-anchored after reset #%" PRIu64 " at pos=[%.2f, %.2f, %.2f]", wd.reset_count,
+-			          wd.last_good_world_pose.position.x, wd.last_good_world_pose.position.y,
+-			          wd.last_good_world_pose.position.z);
++			          anchor_position.x, anchor_position.y, anchor_position.z);
+ 		} else if (wd.enabled && wd.has_good_pose && m_vec3_len(raw_pos) < 0.02f && m_vec3_len(raw_vel) < 0.3f) {
+ 			const double dt_good = time_ns_to_s(nts - wd.last_good_ts);
+ 			const float raw_pos_jump = m_vec3_len(raw_pos - wd.last_good_raw_pos);
+@@ -1073,15 +1122,17 @@ flush_poses(TrackerSlam &t)
+ 			    (nts - wd.last_reset_ns) > U_TIME_1S_IN_NS && (pos_snap_to_origin || rot_snap_to_origin);
+ 			if (far_before_reset || seated_reset) {
+ 				// Basalt auto-reset on an internal solver failure; preserve world anchor seamlessly.
++				watchdog_begin_reset_episode(t);
+ 				watchdog_reanchor(t, raw_pose);
+ 				reanchored = true;
+ 				diag_event = "spontaneous_reset";
+ 				wd.last_reset_ns = nts;
+ 				wd.high_vel_streak = 0;
+ 				wd.still_active = false;
++				const xrt_vec3 anchor_position =
++				    wd.episode_active ? wd.episode_position : wd.last_good_world_pose.position;
+ 				SLAM_WARN("Detected spontaneous SLAM reset; preserved world anchor at pos=[%.2f, %.2f, %.2f]",
+-				          wd.last_good_world_pose.position.x, wd.last_good_world_pose.position.y,
+-				          wd.last_good_world_pose.position.z);
++				          anchor_position.x, anchor_position.y, anchor_position.z);
+ 			}
+ 		}
+ 
+@@ -1095,6 +1146,31 @@ flush_poses(TrackerSlam &t)
+ 		xrt_vec3 nvel;
+ 		math_quat_rotate_vec3(&wd.anchor_yaw, &raw_vel, &nvel);
+ 
++		if (reanchored) {
++			wd.settle_active = true;
++			wd.settle_start_wall_ns = (timepoint_ns)os_monotonic_get_ns();
++			wd.settle_start_position = npos;
++		}
++
++		// A reset must not hand the app a smooth flight away from the preserved world position before the normal
++		// 300 ms grace period ends. Check wall-clock drift from the re-anchored pose independently of Basalt's
++		// reported velocity, which can be wrong while its queues catch up.
++		if (wd.enabled && wd.has_good_pose && !reanchored && wd.settle_active) {
++			const timepoint_ns settle_elapsed = (timepoint_ns)os_monotonic_get_ns() - wd.settle_start_wall_ns;
++			if (settle_elapsed > (1500 * U_TIME_1MS_IN_NS)) {
++				wd.settle_active = false;
++			} else if (settle_elapsed > 0) {
++				const float drift_m = m_vec3_len(npos - wd.settle_start_position);
++				const float allowed_m = fmaxf(0.50f, 2.5f * (float)time_ns_to_s(settle_elapsed));
++				if (drift_m > allowed_m) {
++					diag_log_slam_pose(nts, "drift_after_reset", raw_pos, raw_rot, raw_vel, npos);
++					watchdog_request_reset(t, nts, "pose drift after reset");
++					t.vit.pose_destroy(pose);
++					continue;
++				}
++			}
++		}
++
+ 		// Runaway divergence checks (with a brief 300 ms grace period after resets)
+ 		if (wd.enabled && wd.has_good_pose && (nts - wd.last_reset_ns) > (300 * U_TIME_1MS_IN_NS)) {
+ 			const double dt_good = time_ns_to_s(nts - wd.last_good_ts);
+@@ -1115,7 +1191,7 @@ flush_poses(TrackerSlam &t)
+ 			}
+ 
+ 			if (runaway_reason == nullptr) {
+-				if (watchdog_imu_is_still(t, nts)) {
++				if (watchdog_imu_is_still(t, nts, nrot)) {
+ 					if (!wd.still_active) {
+ 						wd.still_active = true;
+ 						wd.still_start_ns = nts;
+@@ -1226,9 +1302,11 @@ predict_pose(TrackerSlam &t, timepoint_ns when_ns, struct xrt_space_relation *ou
+ 			return;
+ 		}
+ 		SLAM_DASSERT_(latest->timestamp < INT64_MAX);
++		const timepoint_ns predict_ns =
++		    t_slam_cap_prediction_age(latest->timestamp, when_ns, SLAM_PREDICTION_MAX_AGE_NS);
+ 		if (t.pred_type == SLAM_PRED_POSE_ONLY || when_ns <= (int64_t)latest->timestamp) {
+ 			math::RelationHistoryEntry entry{};
+-			t.slam_rels.get(when_ns, entry);
++			t.slam_rels.get(predict_ns, entry);
+ 			*out_relation = entry.relation;
+ 			return;
+ 		}
+@@ -1236,17 +1314,22 @@ predict_pose(TrackerSlam &t, timepoint_ns when_ns, struct xrt_space_relation *ou
+ 
+ 	auto &rel = latest->relation;
+ 	const auto rel_ts = latest->timestamp;
++	const timepoint_ns predict_ns =
++	    t_slam_cap_prediction_age(rel_ts, when_ns, SLAM_PREDICTION_MAX_AGE_NS);
+ 
+ 
+ 	if (t.pred_type == SLAM_PRED_DEAD_RECKONING) {
++		xrt_space_relation base_rel = rel;
++		base_rel.linear_velocity =
++		    t_slam_cap_prediction_velocity(&base_rel.linear_velocity, SLAM_PREDICTION_MAX_SPEED_M_S);
+ 		os_mutex_lock(&t.lock_ff);
+ 
+ 		if (!t_apply_dead_reckoning(   //
+ 		        t.gyro_ff,             //
+ 		        t.accel_ff,            //
+ 		        &t.gravity_correction, //
+-		        when_ns,               //
+-		        &rel,                  //
++		        predict_ns,            //
++		        &base_rel,             //
+ 		        (int64_t)rel_ts,       //
+ 		        out_relation)) {
+ 			SLAM_ERROR("Failed to apply dead reckoning prediction. Did we stop getting SLAM poses?");
+@@ -1262,25 +1345,27 @@ predict_pose(TrackerSlam &t, timepoint_ns when_ns, struct xrt_space_relation *ou
+ 	// Update angular velocity with gyro data
+ 	if (t.pred_type >= SLAM_PRED_GYRO) {
+ 		xrt_vec3 avg_gyro{};
+-		m_ff_vec3_f32_filter(t.gyro_ff, rel_ts, when_ns, &avg_gyro);
++		m_ff_vec3_f32_filter(t.gyro_ff, rel_ts, predict_ns, &avg_gyro);
+ 		math_quat_rotate_derivative(&rel.pose.orientation, &avg_gyro, &rel.angular_velocity);
+ 	}
+ 
+ 	// Update linear velocity with accel data
+ 	if (t.pred_type >= SLAM_PRED_ACCEL_GYRO) {
+ 		xrt_vec3 avg_accel{};
+-		m_ff_vec3_f32_filter(t.accel_ff, rel_ts, when_ns, &avg_accel);
++		m_ff_vec3_f32_filter(t.accel_ff, rel_ts, predict_ns, &avg_accel);
+ 		xrt_vec3 world_accel{};
+ 		math_quat_rotate_vec3(&rel.pose.orientation, &avg_accel, &world_accel);
+ 		world_accel += t.gravity_correction;
+-		double slam_to_imu_dt = time_ns_to_s(t.last_imu_ts - rel_ts);
++		const timepoint_ns to_ts = t.last_imu_ts < predict_ns ? t.last_imu_ts : predict_ns;
++		double slam_to_imu_dt = time_ns_to_s(to_ts - rel_ts);
+ 		rel.linear_velocity += world_accel * slam_to_imu_dt;
+ 	}
++	rel.linear_velocity = t_slam_cap_prediction_velocity(&rel.linear_velocity, SLAM_PREDICTION_MAX_SPEED_M_S);
+ 
+ 	os_mutex_unlock(&t.lock_ff);
+ 
+ 	// Do the prediction based on the updated relation
+-	double slam_to_now_dt = time_ns_to_s(when_ns - rel_ts);
++	double slam_to_now_dt = time_ns_to_s(predict_ns - rel_ts);
+ 	xrt_space_relation predicted_relation{};
+ 	m_predict_relation(&rel, slam_to_now_dt, &predicted_relation);
+ 
+@@ -1670,6 +1755,12 @@ t_slam_receive_imu(struct xrt_imu_sink *sink, struct xrt_imu_sample *s)
+ 
+ 	struct xrt_vec3 gyro = {(float)w.x, (float)w.y, (float)w.z};
+ 	struct xrt_vec3 accel = {(float)a.x, (float)a.y, (float)a.z};
++	if (t.prediction_calibration.valid) {
++		xrt_vec3_f64 calibrated_gyro = t_inertial_calibration_apply(&t.prediction_calibration.gyro, &w);
++		xrt_vec3_f64 calibrated_accel = t_inertial_calibration_apply(&t.prediction_calibration.accel, &a);
++		gyro = {(float)calibrated_gyro.x, (float)calibrated_gyro.y, (float)calibrated_gyro.z};
++		accel = {(float)calibrated_accel.x, (float)calibrated_accel.y, (float)calibrated_accel.z};
++	}
+ 	os_mutex_lock(&t.lock_ff);
+ 	m_ff_vec3_f32_push(t.gyro_ff, &gyro, ts);
+ 	m_ff_vec3_f32_push(t.accel_ff, &accel, ts);
+@@ -1890,6 +1981,11 @@ t_slam_create(struct xrt_frame_context *xfctx,
+ 		SLAM_WARN("Unable to determine sensor calibration, did you forget to set SLAM_CONFIG?");
+ 		return -1;
+ 	}
++	if (config->slam_calib != nullptr) {
++		t.prediction_calibration.valid = true;
++		t.prediction_calibration.accel = config->slam_calib->imu.base.accel;
++		t.prediction_calibration.gyro = config->slam_calib->imu.base.gyro;
++	}
+ 
+ 	struct vit_config system_config = {};
+ 	system_config.file = config_file;
+diff --git a/src/xrt/auxiliary/tracking/t_tracking.h b/src/xrt/auxiliary/tracking/t_tracking.h
+index b124521..9570287 100644
+--- a/src/xrt/auxiliary/tracking/t_tracking.h
++++ b/src/xrt/auxiliary/tracking/t_tracking.h
+@@ -18,6 +18,7 @@
+ #include "xrt/xrt_tracking.h"
+ #include "util/u_misc.h"
+ 
++#include <math.h>
+ #include <stdio.h>
+ 
+ 
+@@ -458,7 +459,7 @@ struct t_inertial_calibration
+ 	//! Linear transformation for raw measurements alignment and scaling.
+ 	double transform[3][3];
+ 
+-	//! Offset to apply to raw measurements.
++	//! Offset to add after applying @ref transform to raw measurements.
+ 	double offset[3];
+ 
+ 	//! Modeled sensor bias. @see slam_tracker::imu_calibration.
+@@ -468,6 +469,97 @@ struct t_inertial_calibration
+ 	double noise_std[3];
+ };
+ 
++/*!
++ * Applies a static inertial calibration to a raw measurement: @p transform * @p raw + @p offset.
++ */
++static inline struct xrt_vec3_f64
++t_inertial_calibration_apply(const struct t_inertial_calibration *calibration, const struct xrt_vec3_f64 *raw)
++{
++	struct xrt_vec3_f64 out;
++	out.x = calibration->transform[0][0] * raw->x + calibration->transform[0][1] * raw->y +
++	        calibration->transform[0][2] * raw->z + calibration->offset[0];
++	out.y = calibration->transform[1][0] * raw->x + calibration->transform[1][1] * raw->y +
++	        calibration->transform[1][2] * raw->z + calibration->offset[1];
++	out.z = calibration->transform[2][0] * raw->x + calibration->transform[2][1] * raw->y +
++	        calibration->transform[2][2] * raw->z + calibration->offset[2];
++	return out;
++}
++
++/*!
++ * Removes gravity from a calibrated accelerometer sample using the pose orientation.
++ *
++ * @p orientation maps IMU-frame vectors into the world frame (the same convention used by SLAM prediction), and
++ * @p gravity_correction is the world-frame correction that cancels measured gravity at rest. The result is world-frame
++ * linear acceleration: near zero while the headset is stationary, and showing real translation regardless of whether
++ * it is horizontal or vertical.
++ */
++static inline struct xrt_vec3
++t_slam_linear_acceleration(const struct xrt_quat *orientation,
++                           const struct xrt_vec3 *accel,
++                           const struct xrt_vec3 *gravity_correction)
++{
++	const float x = orientation->x;
++	const float y = orientation->y;
++	const float z = orientation->z;
++	const float w = orientation->w;
++	const float vx = accel->x;
++	const float vy = accel->y;
++	const float vz = accel->z;
++	// Rotate v by q: v' = v + 2 * w * (u x v) + 2 * (u x (u x v)), where u = (x, y, z).
++	const float uvx = y * vz - z * vy;
++	const float uvy = z * vx - x * vz;
++	const float uvz = x * vy - y * vx;
++	const float uuvx = y * uvz - z * uvy;
++	const float uuvy = z * uvx - x * uvz;
++	const float uuvz = x * uvy - y * uvx;
++	struct xrt_vec3 out;
++	out.x = vx + 2.0f * (w * uvx + uuvx) + gravity_correction->x;
++	out.y = vy + 2.0f * (w * uvy + uuvy) + gravity_correction->y;
++	out.z = vz + 2.0f * (w * uvz + uuvz) + gravity_correction->z;
++	return out;
++}
++
++/*!
++ * Caps how far past the newest SLAM pose a predicted pose may be extrapolated.
++ *
++ * A host stall, VIO backlog or stale SLAM state can leave the newest pose old while an application queries a much
++ * newer display time. Extrapolating that stale pose indefinitely lets the predicted view fly away until a fresh pose
++ * arrives. Queries beyond @p max_age_ns are answered at the horizon instead.
++ */
++static inline timepoint_ns
++t_slam_cap_prediction_age(timepoint_ns base_ts, timepoint_ns when_ns, timepoint_ns max_age_ns)
++{
++	if (max_age_ns <= 0 || when_ns <= base_ts) {
++		return when_ns;
++	}
++	const timepoint_ns limit = base_ts + max_age_ns;
++	return when_ns > limit ? limit : when_ns;
++}
++
++/*!
++ * Caps a SLAM prediction velocity to a credible magnitude.
++ *
++ * A single corrupted velocity state (below the watchdog reset threshold) must not fling the predicted view while the
++ * next SLAM pose is still being produced.
++ */
++static inline struct xrt_vec3
++t_slam_cap_prediction_velocity(const struct xrt_vec3 *velocity, float max_speed_m_s)
++{
++	struct xrt_vec3 out = *velocity;
++	if (max_speed_m_s <= 0.0f) {
++		return out;
++	}
++	const float speed_sq = out.x * out.x + out.y * out.y + out.z * out.z;
++	if (speed_sq <= max_speed_m_s * max_speed_m_s) {
++		return out;
++	}
++	const float scale = max_speed_m_s / sqrtf(speed_sq);
++	out.x *= scale;
++	out.y *= scale;
++	out.z *= scale;
++	return out;
++}
++
+ /*!
+  * @brief Combined IMU calibration data.
+  */
+diff --git a/src/xrt/drivers/pimax_p3c/src/device/slam/basalt.rs b/src/xrt/drivers/pimax_p3c/src/device/slam/basalt.rs
+index 79fe89a..1ba2eae 100644
+--- a/src/xrt/drivers/pimax_p3c/src/device/slam/basalt.rs
++++ b/src/xrt/drivers/pimax_p3c/src/device/slam/basalt.rs
+@@ -129,9 +129,10 @@ fn calibration_json(calib: &t_slam_calibration) -> Result<Value, String> {
+         "T_imu_cam": t_imu_cam,
+         "intrinsics": intrinsics,
+         "resolution": resolution,
+-        "calib_accel_bias": [ao[0], ao[1], ao[2],
++        // Basalt subtracts its bias parameter, while t_inertial_calibration stores the offset to add.
++        "calib_accel_bias": [-ao[0], -ao[1], -ao[2],
+             at[0][0] - 1.0, at[1][0], at[2][0], at[1][1] - 1.0, at[2][1], at[2][2] - 1.0],
+-        "calib_gyro_bias": [go[0], go[1], go[2],
++        "calib_gyro_bias": [-go[0], -go[1], -go[2],
+             gt[0][0] - 1.0, gt[1][0], gt[2][0], gt[0][1], gt[1][1] - 1.0, gt[2][1], gt[0][2], gt[1][2], gt[2][2] - 1.0],
+         "imu_update_rate": calib.imu.frequency,
+         "accel_noise_std": accel.noise_std,
+@@ -143,3 +144,31 @@ fn calibration_json(calib: &t_slam_calibration) -> Result<Value, String> {
+         "vignette": [],
+     }}))
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn calibration_json_converts_additive_offsets_to_basalt_bias_parameters() {
++        let mut calib: t_slam_calibration = unsafe { std::mem::zeroed() };
++        calib.imu.frequency = 1000.0;
++        for transform in [&mut calib.imu.base.accel.transform, &mut calib.imu.base.gyro.transform] {
++            *transform = [[2.0, 0.0, 0.0], [0.5, 3.0, 0.0], [-0.25, 0.75, 4.0]];
++        }
++        calib.imu.base.accel.offset = [0.25, -0.5, 0.125];
++        calib.imu.base.gyro.offset = [-0.75, 0.5, -0.125];
++
++        let value = calibration_json(&calib).expect("calibration JSON");
++        let value0 = &value["value0"];
++        let accel = value0["calib_accel_bias"].as_array().expect("accel array");
++        let gyro = value0["calib_gyro_bias"].as_array().expect("gyro array");
++        let floats = |values: &[Value]| values.iter().map(|v| v.as_f64().expect("number")).collect::<Vec<_>>();
++
++        assert_eq!(floats(accel), vec![-0.25, 0.5, -0.125, 1.0, 0.5, -0.25, 2.0, 0.75, 3.0]);
++        assert_eq!(
++            floats(gyro),
++            vec![0.75, -0.5, 0.125, 1.0, 0.5, -0.25, 0.0, 2.0, 0.75, 0.0, 0.0, 3.0]
++        );
++    }
++}

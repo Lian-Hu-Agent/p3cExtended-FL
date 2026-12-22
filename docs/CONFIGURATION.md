@@ -2,6 +2,11 @@
 
 Most settings live in **Envision** (saved to `~/.config/envision/envision.json`). Options marked **Applies live** take effect immediately while VR is running; others require restarting Monado in Envision.
 
+> **Patch-number note:** local Monado feature numbers in this reference use the
+> former pre-2026-12-22 `0001`–`0054` series; the current consolidated series is
+> `monado/0001`–`0007` (see the [local patch index](../patches/local/README.md)).
+> The Envision series remains `0001`–`0003`.
+
 ---
 
 ## Display & Performance

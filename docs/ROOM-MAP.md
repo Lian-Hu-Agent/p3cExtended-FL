@@ -29,9 +29,9 @@ which implements it for the Pimax Dream Air. This repository adapts it to the Cr
 | `build` / `relocalize` / `apply` CLI | `roommap/src/main.rs` | done |
 | Room setup (floor, centre, forward, STAGE bounds) | `roommap/src/setup.rs` | done: `setup capture/show/clear`, applied by `live-apply` |
 | End-to-end synthetic test | `roommap/tests/pipeline.rs` | passes (24-frame map/query, yaw error < 2 deg, translation error < 8 cm) |
-| Live camera tap for Crystal | Monado `pimax_p3c` frame tap (local `monado/0002` fixes ring sequencing) | implemented: `PIMAX_ROOMMAP_FRAMES=1` ring + `shm:` reader |
+| Live camera tap for Crystal | Monado `pimax_p3c` frame tap (local `monado/0006` fixes ring sequencing) | implemented: `PIMAX_ROOMMAP_FRAMES=1` ring + `shm:` reader |
 | Monado `PIMAX_STAGE_BOUNDS` | Monado `ipc_server_handler.c` in the pinned `pimax_p3c` fork | implemented: `pimax-stage-bounds` file answers `xrGetReferenceSpaceBoundsRect(STAGE)` |
-| Monado `PIMAX_ANCHOR` | Monado `pimax_p3c` `anchor.rs` (local `monado/0002` adds orientation validity and ring fixes) | implemented; applies the offset to head, controllers and gaze |
+| Monado `PIMAX_ANCHOR` | Monado `pimax_p3c` `anchor.rs` (local `monado/0006` adds orientation validity and ring fixes) | implemented; applies the offset to head, controllers and gaze |
 | Envision integration | Envision `pimax` fork hook (local `envision/0002` adds configured Capture paths, Relocalize and explicit dimensions) | done: runs the hook automatically at XR service start |
 
 ## Usage
@@ -197,7 +197,7 @@ behaviour: map origin and yaw only.
 
 ### L1 — live camera capture (DONE)
 
-The pinned `pimax_p3c` Monado driver includes the frame tap (`camera/tap.rs`; local `monado/0002`
+The pinned `pimax_p3c` Monado driver includes the frame tap (`camera/tap.rs`; local `monado/0006`
 fixes its even-header and slot-rotation protocol): with `PIMAX_ROOMMAP_FRAMES=1` every visual frame
 is copied to a shared-memory ring at `$XDG_RUNTIME_DIR/p3c-cam.frames` (8 slots, 4 cameras, 640x480
 grey, host timestamp). It does not touch the SLAM path. `PIMAX_ROOMMAP_FRAMES` defaults to the
@@ -238,7 +238,7 @@ p3c-roommap stage-bounds --width 2.0 --depth 2.5
 ```
 
 **Anchor offset (implemented).** `src/xrt/drivers/pimax_p3c/src/device/anchor.rs` in the pinned
-Monado fork is called for head, controller and gaze poses (local `monado/0002` adds orientation
+Monado fork is called for head, controller and gaze poses (local `monado/0006` adds orientation
 validity and ring-sequence fixes):
 
 - `PIMAX_ANCHOR` defaults to the `PIMAX_ROOMMAP` setting. It deletes the old offset and cached

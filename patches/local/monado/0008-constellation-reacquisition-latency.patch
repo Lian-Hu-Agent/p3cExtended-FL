@@ -1,0 +1,350 @@
+diff --git a/src/xrt/tracking/constellation/t_constellation_tracker.cpp b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
+index 05915438e..9c2e20190 100644
+--- a/src/xrt/tracking/constellation/t_constellation_tracker.cpp
++++ b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
+@@ -335,6 +335,19 @@ device_needs_stuck_rescue(Device *device, timepoint_ns timestamp_ns)
+ 	       timestamp_ns - last->timestamp_ns >= stuck_s * U_TIME_1S_IN_NS;
+ }
+ 
++bool
++device_pending_jump_stuck(Device *device, timepoint_ns timestamp_ns)
++{
++	const int64_t stuck_s = debug_get_num_option_constellation_escape_stuck_s();
++	if (stuck_s <= 0) {
++		return false;
++	}
++	std::unique_lock<os::Mutex> lock(device->data_lock);
++	const auto &pending = device->locked_data.pending_jump;
++	return pending.valid && pending.since_ns > 0 && timestamp_ns >= pending.since_ns &&
++	       timestamp_ns - pending.since_ns >= stuck_s * U_TIME_1S_IN_NS;
++}
++
+ enum DeviceTraceFlag : uint32_t
+ {
+ 	TRACE_GAP_LOCK = 1u << 0,
+@@ -3501,7 +3514,8 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+                           const std::optional<xrt_quat> &imu_fallback_orientation,
+                           const std::optional<xrt_quat> &imu_corroboration_orientation,
+                           bool *out_confirmed_jump,
+-                          bool *out_jump_pending)
++                          bool *out_jump_pending,
++                          float rms_reproj)
+ {
+ 	*out_recovery_rejected = false;
+ 	*out_jump_candidate = false;
+@@ -3614,6 +3628,32 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+ 	const bool far_from_prior = (reacquire && moved_far) || prior_position_jump;
+ 	const bool jump_candidate = reacquire || moved_far || prior_position_jump;
+ 	*out_jump_candidate = jump_candidate;
++	/*
++	 * A controller that was already fused, then lost its fused prior and stayed without an accepted optical pose for
++	 * ESCAPE_STUCK_S, is re-acquired after a long occlusion. The gyro fallback is the right authority while it can
++	 * still veto incorrect correspondences, but once that long gap has elapsed it must not lock out a complete,
++	 * high-quality solve that independent exposures agree on. Let such candidates build the normal pending evidence
++	 * instead of rejecting them before confirmation; after confirmation they may skip the stale fallback vetoes.
++	 * Only this narrow prior-less path is affected: a fused prior (trusted, untrusted or timeout-inflated) keeps all
++	 * existing rules.
++	 */
++	const int64_t escape_stuck_s = debug_get_num_option_constellation_escape_stuck_s();
++	const bool fallback_enabled =
++	    t_constellation_optimization_enabled(debug_get_bool_option_constellation_orientation_fallback());
++	float candidate_from_head_cm = 1e9f;
++	if (Txr_world_origin.has_value()) {
++		candidate_from_head_cm =
++		    m_vec3_len(Txr_world_device.position - Txr_world_origin->position) * 100.0f;
++	}
++	const bool candidate_within_arm_reach =
++	    head_max_cm > 0.0f && Txr_world_origin.has_value() && candidate_from_head_cm <= head_max_cm;
++	const bool candidate_high_quality =
++	    matched_blobs >= 6 && std::isfinite(rms_reproj) && rms_reproj <= 1.5f;
++	const bool long_gap_fallback_override =
++	    escape_stuck_s > 0 && fallback_enabled && device->had_fused_prior.load(std::memory_order_relaxed) &&
++	    reacquire && !Txr_world_device_prior.has_value() && self_last.has_value() && far_from_prior &&
++	    Txr_world_origin.has_value() && candidate_within_arm_reach && candidate_high_quality &&
++	    sample.timestamp_ns - self_last->timestamp_ns >= escape_stuck_s * U_TIME_1S_IN_NS;
+ 
+ 	/*
+ 	 * Decide the gyro reference first: the proximity refusal below must use the same fallback exemption that
+@@ -3795,7 +3835,7 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+ 	    uncertain_prior_fallback
+ 	        ? std::max<int64_t>(imu_deg, debug_get_num_option_constellation_jump_no_prior_max_deg())
+ 	        : imu_deg;
+-	if (imu_veto_deg > 0 && imu_reference_orientation.has_value()) {
++	if (imu_veto_deg > 0 && imu_reference_orientation.has_value() && !long_gap_fallback_override) {
+ 		const int64_t gap_ns = self_last.has_value() ? sample.timestamp_ns - self_last->timestamp_ns : 0;
+ 		if (imu_window_s <= 0 || (gap_ns > 0 && gap_ns <= imu_window_s * U_TIME_1S_IN_NS)) {
+ 			const float imu_moved_deg =
+@@ -3859,6 +3899,7 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+ 
+ 	if (!far_from_prior && !head_suspicious) {
+ 		pending.valid = false;
++		pending.since_ns = 0;
+ 		return true;
+ 	}
+ 
+@@ -3910,8 +3951,26 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+ 		// Upstream allows for ordinary hand motion between exposures. Apply that allowance to the
+ 		// IMU-compensated candidate too, and retain the looser first-pose thresholds.
+ 		const float dt_s = std::clamp((float)(sample.timestamp_ns - pending.last_ns) * 1e-9f, 0.0f, 0.25f);
+-		const float eff_agree_cm = agree_cm_eff + dt_s * 300.0f;
+-		const float eff_agree_deg = agree_deg_eff + dt_s * 360.0f;
++		float eff_agree_cm = agree_cm_eff + dt_s * 300.0f;
++		float eff_agree_deg = agree_deg_eff + dt_s * 360.0f;
++		if (reacquire && self_last.has_value() && max_speed_cm_s > 0.0f && max_rate_deg_s > 0.0f) {
++			// A re-acquiring hand can move at the tracker's own plausible fast-motion limits. The fixed
++			// 300 cm/s / 360 deg/s allowance used for ordinary tracked motion makes fast swings never agree,
++			// so keep their confirmation pending until the hand slows. Use the configured limits here (bounded
++			// so a slow-path interval cannot make any pair of poses agree).
++			const float motion_dt_s = std::min(dt_s, 0.05f);
++			float extra_cm = motion_dt_s * max_speed_cm_s;
++			float extra_deg = motion_dt_s * max_rate_deg_s;
++			if (jump_cm > 0.0f) {
++				extra_cm = std::min(extra_cm, jump_cm);
++			}
++			const int64_t agree_max_deg = debug_get_num_option_constellation_jump_scale_max_deg();
++			if (agree_max_deg > 0) {
++				extra_deg = std::min(extra_deg, (float)agree_max_deg);
++			}
++			eff_agree_cm = agree_cm_eff + extra_cm;
++			eff_agree_deg = agree_deg_eff + extra_deg;
++		}
+ 		agrees = compared_d <= eff_agree_cm && compared_a <= eff_agree_deg;
+ 		if (compensated) {
+ 			static std::atomic<uint64_t> compared[8], agreed[8];
+@@ -3934,6 +3993,9 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+ 	static std::atomic<uint64_t> held[8], accepted[8];
+ 	const size_t slot = std::min<size_t>((size_t)device->id, 7);
+ 	if (!agrees) {
++		if (!pending.valid) {
++			pending.since_ns = sample.timestamp_ns;
++		}
+ 		pending.valid = true;
+ 		pending.last_ns = sample.timestamp_ns;
+ 		pending.exposures = 1;
+@@ -3975,6 +4037,7 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+ 		return false;
+ 	}
+ 	pending.valid = false;
++	pending.since_ns = 0;
+ 	/*
+ 	 * With no fused prior there is nothing to corroborate a jump, and both guards below stand down on
+ 	 * `Txr_world_device_prior.has_value()`. That is the startup window: `last_known_pose` is already set by
+@@ -3985,8 +4048,8 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+ 	 */
+ 	const int64_t no_prior_max_deg = debug_get_num_option_constellation_jump_no_prior_max_deg();
+ 	const int64_t gyro_agree_deg = debug_get_num_option_constellation_jump_gyro_agree_deg();
+-	if (!Txr_world_device_prior.has_value() && self_last.has_value() && no_prior_max_deg > 0 &&
+-	    moved_deg > (float)no_prior_max_deg) {
++	if (!long_gap_fallback_override && !Txr_world_device_prior.has_value() && self_last.has_value() &&
++	    no_prior_max_deg > 0 && moved_deg > (float)no_prior_max_deg) {
+ 		// A >90 deg turn is entirely normal during a long dropout; the gyro fallback (when present) says whether
+ 		// the hand really made it. Without one, keep the old ceiling for the startup case it was written for.
+ 		bool corroborated = false;
+@@ -4027,7 +4090,8 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+ 	 * must corroborate the jump against the surviving gyro fallback.
+ 	 */
+ 	float imu_residual_deg = -1.0f;
+-	if (gyro_agree_deg > 0 && self_last.has_value() && confirmed_reference_orientation.has_value()) {
++	if (gyro_agree_deg > 0 && !long_gap_fallback_override && self_last.has_value() &&
++	    confirmed_reference_orientation.has_value()) {
+ 		const float optical_deg =
+ 		    quat_angle_deg(self_last->Txr_world_device.orientation, Txr_world_device.orientation);
+ 		const float gyro_deg =
+@@ -4050,6 +4114,21 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+ 			return false;
+ 		}
+ 	}
++	if (long_gap_fallback_override) {
++		static std::atomic<uint64_t> long_gap_accepted[8];
++		const uint64_t k = ++long_gap_accepted[slot];
++		if (k <= 5 || (k & (k - 1)) == 0) {
++			CT_WARN(tracker,
++			        "Accepted long-gap confirmed reacquisition #%" PRIu64
++			        " of device %d: %.2f s without an accepted pose, %u blobs, %.2f px RMS, "
++			        "%.0f cm / %.0f deg from its last pose at ts %" PRIi64,
++			        k, (int)device->id,
++			        self_last.has_value()
++			            ? (double)(sample.timestamp_ns - self_last->timestamp_ns) * 1e-9
++			            : 0.0,
++			        matched_blobs, rms_reproj, moved_cm, moved_deg, sample.timestamp_ns);
++		}
++	}
+ 	const uint64_t n = ++accepted[slot];
+ 	if (n <= 5 || (n & (n - 1)) == 0) {
+ 		CT_WARN(tracker,
+@@ -4398,6 +4477,7 @@ prior_gate_accepts(ConstellationTracker *tracker,
+ 					device->locked_data.prior_lost = false;
+ 					device->locked_data.reject_streak.exposures = 0;
+ 					device->locked_data.pending_jump.valid = false;
++					device->locked_data.pending_jump.since_ns = 0;
+ 				}
+ 				return true;
+ 			}
+@@ -4449,7 +4529,7 @@ prior_gate_accepts(ConstellationTracker *tracker,
+ 	                               device_state.prior_rot_sigma_deg, Txr_world_origin, matched_blobs, reacquire,
+ 	                               prior_untrusted || streak_rejects >= kRejectEscapeCount || veto_standdown,
+ 	                               out_recovery_rejected, out_jump_candidate, imu_fallback_orientation,
+-	                               imu_corroboration_orientation, &confirmed_jump, &jump_pending)) {
++	                               imu_corroboration_orientation, &confirmed_jump, &jump_pending, rms_reproj)) {
+ 		if (out_jump_pending != nullptr) {
+ 			*out_jump_pending = jump_pending;
+ 		}
+@@ -4558,6 +4638,7 @@ prior_gate_accepts(ConstellationTracker *tracker,
+ 			st.rejects = 0;
+ 			st.first_reject_ns = 0;
+ 			device->locked_data.pending_jump.valid = false;
++			device->locked_data.pending_jump.since_ns = 0;
+ 		}
+ 		return true;
+ 	}
+@@ -5161,7 +5242,8 @@ Camera::pushPose(CameraSample &camera_sample,
+ 		// A freshly held jump is waiting for independent exposure agreement. Running a prior-independent rescue now
+ 		// would bypass that agreement and finalize an unconfirmed pose in the very same exposure. Keep the established
+ 		// stuck-rescue escape once earlier recovery refusals exist, and keep rescue for other refusal kinds.
+-		if (rescue_enabled && (!jump_pending || reject_span_ns > 0)) {
++		const bool pending_stuck = device_pending_jump_stuck(device, camera_sample.timestamp_ns);
++		if (rescue_enabled && (!jump_pending || reject_span_ns > 0 || pending_stuck)) {
+ 			/*
+ 			 * A vetoed device cannot escape by having the fast-path solve accepted: that correspondence was
+ 			 * seeded by the very prior that refuses it. Once the rejections have run for
+@@ -5170,7 +5252,7 @@ Camera::pushPose(CameraSample &camera_sample,
+ 			 */
+ 			const int64_t stuck_s = debug_get_num_option_constellation_escape_stuck_s();
+ 			const bool stuck = (stuck_s > 0 && reject_span_ns >= stuck_s * U_TIME_1S_IN_NS) ||
+-			                   device_needs_stuck_rescue(device, camera_sample.timestamp_ns);
++			                   device_needs_stuck_rescue(device, camera_sample.timestamp_ns) || pending_stuck;
+ 			if (this->rescueDevicePose(camera_sample, device_state, device, stuck)) {
+ 				return true;
+ 			}
+diff --git a/src/xrt/tracking/constellation/t_constellation_tracker_internal.hpp b/src/xrt/tracking/constellation/t_constellation_tracker_internal.hpp
+index 7f798bdbc..4f3e4365a 100644
+--- a/src/xrt/tracking/constellation/t_constellation_tracker_internal.hpp
++++ b/src/xrt/tracking/constellation/t_constellation_tracker_internal.hpp
+@@ -606,6 +606,8 @@ public: // Fields
+ 			xrt_pose pose{};
+ 			//! Optional IMU-carried prior at the same exposure, for opt-in motion-compensated agreement.
+ 			std::optional<xrt_pose> prior_pose{std::nullopt};
++			//! Timestamp of the first unresolved held candidate in this confirmation run.
++			int64_t since_ns{0};
+ 		} pending_jump;
+ 
+ 		//! True when prior-gate escape reset fusion and a trusted prior has not yet returned.
+@@ -667,6 +669,10 @@ public: // Methods
+ bool
+ device_needs_stuck_rescue(Device *device, timepoint_ns timestamp_ns);
+ 
++//! True once pending jump confirmation has been unresolved for ESCAPE_STUCK_S.
++bool
++device_pending_jump_stuck(Device *device, timepoint_ns timestamp_ns);
++
+ //! Invalidate or apply a sample-triggered fusion reset without racing a newer optical commit.
+ bool
+ ordered_fusion_reset(ConstellationTracker *tracker,
+@@ -691,7 +697,8 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+                           const std::optional<xrt_quat> &imu_fallback_orientation = std::nullopt,
+                           const std::optional<xrt_quat> &imu_corroboration_orientation = std::nullopt,
+                           bool *out_confirmed_jump = nullptr,
+-                          bool *out_jump_pending = nullptr);
++                          bool *out_jump_pending = nullptr,
++                          float rms_reproj = 999.0f);
+ 
+ bool
+ prior_gate_accepts(ConstellationTracker *tracker,
+diff --git a/tests/tests_constellation_recovery.cpp b/tests/tests_constellation_recovery.cpp
+index 2cc1fef00..a6acc39fe 100644
+--- a/tests/tests_constellation_recovery.cpp
++++ b/tests/tests_constellation_recovery.cpp
+@@ -1630,6 +1630,93 @@ TEST_CASE("Startup recovery: a far no-prior re-acquisition after a long gap need
+ 	CHECK(accepted_at(kBaseNs + 21080 * kMs));
+ }
+ 
++TEST_CASE("Re-acquisition confirmation follows the configured fast-hand motion limits",
++          "[constellation][recovery][jump]")
++{
++	Fixture fixture;
++	fixture.device->locked_data.last_known_pose = DeviceLastPose(XRT_POSE_IDENTITY, kBaseNs - 2000 * kMs);
++	const xrt_pose origin = XRT_POSE_IDENTITY;
++	xrt_pose first = XRT_POSE_IDENTITY;
++	first.position = {1.5f, 0.0f, 0.0f};
++	first.orientation = rotated_z(40.0f).orientation;
++	xrt_pose second = first;
++	second.orientation = rotated_z(89.0f).orientation;
++	auto accepted_at = [&](int64_t timestamp_ns, const xrt_pose &candidate) {
++		CameraSample sample{};
++		sample.timestamp_ns = timestamp_ns;
++		bool recovery_rejected = false;
++		bool jump_candidate = false;
++		return jump_confirmation_accepts(&fixture.tracker, sample, fixture.device, candidate, std::nullopt, 0.0f,
++		                                 origin, 6, true, false, &recovery_rejected, &jump_candidate);
++	};
++
++	// 49 degrees and 40 ms apart: the fixed 30 deg + 360 deg/s allowance used to reject this pair forever.
++	// The tracker already treats 2000 deg/s as a plausible fast hand, so the same pair now reaches agreement
++	// and confirms on the third exposure.
++	CHECK_FALSE(accepted_at(kBaseNs, first));
++	CHECK_FALSE(accepted_at(kBaseNs + 40 * kMs, second));
++	CHECK(accepted_at(kBaseNs + 80 * kMs, second));
++}
++
++TEST_CASE("Prior-less long-gap confirmation overrides a disagreeing orientation fallback only when qualifying",
++          "[constellation][recovery][jump][orientation-fallback]")
++{
++	Fixture fixture;
++	fixture.device->locked_data.last_known_pose = DeviceLastPose(XRT_POSE_IDENTITY, kBaseNs - 2000 * kMs);
++	const xrt_pose origin = XRT_POSE_IDENTITY;
++	const xrt_pose candidate = rotated_z(126.0f);
++	const xrt_quat fallback = rotated_z(20.0f).orientation;
++	auto accepted_at = [&](Fixture &f, int64_t timestamp_ns, uint32_t blobs, float rms) {
++		CameraSample sample{};
++		sample.timestamp_ns = timestamp_ns;
++		bool recovery_rejected = false;
++		bool jump_candidate = false;
++		return jump_confirmation_accepts(&f.tracker, sample, f.device, candidate, std::nullopt, 0.0f, origin,
++		                                 blobs, true, false, &recovery_rejected, &jump_candidate, fallback,
++		                                 fallback, nullptr, nullptr, rms);
++	};
++
++	// A full, high-quality solve confirmed by three independent exposures after a 2 s gap is a real
++	// re-acquisition, not a mirrored one. It must not stay locked out until the 15 s fallback expiry.
++	CHECK_FALSE(accepted_at(fixture, kBaseNs, 6, 1.0f));
++	CHECK_FALSE(accepted_at(fixture, kBaseNs + 40 * kMs, 6, 1.0f));
++	CHECK(accepted_at(fixture, kBaseNs + 80 * kMs, 6, 1.0f));
++
++	// The same disagreeing fallback still refuses a low-quality solve, leaving the existing guards in charge.
++	Fixture low_quality;
++	low_quality.device->locked_data.last_known_pose = DeviceLastPose(XRT_POSE_IDENTITY, kBaseNs - 2000 * kMs);
++	CHECK_FALSE(accepted_at(low_quality, kBaseNs, 6, 2.0f));
++	CHECK_FALSE(accepted_at(low_quality, kBaseNs + 40 * kMs, 6, 2.0f));
++	CHECK_FALSE(accepted_at(low_quality, kBaseNs + 80 * kMs, 6, 2.0f));
++}
++
++TEST_CASE("Startup recovery: a stalled pending jump reaches stuck rescue after ESCAPE_STUCK_S",
++          "[constellation][recovery][jump][rescue]")
++{
++	setenv("CONSTELLATION_HEAD_MAX_CM", "130", 1);
++	setenv("CONSTELLATION_HEAD_HARD_MAX_CM", "300", 1);
++	setenv("CONSTELLATION_ESCAPE_STUCK_S", "2", 1);
++	setenv("CONSTELLATION_RESCUE_MIN_FINAL_BLOBS", "6", 1);
++	Fixture fixture(true);
++	const xrt_pose initial = world_from_camera(correct_camera_pose());
++	fixture.device->locked_data.last_known_pose = DeviceLastPose(initial, kBaseNs - 3000 * kMs);
++	push_imu(fixture, kBaseNs - 2 * kMs);
++	xrt_pose first = correct_camera_pose();
++	first.orientation = rotated_z(100.0f).orientation;
++	xrt_pose second = correct_camera_pose();
++	second.orientation = rotated_z(200.0f).orientation;
++
++	// Alternating far solves keep resetting the pending candidate; no refusal ever reaches reject_streak.
++	CHECK_FALSE(run_push(fixture, kBaseNs, first).first);
++	CHECK_FALSE(run_push(fixture, kBaseNs + 40 * kMs, second).first);
++	CHECK_FALSE(device_pending_jump_stuck(fixture.device, kBaseNs + 1999 * kMs));
++	CHECK(device_pending_jump_stuck(fixture.device, kBaseNs + 2000 * kMs));
++
++	// Once pending itself has been unresolved for ESCAPE_STUCK_S, the existing stuck rescue may run even
++	// though reject_span remains zero. Before the fix this frame only held again.
++	CHECK(run_push(fixture, kBaseNs + 2080 * kMs, first).first);
++}
++
+ TEST_CASE("Camera workers drain a sample queued while they are busy",
+           "[constellation][recovery][threading]")
+ {

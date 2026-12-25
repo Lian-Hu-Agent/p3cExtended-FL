@@ -20,10 +20,11 @@ order, and aborts if one does not apply:
 
 ## Consolidated Monado series
 
-The Monado series is consolidated into seven net-change patches, applied in
-filename order on top of Monado commit
+The Monado series is consolidated into seven net-change patches (`0001`–`0007`),
+applied in filename order on top of Monado commit
 `61fda93d0408b34dc9f756e9c280c582858d9ba8`. This replaces the former 54-patch
 `0001`–`0054` series without changing the final source tree, tests or defaults.
+The later `0008` patch applies on top of `0001`–`0007`.
 The feature notes and tunables below retain their former feature-era patch
 numbers; use this table for the current files.
 
@@ -36,6 +37,7 @@ numbers; use this table for the current files.
 | `0005-solarxr-load-driver.patch` | SolarXR IPC driver builder wiring for the legacy, Lighthouse, Rift S, SteamVR, WMR, simulated and Rust Pimax builders, plus feeder registration/cleanup and driver linkage. |
 | `0006-pimax-p3c-driver-and-output.patch` | Pimax P3C driver capture and runtime, including haptics and calibrated grip, camera/exposure/IR frame tap, blob/raw-peak threshold, calibrated controller IMU, controller status-session recovery, delayed-HMD clock report handling, reset pose hold, output pose/jump guards and diagnostics/tracing, rate-limited corrections, master-switch Rust controls and bounded relation-history queries/tracked-bit handling. |
 | `0007-constellation-tests-and-replay.patch` | Constellation recovery, few-point, multiview, raw-peak, temporal-hypothesis and deterministic replay coverage, clock and inertial-calibration test suites, and `tests/CMakeLists.txt` wiring. |
+| `0008-constellation-reacquisition-latency.patch` | Re-acquisition latency: unresolved pending jump confirmation becomes eligible for the existing stuck rescue after `ESCAPE_STUCK_S`; re-acquiring pending comparisons use the configured fast-hand speed/rate limits with a 50 ms/capped allowance; and a high-quality (≥6 matched blobs, RMS ≤1.5 px, within arm's reach) full pose confirmed over independent exposures after a prior-less gap of at least `ESCAPE_STUCK_S` can bypass the stale orientation-fallback residual and no-prior 90° ceiling. Fused-prior rules (including untrusted/timeout-inflated priors) and all anti-steal, cross-model, cross-camera and head-hard-limit guards remain in force; no new environment variable. |
 
 The complete `0001`–`0007` series applies in order to clean exports of the pin above;
 its final tree (`852fe54a30759d3826c7b0957284a7b68d2c2892`) is byte-identical to the
@@ -183,16 +185,16 @@ option.
 | `CONSTELLATION_PRIOR_LOST_TIMEOUT_MS` | 1000 | optical-fix gap before per-frame gate-sigma inflation starts (0010; 0 = off; +30°/s and +50cm/s after the boundary, veto ends only above the 10° rotation-sigma confidence bound) |
 | `CONSTELLATION_ORIENTATION_FALLBACK` | 1 | keep the orientation-only gyro fallback across fusion resets for long-gap recovery (0022; explicit 0 restores the old path) |
 | `CONSTELLATION_ORIENTATION_FALLBACK_GAP_MS` | 250 | maximum IMU silence/query age before the orientation fallback is discarded as stale (0025; 0 disables the bound) |
-| `CONSTELLATION_ORIENTATION_FALLBACK_MAX_AGE_MS` | 15000 | maximum time since the fallback's last accepted optical anchor before it stops vetoing; an expired fallback still corroborates positive recovery checks while its IMU stream is continuous (0026, 0030; 0 disables the bound) |
+| `CONSTELLATION_ORIENTATION_FALLBACK_MAX_AGE_MS` | 15000 | maximum time since the fallback's last accepted optical anchor before it stops vetoing; an expired fallback still corroborates positive recovery checks while its IMU stream is continuous (0026, 0030; 0 disables the bound). A prior-less, full-quality solve confirmed over independent exposures after `ESCAPE_STUCK_S` can bypass this fallback and the no-prior ceiling (0008) |
 | `CONSTELLATION_JUMP_IMU_WINDOW_S` | 0 | veto window, 0 = always |
 | `CONSTELLATION_JUMP_CONFIRM_CM` / `_DEG` | 25 / 25 | hold a step this large |
-| `CONSTELLATION_JUMP_AGREE_CM` / `_DEG` | 5 / 5 | second-exposure agreement |
+| `CONSTELLATION_JUMP_AGREE_CM` / `_DEG` | 5 / 5 | second-exposure agreement; while re-acquiring, the dynamic hand-motion allowance uses `JUMP_SCALE_SPEED_CM_S` / `JUMP_SCALE_RATE_DEG_S` with `dt <= 50 ms`, capped at `JUMP_CONFIRM_CM` / `JUMP_SCALE_MAX_DEG` (0008) |
 | `CONSTELLATION_JUMP_GYRO_AGREE_DEG` | 30 | confirmed jump must match the gyro |
 | `CONSTELLATION_JUMP_IMU_COMPENSATE` | 0 | propagate only pending-jump gyro rotation between exposures (0058) |
 | `CONSTELLATION_JUMP_SCALE_MAX_DEG` | 60 | cap on the time-scaled limit |
-| `CONSTELLATION_JUMP_SCALE_SPEED_CM_S` | 800 | scaling rate |
-| `CONSTELLATION_JUMP_SCALE_RATE_DEG_S` | 2000 | scaling rate |
-| `CONSTELLATION_JUMP_NO_PRIOR_MAX_DEG` | 90 | bound a jump with no prior (0 = unbounded) |
+| `CONSTELLATION_JUMP_SCALE_SPEED_CM_S` | 800 | jump-limit translation rate; also the re-acquisition agreement speed (0008) |
+| `CONSTELLATION_JUMP_SCALE_RATE_DEG_S` | 2000 | jump-limit rotation rate; also the re-acquisition agreement rate (0008) |
+| `CONSTELLATION_JUMP_NO_PRIOR_MAX_DEG` | 90 | bound a jump with no prior (0 = unbounded); a confirmed high-quality prior-less re-acquisition after `ESCAPE_STUCK_S` can bypass it (0008) |
 | `CONSTELLATION_JUMP_EXCLUDE_CM` | 6 | refuse a landing this close to the other hand |
 | `CONSTELLATION_JUMP_FAR_MIN_LEDS` | 6 | far solves below this need a third exposure |
 | `CONSTELLATION_HEAD_MAX_CM` | 130 | "far" from the origin |
@@ -200,7 +202,7 @@ option.
 | `CONSTELLATION_MAX_REPROJ_PX` | 7 | solve RMS limit |
 | `CONSTELLATION_PRIOR_GATE_DEG` / `_CM` | 40 / 40 | base prior gate; covariance-scaled bounds remain 50° / 45 cm (0016) |
 | `CONSTELLATION_PRIOR_GATE_TILT_DEG` | 30 | gravity-aligned tilt gate |
-| `CONSTELLATION_ESCAPE_STUCK_S` | 2 | rescue without the IMU after this |
+| `CONSTELLATION_ESCAPE_STUCK_S` | 2 | rescue without the IMU after this; also the age after which an unresolved pending confirmation may run the stuck rescue and a prior-less confirmed re-acquisition may bypass the fallback/no-prior ceiling (0008; 0 disables both) |
 | `CONSTELLATION_ESCAPE_MAX_CM` | 60 | re-anchor distance |
 | `CONSTELLATION_ESCAPE_MAX_DEG` | 0 | 0 = follow `JUMP_IMU_DEG` |
 | `CONSTELLATION_ESCAPE_MIN_BLOBS` / `_MAX_REPROJ_PX` | 4 / 3 | escape quality |

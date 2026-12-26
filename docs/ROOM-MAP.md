@@ -155,6 +155,9 @@ While VR is running, **Envision → Environment → Room & Tracking** provides t
 **Floor & room center** **Capture** action for this setup and a local **Relocalize** action for
 `live-apply --apply`. Both use the configured `PIMAX_ROOMMAP_BIN`, `PIMAX_ROOMMAP_MAP` and
 `PIMAX_ROOMMAP_CALIB`, run in the background, and show progress and the final result in the GUI.
+The same page now has **Correct world drift during use** (`PIMAX_ROOMMAP_DRIFT_FIX`, default on),
+**Drift correction interval (s)** (`PIMAX_ROOMMAP_DRIFT_INTERVAL_S`, default 30 s) and a **Last drift
+correction** status row fed by the hook log.
 **Capture** also has optional **Play-area width/depth** inputs. Leave both at `0` for automatic
 detection. If known geometry prevents safe automatic inference, measure the clear area and set both
 values (0.3–50 m), equivalent to passing `--width W --depth D` explicitly.
@@ -192,6 +195,27 @@ behaviour: map origin and yaw only.
 `live-apply` also polls both rings continuously for `--seconds` (default 6) instead of reading one
 8-slot snapshot; it stops early once `--min-frames` (default 3) agreeing frames span at least
 0.5 s.
+
+### Session drift correction
+
+Basalt/SLAM is relative visual-inertial odometry: over a long session its world frame accumulates
+slow translation/yaw drift. The startup `pimax-anchor.offset` is applied once, so that later drift is
+not constrained. With `PIMAX_ROOMMAP_DRIFT_FIX` enabled (default), the hook keeps following the
+session:
+
+- After the initial relocalization it runs `p3c-roommap live-apply --apply` at the
+  `PIMAX_ROOMMAP_DRIFT_INTERVAL_S` interval (default 30 s, clamped to 5–300 s, `nice -n 10`), with
+  `--seconds 2 --min-frames 3 --min-correction-cm 3 --min-correction-deg 0.5 --max-correction-cm 300
+  --max-correction-deg 45`.
+- The candidate offset is compared with the currently applied offset at the latest raw head pose
+  (position and yaw). Corrections below 3 cm and 0.5° are skipped; corrections above 300 cm or 45°
+  are refused as bad matches; otherwise the new offset is written atomically with an optional
+  `smooth 1` line.
+- Monado's `Anchor` blends a `smooth 1` update from the old offset at no more than 0.15 m/s and
+  6°/s (minimum 0.5 s), applying the same transform to head, controllers and gaze. Legacy three-line
+  offset files (startup and manual **Relocalize**) still apply immediately.
+- The hook log records `live: drift correction ...`, rate-limited `live: drift skip ...`, and
+  throttled failures. A failed or inconsistent relocalization writes nothing and retries next round.
 
 ## Layers to port
 
@@ -246,6 +270,10 @@ validity and ring-sequence fixes):
   `$XDG_RUNTIME_DIR/pimax-anchor.offset` every 250 ms when it changes and applies
   `app_from_slam = offset * slam` to head, controller and gaze poses (pid must match the driver
   process). `PIMAX_ANCHOR_FILE` and `PIMAX_ANCHOR_HEAD_FILE` override the two paths.
+- Local `monado/0009` adds an optional `smooth 1` line to the offset file: changes marked this way
+  blend from the visible previous offset to the new target at bounded speed (minimum 0.5 s) instead
+  of snapping; the first offset and legacy three-line files still apply immediately. The head ring
+  continues to record the raw pre-offset SLAM pose for the next relocalization.
 - It publishes the raw head poses before the offset to `$XDG_RUNTIME_DIR/pimax-anchor.head`
   (16-byte header + 128 x 40-byte slots, layout kept in sync with `omarchyvr-anchor`). Slot flags
   use bit 0 for position validity and bit 1 for orientation validity; room mapping requires both.
@@ -267,6 +295,10 @@ the binary, map directory and calibration file automatically:
   `${XDG_DATA_HOME:-~/.local/share}/pimax-roommap/room`.
 - `PIMAX_ROOMMAP_CALIB` — calibration JSON; default:
   `$XDG_RUNTIME_DIR/pimax-p3c/calibration.json`, which Monado writes atomically when SLAM starts.
+- `PIMAX_ROOMMAP_DRIFT_FIX` — enable periodic session drift correction (default `1`; `0` keeps the
+  old apply-once-at-startup behavior).
+- `PIMAX_ROOMMAP_DRIFT_INTERVAL_S` — seconds between drift checks while VR runs (default `30`,
+  clamped to 5–300).
 
 The automatic hook reads the selected profile's effective environment (profile overrides global
 preferences); the manual **Environment** buttons and map summary currently read global preferences
@@ -281,7 +313,9 @@ than `PIMAX_ROOMMAP_MIN_POINTS` points (default 100), it runs
 with a 300 s budget from hook start. At service start the headset is often not worn yet, so early
 attempts see the desk and fail; once you put it on and look around the room, a later attempt
 succeeds. When the map directory has `room-setup.toml`, the same call also applies the saved floor,
-centre and forward and refreshes the STAGE bounds.
+centre and forward and refreshes the STAGE bounds. With drift correction enabled, after the first
+success the hook remains alive and repeats the drift-check command at the configured interval until
+`monado-service` exits or its pid changes; log, floor and setup are re-read on every round.
 
 ## Diagnosing the hook
 
@@ -309,6 +343,8 @@ order:
    below threshold; read the `reloc:` counters in stderr.
 7. `OK: live: ...` but the world is not aligned → the offset was written, the problem is on
    Monado's side (pid/path).
+8. Only the startup `OK: ...` and no `following room drift ...` → `PIMAX_ROOMMAP_DRIFT_FIX=0` or an
+   old hook. `drift follower stopped: monado-service changed or exited` means the session ended.
 
 The same lines also go to Envision's tracing log `~/.cache/envision/logs/log.<date>` and stderr.
 
@@ -321,6 +357,17 @@ as soon as the file exists; it polls the header pid until it belongs to a live `
 `PIMAX_ROOMMAP_WAIT=<seconds>` overrides that.
 
 The same command can run from a systemd user service or a wrapper script if Envision is not used.
+
+To try drift refresh manually (without `--apply` it only prints the candidate offset):
+
+```sh
+p3c-roommap live-apply \
+  --map ~/.local/share/pimax-roommap/room \
+  --calib "$XDG_RUNTIME_DIR/pimax-p3c/calibration.json" \
+  --seconds 2 --min-frames 3 \
+  --min-correction-cm 3 --min-correction-deg 0.5 \
+  --max-correction-cm 300 --max-correction-deg 45
+```
 
 ## Map format
 

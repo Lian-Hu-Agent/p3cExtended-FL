@@ -1,0 +1,433 @@
+diff --git a/src/xrt/drivers/pimax_p3c/src/device/anchor.rs b/src/xrt/drivers/pimax_p3c/src/device/anchor.rs
+index 37ffc606d..512a44532 100644
+--- a/src/xrt/drivers/pimax_p3c/src/device/anchor.rs
++++ b/src/xrt/drivers/pimax_p3c/src/device/anchor.rs
+@@ -4,9 +4,11 @@
+ //! `PIMAX_ANCHOR_HEAD_FILE`):
+ //!
+ //! * `pimax-anchor.offset` (written by `p3c-roommap apply`): text,
+-//!   `pimax-anchor-offset 1`, `pid N`, `pose px py pz qx qy qz qw`. Re-read when it changes and
+-//!   applied as `app_from_slam = offset * slam` to the head pose. Ignored unless `pid` is this
+-//!   process.
++//!   `pimax-anchor-offset 1`, `pid N`, `pose px py pz qx qy qz qw`, and an optional `smooth 1`.
++//!   Re-read when it changes and applied as `app_from_slam = offset * slam` to the head pose.
++//!   With `smooth 1`, an update is blended from the previous offset at a bounded speed instead of
++//!   snapping; without it (startup/manual relocalization) the update applies immediately. Ignored
++//!   unless `pid` is this process.
+ //! * `pimax-anchor.head` (written here): the raw head poses before the offset, so the room map can
+ //!   pair a camera frame with the pose at that instant. 16-byte header (u32 magic `0x434E4150`,
+ //!   u32 version 1, u32 seq, u32 pid) then 128 slots of 40 bytes (u64 ts_ns, f32 pos[3], f32
+@@ -16,7 +18,7 @@
+ 
+ #![allow(dead_code)]
+ 
+-use monado_sys::{xrt_pose, xrt_space_relation};
++use monado_sys::{xrt_pose, xrt_quat, xrt_space_relation};
+ use std::fs::{File, OpenOptions};
+ use std::io::{Read, Seek, SeekFrom, Write};
+ use std::path::PathBuf;
+@@ -29,6 +31,10 @@ const SLOTS: usize = 128;
+ const HDR: usize = 16;
+ const SLOT: usize = 40;
+ 
++const BLEND_MIN_SECS: f64 = 0.5;
++const BLEND_MAX_LINEAR_SPEED_M_S: f64 = 0.15;
++const BLEND_MAX_ANGULAR_DEG_S: f64 = 6.0;
++
+ fn env_path(key: &str, default: &str) -> PathBuf {
+     std::env::var_os(key)
+         .filter(|v| !v.is_empty())
+@@ -160,8 +166,208 @@ pub struct Anchor {
+ 
+ struct OffsetState {
+     offset: Option<xrt_pose>,
++    blend: Option<Blend>,
+     last_read: Instant,
+     last_mtime: Option<std::time::SystemTime>,
++    /// Latest raw head pose, used to measure the visible correction at the user's position.
++    last_raw_head: Option<xrt_pose>,
++}
++
++#[derive(Clone, Copy)]
++struct ParsedOffset {
++    pose: xrt_pose,
++    smooth: bool,
++}
++
++#[derive(Clone, Copy)]
++struct Blend {
++    from: xrt_pose,
++    to: xrt_pose,
++    start: Instant,
++    duration: Duration,
++}
++
++fn pose_quat(p: &xrt_pose) -> [f64; 4] {
++    [
++        p.orientation.x as f64,
++        p.orientation.y as f64,
++        p.orientation.z as f64,
++        p.orientation.w as f64,
++    ]
++}
++
++fn pose_pos(p: &xrt_pose) -> [f64; 3] {
++    [p.position.x as f64, p.position.y as f64, p.position.z as f64]
++}
++
++fn pose_from_parts(pos: [f64; 3], q: [f64; 4]) -> xrt_pose {
++    let mut out = unsafe { std::mem::zeroed::<xrt_pose>() };
++    out.position.x = pos[0] as f32;
++    out.position.y = pos[1] as f32;
++    out.position.z = pos[2] as f32;
++    out.orientation.x = q[0] as f32;
++    out.orientation.y = q[1] as f32;
++    out.orientation.z = q[2] as f32;
++    out.orientation.w = q[3] as f32;
++    out
++}
++
++fn normalize_quat(mut q: [f64; 4]) -> [f64; 4] {
++    let n = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
++    if n.is_finite() && n > 1e-12 {
++        for v in &mut q {
++            *v /= n;
++        }
++    } else {
++        q = [0.0, 0.0, 0.0, 1.0];
++    }
++    q
++}
++
++fn slerp_quat(a: [f64; 4], b: [f64; 4], t: f64) -> [f64; 4] {
++    let a = normalize_quat(a);
++    let mut b = normalize_quat(b);
++    let mut dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
++    if dot < 0.0 {
++        dot = -dot;
++        b = [-b[0], -b[1], -b[2], -b[3]];
++    }
++    dot = dot.clamp(-1.0, 1.0);
++    if dot > 0.9995 {
++        return normalize_quat([
++            a[0] + t * (b[0] - a[0]),
++            a[1] + t * (b[1] - a[1]),
++            a[2] + t * (b[2] - a[2]),
++            a[3] + t * (b[3] - a[3]),
++        ]);
++    }
++    let theta = dot.acos();
++    let sin_theta = theta.sin();
++    let wa = ((1.0 - t) * theta).sin() / sin_theta;
++    let wb = (t * theta).sin() / sin_theta;
++    normalize_quat([
++        wa * a[0] + wb * b[0],
++        wa * a[1] + wb * b[1],
++        wa * a[2] + wb * b[2],
++        wa * a[3] + wb * b[3],
++    ])
++}
++
++fn blend_pose(from: &xrt_pose, to: &xrt_pose, t: f64) -> xrt_pose {
++    let t = t.clamp(0.0, 1.0);
++    let a = pose_pos(from);
++    let b = pose_pos(to);
++    pose_from_parts(
++        [
++            a[0] + t * (b[0] - a[0]),
++            a[1] + t * (b[1] - a[1]),
++            a[2] + t * (b[2] - a[2]),
++        ],
++        slerp_quat(pose_quat(from), pose_quat(to), t),
++    )
++}
++
++fn quat_angle_deg(a: &xrt_quat, b: &xrt_quat) -> f64 {
++    let dot = (a.x as f64 * b.x as f64
++        + a.y as f64 * b.y as f64
++        + a.z as f64 * b.z as f64
++        + a.w as f64 * b.w as f64)
++        .abs()
++        .clamp(-1.0, 1.0);
++    2.0 * dot.acos().to_degrees()
++}
++
++/// Visible translation/rotation change at the current head (or at the origin without a head sample).
++fn correction_metrics(candidate: &xrt_pose, previous: &xrt_pose, raw_head: Option<xrt_pose>) -> (f64, f64) {
++    if let Some(raw) = raw_head {
++        let old_world = compose(previous, &raw);
++        let new_world = compose(candidate, &raw);
++        let dx = new_world.position.x - old_world.position.x;
++        let dy = new_world.position.y - old_world.position.y;
++        let dz = new_world.position.z - old_world.position.z;
++        let cm = ((dx as f64).powi(2) + (dy as f64).powi(2) + (dz as f64).powi(2)).sqrt() * 100.0;
++        return (cm, quat_angle_deg(&candidate.orientation, &previous.orientation));
++    }
++    let a = pose_pos(candidate);
++    let b = pose_pos(previous);
++    let cm = ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt() * 100.0;
++    (cm, quat_angle_deg(&candidate.orientation, &previous.orientation))
++}
++
++fn blend_duration(cm: f64, deg: f64) -> Duration {
++    let secs = BLEND_MIN_SECS
++        .max(cm / 100.0 / BLEND_MAX_LINEAR_SPEED_M_S)
++        .max(deg / BLEND_MAX_ANGULAR_DEG_S);
++    Duration::from_secs_f64(secs)
++}
++
++fn poses_nearly_equal(a: &xrt_pose, b: &xrt_pose) -> bool {
++    let pa = pose_pos(a);
++    let pb = pose_pos(b);
++    let close = (0..3).all(|i| (pa[i] - pb[i]).abs() < 1e-6);
++    let dot = (a.orientation.x as f64 * b.orientation.x as f64
++        + a.orientation.y as f64 * b.orientation.y as f64
++        + a.orientation.z as f64 * b.orientation.z as f64
++        + a.orientation.w as f64 * b.orientation.w as f64)
++        .abs();
++    // f32 quaternion components can lose a few ulps of unit length, so an exact identity has dot slightly below 1.
++    close && dot > 1.0 - 1e-6
++}
++
++/// Effective offset at `now`, advancing and clearing a finished blend.
++fn effective_offset(st: &mut OffsetState, now: Instant) -> Option<xrt_pose> {
++    if let Some(blend) = st.blend {
++        let elapsed = now.saturating_duration_since(blend.start);
++        if elapsed >= blend.duration {
++            st.blend = None;
++            st.offset = Some(blend.to);
++        } else {
++            let t = elapsed.as_secs_f64() / blend.duration.as_secs_f64();
++            return Some(blend_pose(&blend.from, &blend.to, t));
++        }
++    }
++    st.offset
++}
++
++fn install_parsed_offset(st: &mut OffsetState, parsed: ParsedOffset, now: Instant) {
++    let previous = effective_offset(st, now);
++    if !parsed.smooth || st.offset.is_none() || previous.is_none() {
++        if parsed.smooth {
++            if let Some(previous) = previous {
++                if !poses_nearly_equal(&parsed.pose, &previous) {
++                    let (cm, deg) = correction_metrics(&parsed.pose, &previous, st.last_raw_head);
++                    info!(
++                        "anchor offset updated: {:.1} cm / {:.2} deg (no previous offset; immediate)",
++                        cm, deg
++                    );
++                }
++            }
++        }
++        st.offset = Some(parsed.pose);
++        st.blend = None;
++        return;
++    }
++    let previous = previous.expect("checked above");
++    if poses_nearly_equal(&parsed.pose, &previous) {
++        st.offset = Some(parsed.pose);
++        st.blend = None;
++        return;
++    }
++    let (cm, deg) = correction_metrics(&parsed.pose, &previous, st.last_raw_head);
++    let duration = blend_duration(cm, deg);
++    st.blend = Some(Blend {
++        from: previous,
++        to: parsed.pose,
++        start: now,
++        duration,
++    });
++    st.offset = Some(parsed.pose);
++    info!(
++        "anchor offset rebased smoothly: {:.1} cm / {:.2} deg over {:.2} s",
++        cm,
++        deg,
++        duration.as_secs_f64()
++    );
+ }
+ 
+ impl Anchor {
+@@ -180,8 +386,10 @@ impl Anchor {
+             ring: Mutex::new(ring),
+             state: Mutex::new(OffsetState {
+                 offset: None,
++                blend: None,
+                 last_read: Instant::now(),
+                 last_mtime: None,
++                last_raw_head: None,
+             }),
+         })
+     }
+@@ -193,6 +401,7 @@ impl Anchor {
+         st.last_read = Instant::now();
+         let Ok(meta) = std::fs::metadata(&self.offset_path) else {
+             st.offset = None;
++            st.blend = None;
+             st.last_mtime = None;
+             return;
+         };
+@@ -201,11 +410,20 @@ impl Anchor {
+             return;
+         }
+         st.last_mtime = Some(mtime);
+-        st.offset = parse_offset(&self.offset_path, std::process::id());
++        match parse_offset(&self.offset_path, std::process::id()) {
++            Some(parsed) => install_parsed_offset(st, parsed, Instant::now()),
++            None => {
++                st.offset = None;
++                st.blend = None;
++            }
++        }
+     }
+ 
+     /// Raw pose (before the offset) for the head ring.
+     pub fn record(&self, ts_ns: i64, relation: &xrt_space_relation) {
++        if let Ok(mut st) = self.state.lock() {
++            st.last_raw_head = Some(relation.pose);
++        }
+         let pos_valid = (relation.relation_flags.0 & 0x2) != 0; // XRT_SPACE_RELATION_POSITION_VALID_BIT
+         let ori_valid = (relation.relation_flags.0 & 0x1) != 0; // XRT_SPACE_RELATION_ORIENTATION_VALID_BIT
+         let flags = (pos_valid as u32) | ((ori_valid as u32) << 1);
+@@ -221,16 +439,16 @@ impl Anchor {
+             Err(_) => return,
+         };
+         self.refresh(&mut st);
+-        if let Some(offset) = st.offset {
++        if let Some(offset) = effective_offset(&mut st, Instant::now()) {
+             relation.pose = compose(&offset, &relation.pose);
+         }
+     }
+ }
+ 
+-fn parse_offset(path: &PathBuf, me: u32) -> Option<xrt_pose> {
++fn parse_offset(path: &PathBuf, me: u32) -> Option<ParsedOffset> {
+     let mut text = String::new();
+     File::open(path).ok()?.read_to_string(&mut text).ok()?;
+-    let mut lines = text.lines();
++    let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
+     if lines.next()?.trim() != "pimax-anchor-offset 1" {
+         return None;
+     }
+@@ -255,5 +473,122 @@ fn parse_offset(path: &PathBuf, me: u32) -> Option<xrt_pose> {
+     p.orientation.y = v[4] as f32;
+     p.orientation.z = v[5] as f32;
+     p.orientation.w = v[6] as f32;
+-    Some(p)
++    let smooth = match lines.next() {
++        None => false,
++        Some("smooth 1") => true,
++        Some(_) => return None,
++    };
++    if lines.next().is_some() {
++        return None;
++    }
++    Some(ParsedOffset { pose: p, smooth })
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::io::Write;
++
++    fn pose(x: f32, yaw_deg: f64) -> xrt_pose {
++        let half = yaw_deg.to_radians() * 0.5;
++        pose_from_parts([x as f64, 0.0, 0.0], [0.0, half.sin(), 0.0, half.cos()])
++    }
++
++    fn state_with(offset: Option<xrt_pose>) -> OffsetState {
++        OffsetState {
++            offset,
++            blend: None,
++            last_read: Instant::now(),
++            last_mtime: None,
++            last_raw_head: None,
++        }
++    }
++
++    #[test]
++    fn parse_offset_supports_legacy_and_smooth_files() {
++        let path = std::env::temp_dir().join(format!("p3c-anchor-test-{}.offset", std::process::id()));
++        let mut f = File::create(&path).unwrap();
++        writeln!(f, "pimax-anchor-offset 1\npid 77\npose 0.1 0.2 0.3 0 0 0 1").unwrap();
++        drop(f);
++        let legacy = parse_offset(&path, 77).unwrap();
++        assert!(!legacy.smooth);
++        assert!((legacy.pose.position.x - 0.1).abs() < 1e-6);
++        assert!(parse_offset(&path, 78).is_none());
++
++        let mut f = File::create(&path).unwrap();
++        writeln!(f, "pimax-anchor-offset 1\npid 77\npose 0.1 0.2 0.3 0 0 0 1\nsmooth 1").unwrap();
++        drop(f);
++        assert!(parse_offset(&path, 77).unwrap().smooth);
++
++        let mut f = File::create(&path).unwrap();
++        writeln!(f, "pimax-anchor-offset 1\npid 77\npose 0.1 0.2 0.3 0 0 0 1\nsmooth 0").unwrap();
++        drop(f);
++        assert!(parse_offset(&path, 77).is_none());
++        let _ = std::fs::remove_file(&path);
++    }
++
++    #[test]
++    fn first_offset_applies_immediately_even_when_marked_smooth() {
++        let mut st = state_with(None);
++        let now = Instant::now();
++        let target = pose(0.06, 3.0);
++        install_parsed_offset(&mut st, ParsedOffset { pose: target, smooth: true }, now);
++        assert!(st.blend.is_none());
++        let got = effective_offset(&mut st, now).unwrap();
++        assert!(poses_nearly_equal(&got, &target));
++    }
++
++    #[test]
++    fn legacy_offset_update_applies_immediately() {
++        let mut st = state_with(Some(pose(0.0, 0.0)));
++        let now = Instant::now();
++        let target = pose(0.06, 3.0);
++        install_parsed_offset(&mut st, ParsedOffset { pose: target, smooth: false }, now);
++        assert!(st.blend.is_none());
++        assert!(poses_nearly_equal(&effective_offset(&mut st, now).unwrap(), &target));
++    }
++
++    fn close(a: f32, b: f32, eps: f32) -> bool {
++        (a - b).abs() <= eps
++    }
++
++    #[test]
++    fn smooth_rebase_blends_position_and_yaw_to_target() {
++        let mut st = state_with(Some(pose(0.0, 0.0)));
++        let now = Instant::now();
++        let target = pose(0.06, 3.0);
++        install_parsed_offset(&mut st, ParsedOffset { pose: target, smooth: true }, now);
++        let blend = st.blend.unwrap();
++        assert!((blend.duration.as_secs_f64() - 0.5).abs() < 1e-6);
++
++        let start = effective_offset(&mut st, now).unwrap();
++        assert!(close(start.position.x, 0.0, 1e-5));
++        let half = effective_offset(&mut st, now + Duration::from_millis(250)).unwrap();
++        assert!(close(half.position.x, 0.03, 1e-4), "x={}", half.position.x);
++        let half_angle = quat_angle_deg(&pose(0.0, 0.0).orientation, &half.orientation);
++        assert!((half_angle - 1.5).abs() < 1e-2, "angle={half_angle}");
++        let end = effective_offset(&mut st, now + Duration::from_millis(500)).unwrap();
++        assert!(poses_nearly_equal(&end, &target));
++        assert!(st.blend.is_none());
++    }
++
++    #[test]
++    fn new_smooth_target_during_blend_starts_from_visible_pose() {
++        let mut st = state_with(Some(pose(0.0, 0.0)));
++        let now = Instant::now();
++        install_parsed_offset(
++            &mut st,
++            ParsedOffset { pose: pose(0.06, 3.0), smooth: true },
++            now,
++        );
++        let mid_time = now + Duration::from_millis(250);
++        let visible = effective_offset(&mut st, mid_time).unwrap();
++        let next = pose(0.10, 6.0);
++        install_parsed_offset(&mut st, ParsedOffset { pose: next, smooth: true }, mid_time);
++        let now_visible = effective_offset(&mut st, mid_time).unwrap();
++        assert!(poses_nearly_equal(&visible, &now_visible));
++        assert!(st.blend.is_some());
++        let end = effective_offset(&mut st, mid_time + Duration::from_secs(2)).unwrap();
++        assert!(poses_nearly_equal(&end, &next));
++    }
+ }

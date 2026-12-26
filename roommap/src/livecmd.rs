@@ -27,6 +27,51 @@ pub struct Args {
     pub seconds: f64,
     pub min_frames: usize,
     pub pid: Option<u32>,
+    /// Enable drift-refresh mode when either minimum is set. Below both minimums no file is written.
+    pub min_correction_cm: Option<f64>,
+    pub min_correction_deg: Option<f64>,
+    /// Reject implausibly large corrections instead of applying a bad map match.
+    pub max_correction_cm: f64,
+    pub max_correction_deg: f64,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct DriftThresholds {
+    min_cm: f64,
+    min_deg: f64,
+    max_cm: f64,
+    max_deg: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum DriftDecision {
+    Apply { cm: f64, deg: f64 },
+    Skip { cm: f64, deg: f64 },
+    Reject { cm: f64, deg: f64 },
+}
+
+/// Position difference at the current head and yaw difference between two candidate offsets.
+fn drift_metrics(candidate: &Pose, current: &Pose, raw_head: &Pose) -> (f64, f64) {
+    let old_world = current.compose(raw_head);
+    let new_world = candidate.compose(raw_head);
+    let cm = geom::norm(geom::sub(new_world.t, old_world.t)) * 100.0;
+    let delta_r = geom::mat_mul(&candidate.r, &geom::transpose(&current.r));
+    let mut deg = map::yaw_of_mat(&delta_r).to_degrees().abs();
+    if deg > 180.0 {
+        deg = 360.0 - deg;
+    }
+    (cm, deg)
+}
+
+fn drift_decision(candidate: &Pose, current: &Pose, raw_head: &Pose, threshold: &DriftThresholds) -> DriftDecision {
+    let (cm, deg) = drift_metrics(candidate, current, raw_head);
+    if cm > threshold.max_cm || deg > threshold.max_deg {
+        return DriftDecision::Reject { cm, deg };
+    }
+    if cm < threshold.min_cm && deg < threshold.min_deg {
+        return DriftDecision::Skip { cm, deg };
+    }
+    DriftDecision::Apply { cm, deg }
 }
 
 /// One live relocalization: `room_from_slam` plus what the fix was made from.
@@ -503,7 +548,46 @@ pub fn run(a: &Args) -> Result<(), String> {
             return Err("Monado generation changed before commit; nothing was written".into());
         }
         let offset_path = applycmd::offset_path()?;
-        let offset = applycmd::offset_text(&final_pose, pid).into_bytes();
+        let drift_mode = a.min_correction_cm.is_some() || a.min_correction_deg.is_some();
+        let thresholds = DriftThresholds {
+            min_cm: a.min_correction_cm.unwrap_or(0.0),
+            min_deg: a.min_correction_deg.unwrap_or(0.0),
+            max_cm: a.max_correction_cm,
+            max_deg: a.max_correction_deg,
+        };
+        let mut smooth = false;
+        let mut applied_drift = None;
+        if drift_mode {
+            if let Some(current) = applycmd::read_offset_text(&offset_path, pid) {
+                let raw_head = head
+                    .samples
+                    .iter()
+                    .rev()
+                    .find(|sample| sample.valid)
+                    .map(|sample| sample.pose)
+                    .ok_or_else(|| "no valid raw head sample for drift comparison".to_string())?;
+                match drift_decision(&final_pose, &current.pose, &raw_head, &thresholds) {
+                    DriftDecision::Skip { cm, deg } => {
+                        println!(
+                            "live: drift skip {cm:.2} cm / {deg:.2} deg below threshold ({:.2} cm / {:.2} deg), nothing written",
+                            thresholds.min_cm, thresholds.min_deg
+                        );
+                        return Ok(());
+                    }
+                    DriftDecision::Reject { cm, deg } => {
+                        return Err(format!(
+                            "live: drift correction {cm:.2} cm / {deg:.2} deg exceeds safe maximum ({:.2} cm / {:.2} deg); refusing",
+                            thresholds.max_cm, thresholds.max_deg
+                        ));
+                    }
+                    DriftDecision::Apply { cm, deg } => {
+                        smooth = true;
+                        applied_drift = Some((cm, deg));
+                    }
+                }
+            }
+        }
+        let offset = applycmd::offset_text_smooth(&final_pose, pid, smooth).into_bytes();
         if let Some(s) = &setup {
             let bounds_path = boundscmd::output_path(None)?;
             let bounds = boundscmd::bounds_text(s.play_area[0], s.play_area[1], pid)?.into_bytes();
@@ -511,18 +595,29 @@ pub fn run(a: &Args) -> Result<(), String> {
         } else {
             runtime::atomic_write(&offset_path, offset)?;
         }
-        println!(
-            "live: {}/{} frames, {} consistent, mean inliers {:.1}, yaw {:.2} deg, t [{:.3}, {:.3}, {:.3}] -> {}",
-            fix.used,
-            fix.total,
-            fix.consistent,
-            fix.mean_inliers,
-            yaw.to_degrees(),
-            final_pose.t[0],
-            final_pose.t[1],
-            final_pose.t[2],
-            offset_path.display()
-        );
+        if let Some((cm, deg)) = applied_drift {
+            println!(
+                "live: drift correction {cm:.2} cm / {deg:.2} deg (smooth), {}/{} frames, {} consistent, mean inliers {:.1} -> {}",
+                fix.used,
+                fix.total,
+                fix.consistent,
+                fix.mean_inliers,
+                offset_path.display()
+            );
+        } else {
+            println!(
+                "live: {}/{} frames, {} consistent, mean inliers {:.1}, yaw {:.2} deg, t [{:.3}, {:.3}, {:.3}] -> {}",
+                fix.used,
+                fix.total,
+                fix.consistent,
+                fix.mean_inliers,
+                yaw.to_degrees(),
+                final_pose.t[0],
+                final_pose.t[1],
+                final_pose.t[2],
+                offset_path.display()
+            );
+        }
     } else {
         print!("{}", applycmd::offset_text(&final_pose, pid));
         println!(
@@ -631,5 +726,79 @@ mod tests {
         assert!(
             relocalize_live(&map, &rig, Path::new("x"), Path::new("y"), f64::INFINITY, 3).is_err()
         );
+    }
+
+    fn drift_pose(x: f64, yaw_deg: f64) -> Pose {
+        Pose {
+            r: mat_of(qyaw(yaw_deg.to_radians())),
+            t: [x, 0.0, 0.0],
+        }
+    }
+
+    #[test]
+    fn drift_metrics_are_measured_at_the_current_head() {
+        let raw_head = Pose {
+            r: geom::IDENTITY,
+            t: [2.0, 0.0, 0.0],
+        };
+        let current = drift_pose(0.0, 0.0);
+        let translated = drift_pose(0.05, 0.0);
+        let (cm, deg) = drift_metrics(&translated, &current, &raw_head);
+        assert!((cm - 5.0).abs() < 1e-6);
+        assert!(deg.abs() < 1e-6);
+
+        // A one-degree yaw of the world moves a head 2 m from the origin by about 3.49 cm.
+        let yawed = drift_pose(0.0, 0.0);
+        let mut rotated = yawed;
+        rotated.r = mat_of(qyaw(1.0f64.to_radians()));
+        let (cm, deg) = drift_metrics(&rotated, &current, &raw_head);
+        assert!((cm - 2.0 * 2.0 * (0.5f64.to_radians()).sin() * 100.0).abs() < 1e-6);
+        assert!((deg - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn drift_yaw_takes_the_short_path_across_pi() {
+        let raw_head = drift_pose(0.0, 0.0);
+        let current = drift_pose(0.0, 179.0);
+        let candidate = drift_pose(0.0, -179.0);
+        let (_, deg) = drift_metrics(&candidate, &current, &raw_head);
+        assert!((deg - 2.0).abs() < 1e-6, "got {deg}");
+    }
+
+    #[test]
+    fn drift_decision_skips_small_corrections_and_rejects_large_ones() {
+        let raw_head = drift_pose(0.0, 0.0);
+        let current = drift_pose(0.0, 0.0);
+        let threshold = DriftThresholds {
+            min_cm: 3.0,
+            min_deg: 0.5,
+            max_cm: 300.0,
+            max_deg: 45.0,
+        };
+        let small = drift_pose(0.02, 0.2);
+        assert!(matches!(
+            drift_decision(&small, &current, &raw_head, &threshold),
+            DriftDecision::Skip { .. }
+        ));
+        let enough_position = drift_pose(0.04, 0.2);
+        assert!(matches!(
+            drift_decision(&enough_position, &current, &raw_head, &threshold),
+            DriftDecision::Apply { .. }
+        ));
+        let enough_yaw = drift_pose(0.01, 0.6);
+        assert!(matches!(
+            drift_decision(&enough_yaw, &current, &raw_head, &threshold),
+            DriftDecision::Apply { .. }
+        ));
+        let too_far = drift_pose(3.01, 0.0);
+        assert!(matches!(
+            drift_decision(&too_far, &current, &raw_head, &threshold),
+            DriftDecision::Reject { .. }
+        ));
+        let too_much_yaw = drift_pose(0.0, 46.0);
+        assert!(matches!(
+            drift_decision(&too_much_yaw, &current, &raw_head, &threshold),
+            DriftDecision::Reject { .. }
+        ));
     }
 }

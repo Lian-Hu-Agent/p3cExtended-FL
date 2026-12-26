@@ -42,6 +42,8 @@ strings "$(command -v monado-service)" | grep -E 'PIMAX_ANCHOR|PIMAX_ROOMMAP_FRA
 - `PIMAX_ROOMMAP_CALIB`：默认 `$XDG_RUNTIME_DIR/pimax-p3c/calibration.json`；Monado 启动时自动写出。
 - `PIMAX_ROOMMAP_BUILD`：默认 `1`；设为 `0` 可禁止无地图时自动运行 60 秒建图。
 - `PIMAX_ROOMMAP_MIN_POINTS`：默认 `100`；低于该点数的地图会被视为需要重建。
+- `PIMAX_ROOMMAP_DRIFT_FIX`：默认 `1`；设为 `0` 关闭会话内周期漂移校正（仍保留启动时的单次定位）。
+- `PIMAX_ROOMMAP_DRIFT_INTERVAL_S`：默认 `30` 秒（限制 5–300 秒）；会话内重新识别房间并校正慢漂移的间隔。
 
 需要覆盖路径时，在 Envision 的环境变量里写**绝对路径**（这些值不会做 shell 展开，`~` 不会变成主目录）。例如使用包安装时通常无需设置 `PIMAX_ROOMMAP_BIN`，因为 `PATH` 已能找到 `/usr/bin/p3c-roommap`。自动钩子读取所选 profile 的有效环境（profile 覆盖全局偏好）；Environment 页的手动按钮和地图摘要目前只读取全局偏好。
 
@@ -56,7 +58,7 @@ strings "$(command -v monado-service)" | grep -E 'PIMAX_ANCHOR|PIMAX_ROOMMAP_FRA
    - 不要只站着转，也不要跑太快。
 5. 60 秒后地图保存，然后自动 `live-apply` 应用偏移。
 
-之后每次启动只做 `live-apply`，通常几秒内完成。
+之后每次启动先做一次 `live-apply`，通常几秒内完成。默认还会在会话中按间隔重新识别房间并平滑消除缓慢的世界漂移（见下文“会话内防漂移”）。
 
 ## 手动建图（可选）
 
@@ -100,9 +102,20 @@ time_ns,px,py,pz,qx,qy,qz,qw
 2. 等 `calibration.json` 出现（最多 5 秒）。
 3. 需要时先自动建图；随后每 2 秒重试 `p3c-roommap live-apply --map ... --calib ... --apply`（从钩子启动起总计 300 秒预算）。
 4. 成功时写 `$XDG_RUNTIME_DIR/pimax-anchor.offset`，Monado 应用到头部、手柄和 gaze。
+5. 默认开启会话内防漂移时，成功后再每隔 `PIMAX_ROOMMAP_DRIFT_INTERVAL_S`（默认 30 秒）运行一次 `live-apply --apply --seconds 2 --min-frames 3 --min-correction-cm 3 --min-correction-deg 0.5 --max-correction-cm 300 --max-correction-deg 45`，直到 `monado-service` 退出。
 
-钩子会在 Monado 运行期间持续重试 `live-apply`，最多 5 分钟预算：服务刚起来时通常还没戴头显，
+首次定位阶段钩子会在 Monado 运行期间持续重试 `live-apply`，最多 5 分钟预算：服务刚起来时通常还没戴头显，
 前几次只能看到桌面/天花板，失败是正常的；戴上头显、看向房间后，下一次尝试就会成功。
+
+## 会话内防漂移
+
+Basalt/SLAM 只有视觉惯性相对定位，长会话里世界帧会缓慢累积平移/偏航漂移；启动时的 `pimax-anchor.offset` 只应用一次，之后的漂移不会被约束。开启 `PIMAX_ROOMMAP_DRIFT_FIX`（默认开启）后：
+
+- 首次定位成功后，钩子每个间隔在后台（`nice -n 10`）重新匹配已保存房间地图。候选偏移相对当前偏移在当前头部位置的平移差和偏航差都低于 `3 cm / 0.5°` 时跳过；超过 `300 cm / 45°` 视为错误匹配并拒绝写入；中间范围写回偏移。
+- 漂移校正写出的偏移带可选行 `smooth 1`。Monado 的 `Anchor` 会把旧偏移到新偏移的过渡限制在 `0.15 m/s`、`6°/s` 且至少 `0.5 s`，对头部、双手柄和 gaze 同步平滑应用，不产生瞬移。旧的三行偏移文件（无 `smooth 1`）和启动/手动重定位仍即时生效。
+- 钩子日志记录 `live: drift correction ...`、跳过的 `live: drift skip ...`（限速记录）和失败原因；失败或用户正在快速运动导致帧不一致时不会写文件，下一轮重试。
+
+**GUI**：Envision → **环境 → 房间与追踪** 新增 **使用中持续校正世界漂移** 开关、**漂移校正间隔（秒）** 和 **上次漂移校正** 状态行，后者显示本会话最近一次自动校正量。更改在下次启动时生效。
 
 ## 排查钩子
 
@@ -123,6 +136,7 @@ cat "$XDG_RUNTIME_DIR/p3c-roommap-hook.log"
 6. 只有 `attempt ...` + `FAIL: attempt N exit=... stdout=... stderr=...` → 帧/PnP/一致性不达标，
    看 stderr 里的 `reloc:` 统计。
 7. `OK: live: ...` 但世界没对齐 → offset 已写，问题在 Monado 侧读取（pid/路径）。
+8. 只有启动时一条 `OK: ...`、之后没有 `following room drift ...` → `PIMAX_ROOMMAP_DRIFT_FIX=0` 或旧钩子；出现 `drift follower stopped` 表示 `monado-service` 已退出/更换 pid。
 
 同样的行也会进 Envision 的 tracing 日志 `~/.cache/envision/logs/log.<日期>` 和 stderr。
 
@@ -205,6 +219,17 @@ p3c-roommap setup clear --map ~/.local/share/pimax-roommap/room
 
 `live-apply` 现在会连续轮询两个 ring，默认采集 `--seconds 6` 秒，而不是只读一次 8 槽快照；
 拿到 `--min-frames 3` 帧一致、且时间跨度至少 0.5 秒就提前结束。
+
+手动测试漂移刷新（不加 `--apply` 时只打印候选偏移，不写文件）：
+
+```bash
+p3c-roommap live-apply \
+  --map ~/.local/share/pimax-roommap/room \
+  --calib "$XDG_RUNTIME_DIR/pimax-p3c/calibration.json" \
+  --seconds 2 --min-frames 3 \
+  --min-correction-cm 3 --min-correction-deg 0.5 \
+  --max-correction-cm 300 --max-correction-deg 45
+```
 
 ## 查看和导出
 

@@ -1,0 +1,297 @@
+diff --git a/src/ui/app.rs b/src/ui/app.rs
+--- a/src/ui/app.rs
++++ b/src/ui/app.rs
+@@ -250,6 +250,8 @@
+                 "PIMAX_ROOMMAP_CALIB",
+                 "PIMAX_ROOMMAP_BUILD",
+                 "PIMAX_ROOMMAP_FRAMES",
++                "PIMAX_ROOMMAP_DRIFT_FIX",
++                "PIMAX_ROOMMAP_DRIFT_INTERVAL_S",
+                 "PIMAX_ANCHOR",
+             ] {
+                 log.note(format!(
+@@ -270,6 +272,15 @@
+             let roommap_on = env.get("PIMAX_ROOMMAP").map(|v| !is_falsy(v)).unwrap_or(true);
+             let anchor_off = env.get("PIMAX_ANCHOR").is_some_and(|v| !v.is_empty() && is_falsy(v));
+             let frames_off = env.get("PIMAX_ROOMMAP_FRAMES").is_some_and(|v| !v.is_empty() && is_falsy(v));
++            let drift_fix = env
++                .get("PIMAX_ROOMMAP_DRIFT_FIX")
++                .map(|v| !is_falsy(v))
++                .unwrap_or(true);
++            let drift_interval_s = env
++                .get("PIMAX_ROOMMAP_DRIFT_INTERVAL_S")
++                .and_then(|v| v.trim().parse::<u64>().ok())
++                .unwrap_or(30)
++                .clamp(5, 300);
+             if !roommap_on || anchor_off || frames_off {
+                 log.note("disabled by configuration");
+                 return;
+@@ -461,6 +472,7 @@
+             // frames for a few seconds, so a busy desk view just fails and the next try runs.
+             let budget = Duration::from_secs(300);
+             let mut attempt = 0u32;
++            let mut initial_applied = false;
+             while log.start.elapsed() < budget {
+                 attempt += 1;
+                 // Monado gone? Then there is nothing to apply to.
+@@ -480,7 +492,8 @@
+                 {
+                     Ok(out) if out.status.success() => {
+                         log.note(format!("OK: {}", clip(&out.stdout)));
+-                        return;
++                        initial_applied = true;
++                        break;
+                     }
+                     Ok(out) => log.note(format!(
+                         "FAIL: attempt {attempt} exit={:?} stdout={} stderr={}",
+@@ -497,7 +510,85 @@
+                 };
+                 std::thread::sleep(Duration::from_secs(backoff));
+             }
+-            log.note(format!("FAIL: gave up after {attempt} attempts"));
++            if !initial_applied {
++                log.note(format!("FAIL: gave up after {attempt} attempts"));
++                return;
++            }
++            if !drift_fix {
++                log.note("periodic drift correction disabled by PIMAX_ROOMMAP_DRIFT_FIX");
++                return;
++            }
++            log.note(format!(
++                "following room drift every {drift_interval_s} s (min 3 cm / 0.5 deg, max 300 cm / 45 deg)"
++            ));
++            let service_pid = ring_pid(&head);
++            let mut last_status_log: Option<std::time::Instant> = None;
++            loop {
++                // Sleep in short slices so a stopped Monado service ends the follower promptly.
++                for _ in 0..drift_interval_s {
++                    std::thread::sleep(Duration::from_secs(1));
++                    if !pid_is_monado(service_pid) || ring_pid(&head) != service_pid {
++                        log.note("drift follower stopped: monado-service changed or exited");
++                        return;
++                    }
++                }
++                let output = roommap_cmd(&[
++                    "live-apply",
++                    "--map",
++                    &map,
++                    "--calib",
++                    &calib,
++                    "--apply",
++                    "--seconds",
++                    "2",
++                    "--min-frames",
++                    "3",
++                    "--min-correction-cm",
++                    "3",
++                    "--min-correction-deg",
++                    "0.5",
++                    "--max-correction-cm",
++                    "300",
++                    "--max-correction-deg",
++                    "45",
++                ])
++                .output();
++                match output {
++                    Ok(out) if out.status.success() => {
++                        let text = clip(&out.stdout);
++                        if text.contains("live: drift correction") {
++                            log.note(format!("OK: {text}"));
++                            last_status_log = Some(std::time::Instant::now());
++                        } else if last_status_log
++                            .map_or(true, |t| t.elapsed() >= Duration::from_secs(300))
++                        {
++                            log.note(format!("drift check: {text}"));
++                            last_status_log = Some(std::time::Instant::now());
++                        }
++                    }
++                    Ok(out) => {
++                        if last_status_log
++                            .map_or(true, |t| t.elapsed() >= Duration::from_secs(300))
++                        {
++                            log.note(format!(
++                                "FAIL: drift check exit={:?} stdout={} stderr={}",
++                                out.status.code(),
++                                clip(&out.stdout),
++                                clip(&out.stderr)
++                            ));
++                            last_status_log = Some(std::time::Instant::now());
++                        }
++                    }
++                    Err(e) => {
++                        if last_status_log
++                            .map_or(true, |t| t.elapsed() >= Duration::from_secs(300))
++                        {
++                            log.note(format!("FAIL: drift check cannot run {bin}: {e}"));
++                            last_status_log = Some(std::time::Instant::now());
++                        }
++                    }
++                }
++            }
+         });
+     }
+ 
+diff --git a/src/ui/pimax_common.rs b/src/ui/pimax_common.rs
+--- a/src/ui/pimax_common.rs
++++ b/src/ui/pimax_common.rs
+@@ -684,6 +684,8 @@
+     "PIMAX_REFRESH_HZ",
+     "PIMAX_RESTART_AT",
+     "PIMAX_ROOMMAP",
++    "PIMAX_ROOMMAP_DRIFT_FIX",
++    "PIMAX_ROOMMAP_DRIFT_INTERVAL_S",
+     "PIMAX_SLAM",
+     "PIMAX_STICK_DEADZONE",
+     "PIMAX_UPSCALE",
+diff --git a/src/ui/pimax_pages.rs b/src/ui/pimax_pages.rs
+--- a/src/ui/pimax_pages.rs
++++ b/src/ui/pimax_pages.rs
+@@ -1800,6 +1800,23 @@
+     (true, subtitle)
+ }
+ 
++fn parse_roommap_drift_summary(log: &str) -> Option<String> {
++    let rest = log.lines().rev().find_map(|line| {
++        line.split_once("live: drift correction")
++            .map(|(_, rest)| rest.trim())
++    })?;
++    let value = rest.split(" (smooth)").next().unwrap_or(rest).trim();
++    Some(value.to_string())
++}
++
++fn read_roommap_drift_summary() -> String {
++    std::fs::read_to_string(roommap_hook_log_path())
++        .ok()
++        .and_then(|log| parse_roommap_drift_summary(&log))
++        .map(|value| gettext("Last: {value}").replace("{value}", &value))
++        .unwrap_or_else(|| gettext("None yet"))
++}
++
+ fn read_roomsetup_summary(dir: &std::path::Path) -> (bool, String) {
+     let path = dir.join("room-setup.toml");
+     let Ok(text) = std::fs::read_to_string(&path) else {
+@@ -1911,6 +1928,7 @@
+     roommap_controls_row: adw::ActionRow,
+     roommap_relocalize_btn: gtk::Button,
+     roommap_spinner: gtk::Spinner,
++    roommap_drift_label: gtk::Label,
+ }
+ 
+ impl SimpleComponent for EnvironmentPage {
+@@ -2018,6 +2036,34 @@
+         });
+         roommap_row.add_suffix(&roommap_btn);
+         room_group.add(&roommap_row);
++        let drift_row = with_tooltip(
++            ctx.bool_row(
++                "PIMAX_ROOMMAP_DRIFT_FIX",
++                &gettext("Correct world drift during use"),
++                &gettext("Periodically recognize the saved room again and smoothly remove slow world drift"),
++                true,
++            ),
++            &gettext("While VR is running, re-checks the saved room map and smoothly corrects slow translation/yaw drift of the virtual world. Requires the saved room map; changes take effect on next start."),
++        );
++        room_group.add(&drift_row);
++        room_group.add(&with_tooltip(
++            ctx.num_row(
++                "PIMAX_ROOMMAP_DRIFT_INTERVAL_S",
++                &gettext("Drift correction interval (s)"),
++                &gettext("How often to re-check the room map while VR is running (5\u{2013}300 s, default 30)"),
++                30.0,
++                5.0,
++                300.0,
++                5.0,
++            ),
++            &gettext("Lower values react to drift sooner but run room relocalization more often; 30 s is a good balance. Changes take effect on next start."),
++        ));
++        let (roommap_drift_row, roommap_drift_label) =
++            info_row(&gettext("Last drift correction"));
++        roommap_drift_row.set_tooltip_text(Some(&gettext(
++            "Latest automatic correction recorded by the room-map hook in this VR session.",
++        )));
++        room_group.add(&roommap_drift_row);
+         let (has_setup, setup_sub) =
+             read_roomsetup_summary(&configured_roommap_dir(|key| ctx.get(key)));
+         let setup_row = with_tooltip(
+@@ -2167,6 +2213,7 @@
+                 roommap_controls_row,
+                 roommap_relocalize_btn,
+                 roommap_spinner,
++                roommap_drift_label,
+             },
+         }
+     }
+@@ -2366,6 +2413,13 @@
+         let (has_map, roommap_sub) =
+             read_roommap_summary(&configured_roommap_dir(|key| self.ctx.get(key)));
+         w.roommap_row.set_subtitle(&roommap_sub);
++        w.roommap_drift_label.set_label(
++            &if self.ctx.bool_var("PIMAX_ROOMMAP_DRIFT_FIX", true) {
++                read_roommap_drift_summary()
++            } else {
++                gettext("Disabled")
++            },
++        );
+         w.roommap_btn
+             .set_sensitive(has_map && !self.setup_running && !self.roommap_running);
+         let (has_setup, setup_sub) =
+@@ -2816,6 +2870,19 @@
+     }
+ 
+     #[test]
++    fn drift_summary_reads_the_last_correction_line() {
++        let log = "+ 1.00s OK: live: 4/45 frames\n+ 31.00s drift check: live: drift skip 0.40 cm / 0.05 deg\n+ 61.00s OK: live: drift correction 1.25 cm / 0.14 deg (smooth), 5/45 frames\n";
++        assert_eq!(parse_roommap_drift_summary(log).as_deref(), Some("1.25 cm / 0.14 deg"));
++        assert_eq!(parse_roommap_drift_summary("+ 1.00s OK: live: 4/45 frames\n"), None);
++    }
++
++    #[test]
++    fn drift_settings_are_pimax_managed() {
++        assert!(crate::ui::pimax_common::is_managed_key("PIMAX_ROOMMAP_DRIFT_FIX"));
++        assert!(crate::ui::pimax_common::is_managed_key("PIMAX_ROOMMAP_DRIFT_INTERVAL_S"));
++    }
++
++    #[test]
+     fn gtk_rows_emit_actions_and_preserve_experimental_options() {
+         adw::init().expect("failed to initialize libadwaita");
+         let (sender, receiver) = relm4::channel();
+diff --git a/po/zh_CN.po b/po/zh_CN.po
+--- a/po/zh_CN.po
++++ b/po/zh_CN.po
+@@ -4001,3 +4001,36 @@
+ #, rust-format
+ msgid "{name} Name..."
+ msgstr "{name}名称..."
++
++msgid "Correct world drift during use"
++msgstr "使用中持续校正世界漂移"
++
++msgid "Periodically recognize the saved room again and smoothly remove slow world drift"
++msgstr "周期性重新识别已保存的房间，并平滑消除缓慢的世界漂移"
++
++msgid "While VR is running, re-checks the saved room map and smoothly corrects slow translation/yaw drift of the virtual world. Requires the saved room map; changes take effect on next start."
++msgstr "VR 运行期间周期性重新检查已保存的房间地图，并平滑校正虚拟世界的缓慢平移/偏航漂移。需要已保存的房间地图；更改在下次启动时生效。"
++
++msgid "Drift correction interval (s)"
++msgstr "漂移校正间隔（秒）"
++
++msgid "How often to re-check the room map while VR is running (5–300 s, default 30)"
++msgstr "VR 运行期间重新检查房间地图的频率（5–300 秒，默认 30 秒）"
++
++msgid "Lower values react to drift sooner but run room relocalization more often; 30 s is a good balance. Changes take effect on next start."
++msgstr "数值越低越早响应漂移，但房间重定位更频繁；30 秒是较好的平衡。更改在下次启动时生效。"
++
++msgid "Last drift correction"
++msgstr "上次漂移校正"
++
++msgid "Latest automatic correction recorded by the room-map hook in this VR session."
++msgstr "本次 VR 会话中房间地图钩子记录的最新自动校正。"
++
++msgid "Last: {value}"
++msgstr "上次：{value}"
++
++msgid "None yet"
++msgstr "暂无"
++
++msgid "Disabled"
++msgstr "已禁用"

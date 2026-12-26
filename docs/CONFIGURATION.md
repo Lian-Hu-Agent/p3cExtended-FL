@@ -73,6 +73,8 @@ Do **not** set `XRT_COMPOSITOR_DESIRED_MODE`.
 | `PIMAX_ROOMMAP_BUILD` | Set `0` to skip automatic 60 s room-map build when no valid map exists | `1` |
 | `PIMAX_ROOMMAP_MIN_POINTS` | Minimum triangulated 3D points required to save/keep a room map | `100` |
 | `PIMAX_ROOMMAP_WAIT` | Seconds the Envision hook waits for a live `monado-service` pid in the head ring | `120` |
+| `PIMAX_ROOMMAP_DRIFT_FIX` | Periodically re-recognize the saved room during VR and smoothly correct slow world translation/yaw drift (`1` / `0`). Exposed in Envision → Environment → Room & Tracking. | `1` |
+| `PIMAX_ROOMMAP_DRIFT_INTERVAL_S` | Seconds between session drift checks while Monado runs (clamped 5–300). Exposed in Envision → Environment → Room & Tracking. | `30` |
 | `PIMAX_ROOMMAP_BIN`, `_MAP`, `_CALIB` | Override `p3c-roommap` binary, map directory, or `calibration.json` path | Auto-resolved: `~/.local/bin/p3c-roommap` or `PATH`; `${XDG_DATA_HOME:-~/.local/share}/pimax-roommap/room`; `$XDG_RUNTIME_DIR/pimax-p3c/calibration.json` |
 | `PIMAX_ROOMMAP_WIDTH`, `_DEPTH` | Envision Floor & room center Capture explicit play-area size; both must be set together, or both `0` for automatic detection. Passed as `--width` / `--depth` | `0` (automatic) |
 | `PIMAX_SLAM` | Inside-out Basalt SLAM (`1` / `0`; auto-disabled with Lighthouse faceplate) | `1` |

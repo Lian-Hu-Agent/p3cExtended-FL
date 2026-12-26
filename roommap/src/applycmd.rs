@@ -145,11 +145,72 @@ pub fn validate_pose(pose: &Pose) -> Result<(), String> {
 
 /// The text of an offset file for Monado pid `pid`.
 pub fn offset_text(pose: &Pose, pid: u32) -> String {
+    offset_text_smooth(pose, pid, false)
+}
+
+/// The text of an offset file; with `smooth`, Monado blends from the previous offset instead of snapping.
+pub fn offset_text_smooth(pose: &Pose, pid: u32, smooth: bool) -> String {
     let q = quat_of(&pose.r);
-    format!(
+    let mut text = format!(
         "pimax-anchor-offset 1\npid {pid}\npose {} {} {} {} {} {} {}\n",
         pose.t[0], pose.t[1], pose.t[2], q[0], q[1], q[2], q[3]
-    )
+    );
+    if smooth {
+        text.push_str("smooth 1\n");
+    }
+    text
+}
+
+/// A parsed offset file.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ParsedOffset {
+    pub pose: Pose,
+    pub smooth: bool,
+}
+
+/// Parse `pimax-anchor.offset` for Monado pid `me`; unknown or invalid content is ignored.
+pub fn parse_offset_text(text: &str, me: u32) -> Option<ParsedOffset> {
+    let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
+    if lines.next()? != "pimax-anchor-offset 1" {
+        return None;
+    }
+    let pid: u32 = lines.next()?.strip_prefix("pid ")?.trim().parse().ok()?;
+    if pid != me {
+        return None;
+    }
+    let values: Vec<f64> = lines
+        .next()?
+        .strip_prefix("pose ")?
+        .split_whitespace()
+        .map(|value| value.parse().ok())
+        .collect::<Option<_>>()?;
+    if values.len() != 7 || !values.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let q = [values[3], values[4], values[5], values[6]];
+    let n2: f64 = q.iter().map(|v| v * v).sum();
+    if !(1e-6..=1e6).contains(&n2) {
+        return None;
+    }
+    let pose = Pose {
+        r: mat_of(q),
+        t: [values[0], values[1], values[2]],
+    };
+    validate_pose(&pose).ok()?;
+    let smooth = match lines.next() {
+        None => false,
+        Some("smooth 1") => true,
+        Some(_) => return None,
+    };
+    if lines.next().is_some() {
+        return None;
+    }
+    Some(ParsedOffset { pose, smooth })
+}
+
+/// Read and parse the current offset file; missing or malformed files produce `None`.
+pub fn read_offset_text(path: &std::path::Path, me: u32) -> Option<ParsedOffset> {
+    parse_offset_text(&std::fs::read_to_string(path).ok()?, me)
 }
 
 /// Default offset destination.
@@ -221,5 +282,31 @@ mod tests {
         };
         assert!(validate_pose(&p).is_err());
         assert!(write_offset(&p, 123).is_err());
+    }
+
+    #[test]
+    fn offset_text_round_trips_and_smooth_is_optional() {
+        let p = Pose {
+            r: mat_of(qyaw(0.75)),
+            t: [0.25, -1.5, 2.0],
+        };
+        let close = |a: &Pose, b: &Pose| {
+            a.t.iter().zip(b.t).all(|(x, y)| (x - y).abs() < 1e-9)
+                && a.r
+                    .iter()
+                    .flatten()
+                    .zip(b.r.iter().flatten())
+                    .all(|(x, y)| (x - y).abs() < 1e-9)
+        };
+        let plain = parse_offset_text(&offset_text(&p, 123), 123).unwrap();
+        assert!(close(&plain.pose, &p));
+        assert!(!plain.smooth);
+        let smooth = parse_offset_text(&offset_text_smooth(&p, 123, true), 123).unwrap();
+        assert!(close(&smooth.pose, &p));
+        assert!(smooth.smooth);
+        assert!(parse_offset_text(&offset_text(&p, 123), 124).is_none());
+        assert!(parse_offset_text(&offset_text_smooth(&p, 123, true), 124).is_none());
+        assert!(parse_offset_text("pimax-anchor-offset 1\npid 123\npose 1 2 3 0 0 0 0\n", 123).is_none());
+        assert!(parse_offset_text("pimax-anchor-offset 1\npid 123\npose 1 2 3 0 0 0 1\nsmooth maybe\n", 123).is_none());
     }
 }

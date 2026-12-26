@@ -24,7 +24,7 @@ The Monado series is consolidated into seven net-change patches (`0001`–`0007`
 applied in filename order on top of Monado commit
 `61fda93d0408b34dc9f756e9c280c582858d9ba8`. This replaces the former 54-patch
 `0001`–`0054` series without changing the final source tree, tests or defaults.
-The later `0008` patch applies on top of `0001`–`0007`.
+The later `0008` and `0009` patches apply in order on top of `0001`–`0007`.
 The feature notes and tunables below retain their former feature-era patch
 numbers; use this table for the current files.
 
@@ -38,13 +38,14 @@ numbers; use this table for the current files.
 | `0006-pimax-p3c-driver-and-output.patch` | Pimax P3C driver capture and runtime, including haptics and calibrated grip, camera/exposure/IR frame tap, blob/raw-peak threshold, calibrated controller IMU, controller status-session recovery, delayed-HMD clock report handling, reset pose hold, output pose/jump guards and diagnostics/tracing, rate-limited corrections, master-switch Rust controls and bounded relation-history queries/tracked-bit handling. |
 | `0007-constellation-tests-and-replay.patch` | Constellation recovery, few-point, multiview, raw-peak, temporal-hypothesis and deterministic replay coverage, clock and inertial-calibration test suites, and `tests/CMakeLists.txt` wiring. |
 | `0008-constellation-reacquisition-latency.patch` | Re-acquisition latency: unresolved pending jump confirmation becomes eligible for the existing stuck rescue after `ESCAPE_STUCK_S`; re-acquiring pending comparisons use the configured fast-hand speed/rate limits with a 50 ms/capped allowance; and a high-quality (≥6 matched blobs, RMS ≤1.5 px, within arm's reach) full pose confirmed over independent exposures after a prior-less gap of at least `ESCAPE_STUCK_S` can bypass the stale orientation-fallback residual and no-prior 90° ceiling. Fused-prior rules (including untrusted/timeout-inflated priors) and all anti-steal, cross-model, cross-camera and head-hard-limit guards remain in force; no new environment variable. |
+| `0009-anchor-smooth-drift-rebase.patch` | Room-anchor smooth rebase: parse an optional `smooth 1` line in `pimax-anchor.offset`; blend a marked update from the visible previous offset to the new target at ≤0.15 m/s and ≤6°/s (minimum 0.5 s) with shortest-path slerp and mid-blend retargeting for head, controllers and gaze; keep startup/manual/legacy files immediate and keep recording raw pre-offset head poses for the next room relocalization. Add Rust parsing/blend/retarget tests. |
 
 The complete `0001`–`0007` series applies in order to clean exports of the pin above;
 its final tree (`852fe54a30759d3826c7b0957284a7b68d2c2892`) is byte-identical to the
 former `0001`–`0054` chain. This consolidation changed only patch packaging and
 documentation, not source code, tests, defaults or environment variables. Per-feature
 verification history, hashes and replay evidence remain in `记录.md`,
-`追踪测试结果.md` and the historical notes below. The Envision `0001`–`0003` and
+`追踪测试结果.md` and the historical notes below. The Envision `0001`–`0004` and
 Basalt `0001` series are unchanged.
 
 ## Feature notes
@@ -157,12 +158,13 @@ old numbers.
 | `0001` | Consolidated UI, environment and localization base: effective-environment precedence (selected profile > global preferences > inherited session) with profile-shadowing warnings, managed experimental-key registration/audit, and the application-wide Simplified Chinese catalog including the remaining Pimax, optical-flow, VRS and room-setup strings (814 translated messages). The Lab menu is not present; driver defaults, saved values and start-up audits remain. |
 | `0002` | Adapt upstream's `Floor & room center` Capture to the configured binary/map/calibration paths, keep a local Relocalize action (`live-apply --apply`) in Environment → Room & Tracking through JobWorker with progress/results and duplicate-run protection, and add optional play-area width/depth inputs beside the Capture passed as `--width`/`--depth`. Both zero preserves automatic detection; positive 0.3–50 m values must be supplied together. Includes command/GTK regressions and Chinese translations. |
 | `0003` | Add “实验性追踪优化” below Controllers → Settings → Controller tracker. The default-on switch writes `CONSTELLATION_EXPERIMENTAL_OPTIMIZATIONS=0` when disabled and removes the override when re-enabled. It controls only independent default-on experiments through Monado `0028`; Pimax Extended-managed options remain under Controller tracker. Default-off experiments, individual values and the tracker profile stay independent. The same-thread GTK regression covers both switch transitions, value/profile preservation and the existing room-map action; managed-key registration and Simplified Chinese translations are included. |
+| `0004` | Session drift follower and GUI: after the startup room-map `live-apply` succeeds, keep checking the saved map every `PIMAX_ROOMMAP_DRIFT_INTERVAL_S` (default 30 s, 5–300) with `--seconds 2 --min-frames 3 --min-correction-cm 3 --min-correction-deg 0.5 --max-correction-cm 300 --max-correction-deg 45` until Monado exits; `PIMAX_ROOMMAP_DRIFT_FIX=0` disables it. Environment → Room & Tracking gains **Correct world drift during use**, **Drift correction interval (s)** and a **Last drift correction** status row, with managed-key registration, hook-log summary parsing, throttled failure logs and Simplified Chinese translations. |
 
-The final `0001–0003` series applies patch by patch on the pin above. Direct
-`cargo test --offline` passes 35/35 on the final tree, and the changed files match
+The final `0001–0004` series applies patch by patch on the pin above. Direct
+`cargo test --offline` passes 37/37 on the final tree, and the changed files match
 the independently applied chain byte-for-byte. `msgfmt --check` passes with the
-translations. The consolidation reproduces the previous `0001–0014` final tree
-byte-for-byte; the Meson release build was not rerun for it.
+translations. `0001–0003` reproduce the previous consolidated tree byte-for-byte;
+`0004` adds the live drift follower and GUI.
 
 ### Slow path
 

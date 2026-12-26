@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 fn usage() -> ! {
     eprintln!(
-        "usage:\n  p3c-roommap build --frames DIR --tracking CSV --calib JSON --out DIR [--min-dist M] [--min-angle DEG]\n  p3c-roommap relocalize --frames DIR --tracking CSV --calib JSON --map DIR --out FILE\n  p3c-roommap apply --result FILE [--pid N] [--dry-run]\n  p3c-roommap stage-bounds --width W --depth D [--pid N] [--file PATH]\n  p3c-roommap setup capture --map DIR --calib JSON [--apply] [--floor Y] [--width W --depth D] [--seconds 20] [--min-frames 3] [--stand-seconds 5]\n  p3c-roommap setup show|clear --map DIR\n  p3c-roommap live-apply --map DIR --calib JSON [--frames shm:PATH] [--ring PATH] [--apply] [--pid N] [--seconds 6] [--min-frames 3]\n  p3c-roommap live-build --out DIR --calib JSON [--seconds 60] [--min-points 100]\n  p3c-roommap migrate --map DIR --calib JSON\n  p3c-roommap info <map.bin|dir>\n  p3c-roommap export <map.bin|dir> [out.json]"
+        "usage:\n  p3c-roommap build --frames DIR --tracking CSV --calib JSON --out DIR [--min-dist M] [--min-angle DEG]\n  p3c-roommap relocalize --frames DIR --tracking CSV --calib JSON --map DIR --out FILE\n  p3c-roommap apply --result FILE [--pid N] [--dry-run]\n  p3c-roommap stage-bounds --width W --depth D [--pid N] [--file PATH]\n  p3c-roommap setup capture --map DIR --calib JSON [--apply] [--floor Y] [--width W --depth D] [--seconds 20] [--min-frames 3] [--stand-seconds 5]\n  p3c-roommap setup show|clear --map DIR\n  p3c-roommap live-apply --map DIR --calib JSON [--frames shm:PATH] [--ring PATH] [--apply] [--pid N] [--seconds 6] [--min-frames 3] [--min-correction-cm CM --min-correction-deg DEG] [--max-correction-cm CM] [--max-correction-deg DEG]\n  p3c-roommap live-build --out DIR --calib JSON [--seconds 60] [--min-points 100]\n  p3c-roommap migrate --map DIR --calib JSON\n  p3c-roommap info <map.bin|dir>\n  p3c-roommap export <map.bin|dir> [out.json]"
     );
     std::process::exit(2);
 }
@@ -98,6 +98,21 @@ fn finite(f: &Parsed, key: &str, default: Option<f64>) -> Result<f64, String> {
         return Err(format!("--{key} must be finite"));
     }
     Ok(value)
+}
+
+fn optional_finite(f: &Parsed, key: &str) -> Result<Option<f64>, String> {
+    f.flags
+        .get(key)
+        .map(|v| {
+            let value = v
+                .parse::<f64>()
+                .map_err(|e| format!("--{key}: invalid number: {e}"))?;
+            if !value.is_finite() {
+                return Err(format!("--{key} must be finite"));
+            }
+            Ok(value)
+        })
+        .transpose()
 }
 
 fn integer(f: &Parsed, key: &str, default: Option<usize>) -> Result<usize, String> {
@@ -349,10 +364,31 @@ fn run(args: &[String]) -> Result<(), String> {
                     "seconds",
                     "min-frames",
                     "pid",
+                    "min-correction-cm",
+                    "min-correction-deg",
+                    "max-correction-cm",
+                    "max-correction-deg",
                 ],
                 &["apply"],
                 0..=0,
             )?;
+            let min_correction_cm = optional_finite(&f, "min-correction-cm")?;
+            let min_correction_deg = optional_finite(&f, "min-correction-deg")?;
+            for (value, key) in [(min_correction_cm, "min-correction-cm"), (min_correction_deg, "min-correction-deg")] {
+                if let Some(value) = value {
+                    ranged(value, key, 0.0, 100000.0, true)?;
+                }
+            }
+            let max_correction_cm = finite(&f, "max-correction-cm", Some(300.0))?;
+            let max_correction_deg = finite(&f, "max-correction-deg", Some(45.0))?;
+            ranged(max_correction_cm, "max-correction-cm", 0.0, 100000.0, false)?;
+            ranged(max_correction_deg, "max-correction-deg", 0.0, 180.0, false)?;
+            if min_correction_cm.is_some_and(|v| v > max_correction_cm) {
+                return Err("--min-correction-cm cannot exceed --max-correction-cm".into());
+            }
+            if min_correction_deg.is_some_and(|v| v > max_correction_deg) {
+                return Err("--min-correction-deg cannot exceed --max-correction-deg".into());
+            }
             livecmd::run(&livecmd::Args {
                 map: PathBuf::from(req(&f, "map")?),
                 calib: PathBuf::from(req(&f, "calib")?),
@@ -368,6 +404,10 @@ fn run(args: &[String]) -> Result<(), String> {
                 )?,
                 min_frames: integer(&f, "min-frames", Some(3))?,
                 pid: pid(&f)?,
+                min_correction_cm,
+                min_correction_deg,
+                max_correction_cm,
+                max_correction_deg,
             })
         }
         "migrate" => {

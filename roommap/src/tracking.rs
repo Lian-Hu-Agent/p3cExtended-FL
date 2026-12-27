@@ -24,12 +24,60 @@ pub struct Sample {
 }
 
 /// One frame and the tracker sample associated with it.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct FrameSample<'a> {
     /// Camera frame.
     pub frame: &'a Frame,
-    /// Tracker sample at (or nearest to) the frame timestamp.
-    pub sample: &'a Sample,
+    /// Tracker pose interpolated at the frame timestamp (or the nearest sample at the ends).
+    pub sample: Sample,
+}
+
+fn slerp(qa: [f64; 4], qb: [f64; 4], t: f64) -> [f64; 4] {
+    let mut b = qb;
+    let dot = qa[0] * b[0] + qa[1] * b[1] + qa[2] * b[2] + qa[3] * b[3];
+    if dot < 0.0 {
+        for v in &mut b {
+            *v = -*v;
+        }
+    }
+    let dot = (qa[0] * b[0] + qa[1] * b[1] + qa[2] * b[2] + qa[3] * b[3]).clamp(-1.0, 1.0);
+    let (wa, wb) = if dot > 0.9995 {
+        (1.0 - t, t)
+    } else {
+        let theta = dot.acos();
+        let s = theta.sin();
+        (((1.0 - t) * theta).sin() / s, (t * theta).sin() / s)
+    };
+    let q = [
+        wa * qa[0] + wb * b[0],
+        wa * qa[1] + wb * b[1],
+        wa * qa[2] + wb * b[2],
+        wa * qa[3] + wb * b[3],
+    ];
+    let n = q.iter().map(|v| v * v).sum::<f64>().sqrt();
+    [q[0] / n, q[1] / n, q[2] / n, q[3] / n]
+}
+
+fn interpolate(a: &Sample, b: &Sample, ts: i64) -> Option<Sample> {
+    if b.ts_ns <= a.ts_ns || ts < a.ts_ns || ts > b.ts_ns {
+        return None;
+    }
+    let t = (ts - a.ts_ns) as f64 / (b.ts_ns - a.ts_ns) as f64;
+    let qa = crate::quat::quat_of(&a.pose.r);
+    let qb = crate::quat::quat_of(&b.pose.r);
+    let q = slerp(qa, qb, t);
+    let p = [
+        a.pose.t[0] + (b.pose.t[0] - a.pose.t[0]) * t,
+        a.pose.t[1] + (b.pose.t[1] - a.pose.t[1]) * t,
+        a.pose.t[2] + (b.pose.t[2] - a.pose.t[2]) * t,
+    ];
+    Some(Sample {
+        ts_ns: ts,
+        pose: Pose {
+            r: crate::quat::mat_of(q),
+            t: p,
+        },
+    })
 }
 
 fn quat_to_mat(q: [f64; 4]) -> Option<crate::geom::Mat3> {
@@ -304,7 +352,10 @@ pub fn associate_frames<'a>(
         return Ok(frames
             .iter()
             .zip(samples)
-            .map(|(frame, sample)| FrameSample { frame, sample })
+            .map(|(frame, sample)| FrameSample {
+                frame,
+                sample: sample.clone(),
+            })
             .collect());
     }
     if timestamped != frames.len() {
@@ -336,9 +387,21 @@ pub fn associate_frames<'a>(
             }
         }
         if nearest_diff <= SHM_TIMESTAMP_TOLERANCE_NS {
+            let prev = insertion.checked_sub(1).and_then(|i| samples.get(i));
+            let next = samples.get(insertion);
+            let interpolated = match (prev, next) {
+                (Some(a), Some(b)) if b.ts_ns.saturating_sub(a.ts_ns) <= 100_000_000 => {
+                    interpolate(a, b, ts)
+                }
+                _ => None,
+            };
             out.push(FrameSample {
                 frame,
-                sample: nearest.expect("a finite nearest difference has a sample"),
+                sample: interpolated.unwrap_or_else(|| {
+                    nearest
+                        .expect("a finite nearest difference has a sample")
+                        .clone()
+                }),
             });
         }
     }
@@ -444,6 +507,7 @@ mod tests {
         Frame {
             index,
             ts_ns,
+            slam_pose: None,
             images: vec![Grey {
                 w: 1,
                 h: 1,
@@ -460,7 +524,7 @@ mod tests {
     }
 
     #[test]
-    fn shm_frames_use_nearest_timestamp_and_skip_unmatched() {
+    fn shm_frames_use_interpolated_timestamp_and_skip_unmatched() {
         let frames = vec![
             frame(0, Some(10_000_000)),
             frame(1, Some(30_000_000)),
@@ -470,9 +534,32 @@ mod tests {
         let associated = associate_frames(&frames, &samples).unwrap();
         assert_eq!(associated.len(), 2);
         assert_eq!(associated[0].frame.index, 0);
-        assert_eq!(associated[0].sample.ts_ns, 0);
+        assert_eq!(associated[0].sample.ts_ns, 10_000_000);
         assert_eq!(associated[1].frame.index, 1);
-        assert_eq!(associated[1].sample.ts_ns, 32_000_000);
+        assert_eq!(associated[1].sample.ts_ns, 30_000_000);
+    }
+
+    #[test]
+    fn interpolation_blends_translation_and_rotation() {
+        let yaw = |a: f64| crate::quat::mat_of(crate::quat::qyaw(a));
+        let a = Sample {
+            ts_ns: 0,
+            pose: Pose {
+                r: yaw(0.0),
+                t: [0.0, 0.0, 0.0],
+            },
+        };
+        let b = Sample {
+            ts_ns: 40_000_000,
+            pose: Pose {
+                r: yaw(0.4),
+                t: [0.4, 0.0, 0.0],
+            },
+        };
+        let mid = interpolate(&a, &b, 20_000_000).unwrap();
+        assert!((mid.pose.t[0] - 0.2).abs() < 1e-12);
+        let yaw = crate::quat::yaw_of(crate::quat::quat_of(&mid.pose.r));
+        assert!((yaw - 0.2).abs() < 1e-9, "{yaw}");
     }
 
     #[test]

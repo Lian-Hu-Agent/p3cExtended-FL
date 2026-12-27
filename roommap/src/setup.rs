@@ -580,6 +580,7 @@ mod tests {
                 points.push(crate::map::MapPoint {
                     p: [x, y, z],
                     desc: [0u8; 32],
+                    landmark: n + 1,
                 });
                 n += 1;
             }
@@ -591,6 +592,7 @@ mod tests {
                 points.push(crate::map::MapPoint {
                     p: [x, 0.75, z],
                     desc: [0u8; 32],
+                    landmark: n + 1,
                 });
                 n += 1;
             }
@@ -668,7 +670,11 @@ mod tests {
     }
 
     fn map_point(p: [f64; 3]) -> crate::map::MapPoint {
-        crate::map::MapPoint { p, desc: [0; 32] }
+        crate::map::MapPoint {
+            p,
+            desc: [0; 32],
+            landmark: 1,
+        }
     }
 
     fn keyframe(id: u32, points: Vec<crate::map::MapPoint>) -> crate::map::Keyframe {
@@ -834,6 +840,7 @@ mod tests {
                 .map(|i| crate::map::MapPoint {
                     p: [0.1, -1.0 + i as f64 * 0.1, 0.1],
                     desc: [0; 32],
+                    landmark: i as u32 + 1,
                 })
                 .collect(),
         });

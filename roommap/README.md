@@ -12,7 +12,9 @@ Ported from [omarchyvr](https://github.com/laughtt/omarchyvr) (`rust/omarchyvr-r
 - `stereo.rs` — camera rig, undistorted pinhole views, stereo triangulation.
 - `pnp.rs` — gravity-aware 4-DoF (yaw + translation) absolute pose, RANSAC.
 - `map.rs` — room map (stereo keyframes in room coordinates), file format, relocalization.
-- `livecmd.rs` — live relocalization/apply, including optional drift-refresh thresholds (`--min-correction-*`, `--max-correction-*`) and the `smooth 1` offset marker used by Monado for bounded blending during a session.
+- `livecmd.rs` — live relocalization/apply, including optional drift-refresh thresholds (`--min-correction-*`, `--max-correction-*`). Drift checks fit one transform jointly over the whole capture window and require a precision gate plus a verified multi-view map before writing.
+- `joint.rs` — robust multi-frame fit of one `room_from_slam` with covariance and inlier reporting.
+- `refine.rs` / `mapbuild.rs` — shared offline/live map builder: landmark association across frames, multi-view refinement and map precision metadata. Map format version 2 requires a rebuild for automatic drift correction; version 1 maps remain readable but untrusted.
 - `calib.rs` — calibration JSON -> `Rig` (native layout and Basalt's `calibration.json`).
 - `frames.rs`, `pngread.rs` — PGM/PNG frame sequence reader.
 - `tracking.rs` — tracker pose CSV.

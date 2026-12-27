@@ -18,13 +18,16 @@ use std::path::{Path, PathBuf};
 /// File magic.
 pub const MAGIC: &[u8; 4] = b"PXRM";
 /// File format version.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
+/// Version read for legacy maps; they are never trusted for automatic drift correction.
+pub const LEGACY_VERSION: u32 = 1;
 /// Largest map file accepted by [`RoomMap::load`] or [`RoomMap::decode`].
 pub const MAX_MAP_BYTES: usize = 256 * 1024 * 1024;
 const MAX_STRING_BYTES: usize = 4096;
 const MAX_CAMERAS: usize = 8;
 const MIN_KEYFRAME_BYTES: usize = 4 + 8 + 4 + 7 * 8 + 4;
-const MAP_POINT_BYTES: usize = 3 * 4 + 32;
+const MAP_POINT_BYTES: usize = 3 * 4 + 32 + 4;
+const LEGACY_MAP_POINT_BYTES: usize = 3 * 4 + 32;
 const MIN_ANCHOR_BYTES: usize = 4 + 7 * 8;
 const MAX_KEYFRAMES: usize = MAX_MAP_BYTES / MIN_KEYFRAME_BYTES;
 const MAX_POINTS_PER_KEYFRAME: usize = MAX_MAP_BYTES / MAP_POINT_BYTES;
@@ -86,6 +89,8 @@ pub struct MapPoint {
     pub p: Vec3,
     /// ORB descriptor.
     pub desc: Descriptor,
+    /// Stable landmark id shared by observations of the same physical point.
+    pub landmark: u32,
 }
 
 /// One keyframe.
@@ -115,7 +120,7 @@ pub struct Anchor {
 }
 
 /// The map of one room.
-#[derive(Clone, Debug, PartialEq, Default)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct RoomMap {
     /// Headset calibration uid the map was built with.
     pub device_uid: String,
@@ -127,7 +132,43 @@ pub struct RoomMap {
     pub keyframes: Vec<Keyframe>,
     /// Anchors.
     pub anchors: Vec<Anchor>,
+    /// Construction quality metadata used to decide whether the map may drive automatic drift
+    /// correction.  Maps built before the landmark-precision format have `verified == false`.
+    pub precision: MapPrecision,
+    /// Next landmark id handed out for points added without an assigned id.
+    next_landmark: u32,
     next_id: u32,
+}
+
+impl Default for RoomMap {
+    fn default() -> Self {
+        RoomMap {
+            device_uid: String::new(),
+            cams: Vec::new(),
+            sessions: 0,
+            keyframes: Vec::new(),
+            anchors: Vec::new(),
+            precision: MapPrecision::default(),
+            next_landmark: 1,
+            next_id: 0,
+        }
+    }
+}
+
+/// Precision metadata recorded by the map builder.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct MapPrecision {
+    /// Landmarks observed and refined in at least three views.
+    pub multi_view_landmarks: u32,
+    /// Builder completed the multi-view refinement pass and the map passed its quality checks.
+    pub verified: bool,
+}
+
+impl RoomMap {
+    /// Whether periodic drift correction is allowed to publish offsets from this map.
+    pub fn trusted_for_drift(&self) -> bool {
+        self.precision.verified && self.precision.multi_view_landmarks >= 100
+    }
 }
 
 /// Rotation of a gravity-aligned orientation without its yaw (roll/pitch only): `q = Ry(yaw_of(q)) * tilt`.
@@ -359,6 +400,18 @@ impl RoomMap {
         room_from_body: Pose,
         pts: &[StereoPoint],
     ) -> Result<u32, String> {
+        let assigned: Vec<(StereoPoint, Option<u32>)> = pts.iter().map(|p| (*p, None)).collect();
+        self.try_add_keyframe_landmarks(ts_ns, room_from_body, &assigned)
+            .map(|(id, _)| id)
+    }
+
+    /// Add a keyframe whose points may reference existing landmarks or allocate new ids.
+    pub fn try_add_keyframe_landmarks(
+        &mut self,
+        ts_ns: i64,
+        room_from_body: Pose,
+        pts: &[(StereoPoint, Option<u32>)],
+    ) -> Result<(u32, Vec<u32>), String> {
         let id = self.next_id;
         if self.keyframes.iter().any(|k| k.id == id) {
             return Err(format!("keyframe id {id} is already in use"));
@@ -367,13 +420,39 @@ impl RoomMap {
             .checked_add(1)
             .filter(|&next| next < u32::MAX)
             .ok_or("no keyframe IDs remain")?;
-        let points = pts
-            .iter()
-            .map(|s| MapPoint {
+        let mut next_landmark = self.next_landmark.max(1);
+        let mut ids = Vec::with_capacity(pts.len());
+        let mut points = Vec::with_capacity(pts.len());
+        for (s, assigned) in pts {
+            let landmark = match assigned {
+                Some(l) => {
+                    if *l == 0 || *l == u32::MAX {
+                        return Err("invalid landmark id".into());
+                    }
+                    *l
+                }
+                None => {
+                    let l = next_landmark;
+                    next_landmark = next_landmark
+                        .checked_add(1)
+                        .filter(|&v| v < u32::MAX)
+                        .ok_or("landmark ids exhausted")?;
+                    l
+                }
+            };
+            if landmark >= next_landmark {
+                next_landmark = landmark
+                    .checked_add(1)
+                    .filter(|&v| v < u32::MAX)
+                    .ok_or("landmark ids exhausted")?;
+            }
+            ids.push(landmark);
+            points.push(MapPoint {
                 p: room_from_body.apply(s.p_body),
                 desc: s.desc,
-            })
-            .collect();
+                landmark,
+            });
+        }
         self.keyframes.push(Keyframe {
             id,
             ts_ns,
@@ -382,7 +461,19 @@ impl RoomMap {
             points,
         });
         self.next_id = next;
-        Ok(id)
+        self.next_landmark = next_landmark;
+        Ok((id, ids))
+    }
+
+    /// Replace every observation position of one landmark after multi-view refinement.
+    pub fn set_landmark_position(&mut self, landmark: u32, p: Vec3) {
+        for keyframe in &mut self.keyframes {
+            for point in &mut keyframe.points {
+                if point.landmark == landmark {
+                    point.p = p;
+                }
+            }
+        }
     }
 
     /// Relocalise a frame: `query[i]` = features of rig camera i; `r_tilt` = the body's roll/pitch (from the
@@ -395,6 +486,20 @@ impl RoomMap {
         prior: Option<(Vec3, f64)>,
         p: &RelocParams,
     ) -> Option<Reloc> {
+        self.relocalize_with_corrs(query, rig, r_tilt, prior, p)
+            .map(|(reloc, _)| reloc)
+    }
+
+    /// Relocalise a frame and also return its accepted 2D-3D correspondences, for a joint
+    /// multi-frame fit.  The correspondences are the RANSAC inliers of this frame only.
+    pub fn relocalize_with_corrs(
+        &self,
+        query: &[Features],
+        rig: &Rig,
+        r_tilt: &Mat3,
+        prior: Option<(Vec3, f64)>,
+        p: &RelocParams,
+    ) -> Option<(Reloc, Vec<Corr>)> {
         let cands: Vec<&Keyframe> = self
             .keyframes
             .iter()
@@ -475,13 +580,17 @@ impl RoomMap {
         {
             return None;
         }
-        Some(Reloc {
-            room_from_body: res.pose.to_pose(r_tilt),
-            inliers: res.inliers.len(),
-            corrs: corrs.len(),
-            rms_deg: res.rms_deg,
-            keyframes: top.iter().map(|k| k.id).collect(),
-        })
+        let kept: Vec<Corr> = res.inliers.iter().map(|&i| corrs[i]).collect();
+        Some((
+            Reloc {
+                room_from_body: res.pose.to_pose(r_tilt),
+                inliers: res.inliers.len(),
+                corrs: corrs.len(),
+                rms_deg: res.rms_deg,
+                keyframes: top.iter().map(|k| k.id).collect(),
+            },
+            kept,
+        ))
     }
 
     /// Set or replace an anchor.
@@ -584,8 +693,12 @@ impl RoomMap {
                     b.extend_from_slice(&(x as f32).to_le_bytes());
                 }
                 b.extend_from_slice(&m.desc);
+                put_u32(&mut b, m.landmark);
             }
         }
+        put_u32(&mut b, self.precision.multi_view_landmarks);
+        put_u32(&mut b, self.precision.verified as u32);
+        put_u32(&mut b, self.next_landmark.max(1));
         put_u32(&mut b, self.anchors.len() as u32);
         for a in &self.anchors {
             put_str(&mut b, &a.name);
@@ -609,8 +722,10 @@ impl RoomMap {
             return Err("not a pimax room map (magic)".into());
         }
         let v = r.u32()?;
-        if v != VERSION {
-            return Err(format!("room map version {v}, this build reads {VERSION}"));
+        if v != VERSION && v != LEGACY_VERSION {
+            return Err(format!(
+                "room map version {v}, this build reads {LEGACY_VERSION} and {VERSION}"
+            ));
         }
         let mut m = RoomMap {
             device_uid: r.string()?,
@@ -646,7 +761,12 @@ impl RoomMap {
             let session = r.u32()?;
             let pose = r.pose()?;
             let np = r.u32()? as usize;
-            if np > MAX_POINTS_PER_KEYFRAME || np > r.remaining() / MAP_POINT_BYTES {
+            let point_bytes = if v == LEGACY_VERSION {
+                LEGACY_MAP_POINT_BYTES
+            } else {
+                MAP_POINT_BYTES
+            };
+            if np > MAX_POINTS_PER_KEYFRAME || np > r.remaining() / point_bytes {
                 return Err(format!("invalid point count {np} in keyframe {id}"));
             }
             let mut points = Vec::with_capacity(np.min(100_000));
@@ -656,7 +776,11 @@ impl RoomMap {
                     return Err(format!("non-finite point in keyframe {id}"));
                 }
                 let desc: Descriptor = r.take(32)?.try_into().unwrap();
-                points.push(MapPoint { p, desc });
+                let landmark = if v == LEGACY_VERSION { 0 } else { r.u32()? };
+                if landmark == u32::MAX {
+                    return Err(format!("invalid landmark id in keyframe {id}"));
+                }
+                points.push(MapPoint { p, desc, landmark });
             }
             m.keyframes.push(Keyframe {
                 id,
@@ -667,6 +791,37 @@ impl RoomMap {
             });
         }
         m.next_id = next_id_for(&m.keyframes)?;
+        if v == LEGACY_VERSION {
+            let mut next = 1u32;
+            for k in &mut m.keyframes {
+                for p in &mut k.points {
+                    p.landmark = next;
+                    next = next.checked_add(1).ok_or("too many legacy landmarks")?;
+                }
+            }
+            m.next_landmark = next;
+        } else {
+            m.precision.multi_view_landmarks = r.u32()?;
+            let verified = r.u32()?;
+            if verified > 1 {
+                return Err("invalid precision verification flag in room map".into());
+            }
+            m.precision.verified = verified == 1;
+            let next_landmark = r.u32()?;
+            if next_landmark == 0 || next_landmark == u32::MAX {
+                return Err("invalid next landmark id in room map".into());
+            }
+            let max_used = m
+                .keyframes
+                .iter()
+                .flat_map(|k| k.points.iter().map(|p| p.landmark))
+                .max()
+                .unwrap_or(0);
+            if next_landmark <= max_used {
+                return Err("next landmark id does not follow stored landmarks".into());
+            }
+            m.next_landmark = next_landmark;
+        }
         let na = r.u32()? as usize;
         if na > MAX_ANCHORS || na > r.remaining() / MIN_ANCHOR_BYTES {
             return Err(format!("invalid anchor count {na} in room map"));
@@ -731,33 +886,56 @@ impl RoomMap {
 }
 
 fn match_keyframes(query: &[Features], top: &[&Keyframe], p: &RelocParams) -> Vec<Corr> {
-    let mut best: Vec<Vec<Option<(u32, Vec3)>>> =
-        query.iter().map(|f| vec![None; f.desc.len()]).collect();
+    // One observation per landmark per query: keyframes viewing the same physical landmark must not
+    // count as independent evidence in the joint fit or its covariance.
+    let mut seen = HashSet::new();
+    let mut descriptors = Vec::new();
+    let mut points = Vec::new();
     for keyframe in top {
-        let descriptors: Vec<Descriptor> = keyframe.points.iter().map(|m| m.desc).collect();
-        for (cam, features) in query.iter().enumerate() {
-            for (query_index, point_index, distance) in
-                orb::match_bf(&features.desc, &descriptors, p.max_dist, p.ratio)
-            {
-                let candidate = best[cam][query_index];
-                if candidate.is_none_or(|(best_distance, _)| distance < best_distance) {
-                    best[cam][query_index] = Some((distance, keyframe.points[point_index].p));
-                }
+        for point in &keyframe.points {
+            if seen.insert(point.landmark) {
+                descriptors.push(point.desc);
+                points.push(point);
             }
         }
     }
-    let mut corrs = Vec::new();
+    let mut best: Vec<Vec<Option<(u32, Vec3, u32)>>> =
+        query.iter().map(|f| vec![None; f.desc.len()]).collect();
+    for (cam, features) in query.iter().enumerate() {
+        for (query_index, point_index, distance) in
+            orb::match_bf(&features.desc, &descriptors, p.max_dist, p.ratio)
+        {
+            let candidate = best[cam][query_index];
+            if candidate.is_none_or(|(best_distance, _, _)| distance < best_distance) {
+                let m = points[point_index];
+                best[cam][query_index] = Some((distance, m.p, m.landmark));
+            }
+        }
+    }
+    let mut candidates = Vec::new();
     for (cam, features) in query.iter().enumerate() {
         for (query_index, candidate) in best[cam].iter().enumerate() {
-            if let (Some(&bearing), Some((_, point))) =
+            if let (Some(&bearing), Some((distance, point, landmark))) =
                 (features.bearings.get(query_index), candidate)
             {
-                corrs.push(Corr {
-                    cam,
-                    bearing,
-                    point: *point,
-                });
+                candidates.push((
+                    *distance,
+                    *landmark,
+                    Corr {
+                        cam,
+                        bearing,
+                        point: *point,
+                    },
+                ));
             }
+        }
+    }
+    candidates.sort_by_key(|c| c.0);
+    let mut used = HashSet::new();
+    let mut corrs = Vec::new();
+    for (_, landmark, corr) in candidates {
+        if used.insert(landmark) {
+            corrs.push(corr);
         }
     }
     corrs
@@ -1045,6 +1223,7 @@ mod tests {
         k.points.push(MapPoint {
             p: [1.0, 2.0, 3.0],
             desc: [0; 32],
+            landmark: 1,
         });
         map.keyframes.push(k);
         let encoded = map.encode();
@@ -1092,6 +1271,7 @@ mod tests {
         let point = MapPoint {
             p: [1.0, 2.0, 3.0],
             desc,
+            landmark: 1,
         };
         let mut a = keyframe(0);
         let mut b = keyframe(1);
@@ -1161,5 +1341,54 @@ mod tests {
                 .ends_with(".tmp")
         }));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn landmark_metadata_roundtrips_and_legacy_maps_are_untrusted() {
+        let rig = test_rig(&[0, 1]);
+        let mut map = RoomMap::new("device", &[0, 1]);
+        let sp = |x: f64| crate::stereo::StereoPoint {
+            p_body: [x, 0.0, 0.0],
+            desc: [0x11; 32],
+            depth: 1.0,
+            ia: 0,
+        };
+        map.try_add_keyframe_landmarks(10, Pose::IDENTITY, &[(sp(0.0), Some(7)), (sp(1.0), None)])
+            .unwrap();
+        map.set_landmark_position(7, [2.0, 0.0, 0.0]);
+        map.precision = MapPrecision {
+            multi_view_landmarks: 150,
+            verified: true,
+        };
+        let decoded = RoomMap::decode(&map.encode()).unwrap();
+        assert_eq!(decoded, map);
+        assert!(decoded.trusted_for_drift());
+        assert_eq!(decoded.keyframes[0].points[0].p, [2.0, 0.0, 0.0]);
+
+        // Minimal version-1 file: no landmark ids and no precision section.
+        let mut legacy = Vec::new();
+        legacy.extend_from_slice(MAGIC);
+        put_u32(&mut legacy, LEGACY_VERSION);
+        put_str(&mut legacy, &rig_device_uid(&rig));
+        put_u32(&mut legacy, 2);
+        put_u32(&mut legacy, 0);
+        put_u32(&mut legacy, 1);
+        put_u32(&mut legacy, 1);
+        put_u32(&mut legacy, 1);
+        put_u32(&mut legacy, 1);
+        put_u32(&mut legacy, 0);
+        legacy.extend_from_slice(&0i64.to_le_bytes());
+        put_u32(&mut legacy, 1);
+        put_pose(&mut legacy, &Pose::IDENTITY);
+        put_u32(&mut legacy, 1);
+        for x in [1.0f32, 2.0, 3.0] {
+            legacy.extend_from_slice(&x.to_le_bytes());
+        }
+        legacy.extend_from_slice(&[0x22; 32]);
+        put_u32(&mut legacy, 0);
+        let old = RoomMap::decode(&legacy).unwrap();
+        assert_eq!(old.keyframes[0].points[0].landmark, 1);
+        assert!(!old.precision.verified);
+        assert!(!old.trusted_for_drift());
     }
 }

@@ -173,6 +173,14 @@ fn build_and_relocalize_separate_query_with_non_identity_offset() {
         "too few landmarks: {}",
         built.points()
     );
+    assert!(
+        built.precision.multi_view_landmarks > 0,
+        "no landmark was refined from multiple views"
+    );
+    assert_eq!(
+        built.precision.verified,
+        built.precision.multi_view_landmarks >= 100
+    );
 
     // Reproduce the builder's gravity-aligned map origin to define the query in that saved map
     // frame. The expected transform is yaw-only, exactly like the command's 4-DoF output.

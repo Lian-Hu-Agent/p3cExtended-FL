@@ -7,8 +7,10 @@ use crate::calib;
 use crate::frames;
 use crate::geom::{self, Pose};
 use crate::headring;
+use crate::joint::{self, JointObs, JointParams, JointSolution};
 use crate::map::{self, RelocParams, RoomMap};
 use crate::orb::OrbParams;
+use crate::pnp::{Corr, Pose4};
 use crate::quat::{mat_of, quat_of, qyaw};
 use crate::runtime;
 use crate::setup::{self, RoomSetup};
@@ -63,7 +65,12 @@ fn drift_metrics(candidate: &Pose, current: &Pose, raw_head: &Pose) -> (f64, f64
     (cm, deg)
 }
 
-fn drift_decision(candidate: &Pose, current: &Pose, raw_head: &Pose, threshold: &DriftThresholds) -> DriftDecision {
+fn drift_decision(
+    candidate: &Pose,
+    current: &Pose,
+    raw_head: &Pose,
+    threshold: &DriftThresholds,
+) -> DriftDecision {
     let (cm, deg) = drift_metrics(candidate, current, raw_head);
     if cm > threshold.max_cm || deg > threshold.max_deg {
         return DriftDecision::Reject { cm, deg };
@@ -89,6 +96,58 @@ pub struct LiveFix {
     pub pid: u32,
     pub head_sequence: u32,
     pub frame_sequence: u32,
+    /// Joint-fit precision verdict in drift mode; `None` for the legacy startup path.
+    pub drift: Option<DriftQuality>,
+}
+
+/// A relocalized frame kept for the one joint `room_from_slam` fit.
+#[derive(Debug)]
+struct PrecisionFrame {
+    ts_ns: i64,
+    slam_from_body: Pose,
+    seed_yaw: f64,
+    seed_t: [f64; 3],
+    corrs: Vec<Corr>,
+}
+
+/// Quality of the joint drift estimate and whether it may drive an automatic correction.
+#[derive(Clone, Debug)]
+pub struct DriftQuality {
+    pub solution: JointSolution,
+    pub frames: usize,
+    pub half_pos_diff_cm: f64,
+    pub half_yaw_diff_deg: f64,
+    pub halves_ok: bool,
+    pub reason: String,
+}
+
+impl DriftQuality {
+    pub fn ok(&self) -> bool {
+        self.reason.is_empty() && self.halves_ok && self.solution.passes_precision_budget()
+    }
+
+    fn describe(&self) -> String {
+        format!(
+            "joint {:.0} inliers from {} frames, rms {:.3} deg, 95% pos {:.2} cm / yaw {:.3} deg, half diff {:.2} cm / {:.3} deg{}",
+            self.solution.inliers,
+            self.frames,
+            self.solution.rms_deg,
+            self.solution.pos_95_m() * 100.0,
+            self.solution.yaw_95_deg(),
+            self.half_pos_diff_cm,
+            self.half_yaw_diff_deg,
+            if self.reason.is_empty() { String::new() } else { format!("; {}", self.reason) }
+        )
+    }
+}
+
+/// Real-headset repeatability and motion validation has not been recorded yet.  Keep automatic
+/// writes behind an explicit acknowledgement so a locally precise fit cannot silently become a
+/// production world correction before that acceptance exists.
+fn drift_precision_acknowledged() -> bool {
+    std::env::var("PIMAX_ROOMMAP_DRIFT_PRECISION_ACK")
+        .map(|v| v == "1")
+        .unwrap_or(false)
 }
 
 fn runtime_dir() -> Result<PathBuf, String> {
@@ -178,6 +237,175 @@ struct Baseline {
     max_frame: u64,
 }
 
+const MAX_PRECISION_FRAMES: usize = 10;
+
+fn joint_observations(frames: &[&PrecisionFrame], bfc: &[Pose]) -> Vec<JointObs> {
+    let mut obs = Vec::new();
+    for (frame_id, f) in frames.iter().enumerate() {
+        for c in &f.corrs {
+            let Some(body_from_cam) = bfc.get(c.cam) else {
+                continue;
+            };
+            obs.push(JointObs {
+                cam_pose_slam: f.slam_from_body.compose(body_from_cam),
+                bearing: c.bearing,
+                point: c.point,
+                frame: frame_id,
+            });
+        }
+    }
+    obs
+}
+
+/// Fit one transform to a set of frames from every per-frame seed and keep the lowest robust cost.
+fn solve_joint_frames(
+    frames: &[&PrecisionFrame],
+    bfc: &[Pose],
+    extra_seeds: &[Pose4],
+) -> Option<JointSolution> {
+    let obs = joint_observations(frames, bfc);
+    if obs.is_empty() {
+        return None;
+    }
+    let params = JointParams::default();
+    let mut seeds: Vec<Pose4> = frames
+        .iter()
+        .map(|f| Pose4 {
+            yaw: f.seed_yaw,
+            t: f.seed_t,
+        })
+        .chain(extra_seeds.iter().copied())
+        .collect();
+    // Identical seeds would only repeat the same solve.
+    seeds.sort_by(|a, b| a.yaw.total_cmp(&b.yaw).then(a.t[0].total_cmp(&b.t[0])));
+    seeds.dedup_by(|a, b| yaw_diff(a.yaw, b.yaw) < 1e-9 && geom::norm(geom::sub(a.t, b.t)) < 1e-7);
+    let mut best: Option<JointSolution> = None;
+    for seed in seeds {
+        let Some(sol) = joint::solve(&obs, &seed, &params) else {
+            continue;
+        };
+        if sol.inliers < params.min_inliers.max(4) {
+            continue;
+        }
+        if best.as_ref().is_none_or(|b| sol.cost < b.cost) {
+            best = Some(sol);
+        }
+    }
+    best
+}
+
+/// Fit a full window, drop frames with little support, then fit each time half independently.
+fn assess_joint_drift(
+    all_frames: &[PrecisionFrame],
+    bfc: &[Pose],
+) -> Result<(JointSolution, DriftQuality), String> {
+    let mut ordered: Vec<&PrecisionFrame> = all_frames.iter().collect();
+    ordered.sort_by_key(|f| f.ts_ns);
+    let mut frames: Vec<&PrecisionFrame> = if ordered.len() > MAX_PRECISION_FRAMES {
+        let last = ordered.len() - 1;
+        let mut picked = Vec::with_capacity(MAX_PRECISION_FRAMES);
+        for k in 0..MAX_PRECISION_FRAMES {
+            let idx = k * last / (MAX_PRECISION_FRAMES - 1);
+            picked.push(ordered[idx]);
+        }
+        picked
+    } else {
+        ordered
+    };
+    if frames.len() < 2 {
+        return Err("not enough relocalized frames for a joint estimate".into());
+    }
+    let mut sol = solve_joint_frames(&frames, bfc, &[])
+        .ok_or_else(|| "joint room registration failed on the full capture window".to_string())?;
+
+    // Remove frames that disagree with the common transform, then fit again.
+    let obs = joint_observations(&frames, bfc);
+    let mut keep = Vec::new();
+    for (fid, f) in frames.iter().enumerate() {
+        let total = obs.iter().filter(|o| o.frame == fid).count();
+        let good = obs
+            .iter()
+            .enumerate()
+            .filter(|(i, o)| o.frame == fid && sol.inlier[*i])
+            .count();
+        if good >= 3 && good * 2 >= total {
+            keep.push(*f);
+        }
+    }
+    if keep.len() < frames.len() && keep.len() >= 2 {
+        if let Some(retry) = solve_joint_frames(&keep, bfc, &[sol.pose]) {
+            frames = keep;
+            sol = retry;
+        }
+    }
+
+    let mut reason = String::new();
+    let kept_span = frames
+        .iter()
+        .map(|f| f.ts_ns)
+        .max()
+        .unwrap_or(0)
+        .saturating_sub(frames.iter().map(|f| f.ts_ns).min().unwrap_or(0));
+    if kept_span < 500_000_000 {
+        reason = format!(
+            "supported frames span only {:.3} s; need at least 0.500 s",
+            kept_span as f64 / 1e9
+        );
+    }
+    if !sol.passes_precision_budget() {
+        if reason.is_empty() {
+            reason = format!(
+                "full-window 95% uncertainty {:.2} cm / {:.3} deg exceeds 1.00 cm / 0.150 deg",
+                sol.pos_95_m() * 100.0,
+                sol.yaw_95_deg()
+            );
+        }
+    }
+    let mid = frames.len() / 2;
+    let mut half_pos_diff_cm = f64::NAN;
+    let mut half_yaw_diff_deg = f64::NAN;
+    let mut halves_ok = false;
+    if mid >= 1 && frames.len() - mid >= 1 {
+        let a = solve_joint_frames(&frames[..mid], bfc, &[sol.pose]);
+        let b = solve_joint_frames(&frames[mid..], bfc, &[sol.pose]);
+        if let (Some(a), Some(b)) = (a, b) {
+            let dt = geom::norm(geom::sub(a.pose.t, b.pose.t));
+            let dy = yaw_diff(a.pose.yaw, b.pose.yaw);
+            half_pos_diff_cm = dt * 100.0;
+            half_yaw_diff_deg = dy.to_degrees();
+            let pos_tol = 0.5 * (a.pos_95_m() + b.pos_95_m());
+            let yaw_tol = 0.5 * (a.yaw_95_deg() + b.yaw_95_deg());
+            halves_ok = dt <= pos_tol.max(1e-9)
+                && dy.to_degrees() <= yaw_tol.max(1e-9)
+                && dt <= 0.01
+                && dy.to_degrees() <= 0.15;
+            if !halves_ok && reason.is_empty() {
+                reason = format!(
+                    "window halves disagree by {:.2} cm / {:.3} deg (allowed {:.2} cm / {:.3} deg)",
+                    half_pos_diff_cm,
+                    half_yaw_diff_deg,
+                    pos_tol * 100.0,
+                    yaw_tol
+                );
+            }
+        } else if reason.is_empty() {
+            reason = "a window half could not be fitted independently".into();
+        }
+    } else if reason.is_empty() {
+        reason = "the capture window is too short for a split-half check".into();
+    }
+    let frames_n = frames.len();
+    let quality = DriftQuality {
+        solution: sol.clone(),
+        frames: frames_n,
+        half_pos_diff_cm,
+        half_yaw_diff_deg,
+        halves_ok,
+        reason,
+    };
+    Ok((sol, quality))
+}
+
 /// Relocalize against `map`, using only frames and head samples newer than an initial snapshot.
 pub fn relocalize_live(
     map: &RoomMap,
@@ -200,6 +428,32 @@ pub fn relocalize_live_for_pid(
     min_frames: usize,
     target_pid: Option<u32>,
 ) -> Result<LiveFix, String> {
+    relocalize_live_for_pid_mode(
+        map,
+        rig,
+        frames_path,
+        ring_path,
+        seconds,
+        min_frames,
+        target_pid,
+        false,
+    )
+}
+
+/// Collection and estimation mode used by periodic drift correction.
+///
+/// In accuracy mode the whole requested capture window is collected and the result comes from the
+/// joint fit with split-half validation, not from averaging independent per-frame poses.
+pub fn relocalize_live_for_pid_mode(
+    map: &RoomMap,
+    rig: &Rig,
+    frames_path: &Path,
+    ring_path: &Path,
+    seconds: f64,
+    min_frames: usize,
+    target_pid: Option<u32>,
+    accuracy: bool,
+) -> Result<LiveFix, String> {
     if !seconds.is_finite() || !(0.0..=3600.0).contains(&seconds) {
         return Err("live capture seconds must be finite and in 0..=3600".into());
     }
@@ -217,6 +471,7 @@ pub fn relocalize_live_for_pid(
     let mut ts: Vec<[f64; 3]> = Vec::new();
     let mut times: Vec<i64> = Vec::new();
     let mut inliers = Vec::new();
+    let mut precision_frames: Vec<PrecisionFrame> = Vec::new();
     let mut total = 0usize;
     let mut used = 0usize;
     let t0 = Instant::now();
@@ -327,14 +582,14 @@ pub fn relocalize_live_for_pid(
                         pending.remove(&index);
                         continue;
                     };
-                    let Some(sample) = headring::nearest(&head.samples, ft, 20_000_000) else {
-                        // The matching head sample may arrive in the next snapshot.  Keep the frame
-                        // pending instead of permanently marking it seen.
+                    // The frame carries the raw SLAM head pose at its own exposure time. Never
+                    // substitute an asynchronous head-ring sample, which would turn motion into drift.
+                    let Some(slam_body) = frame.slam_pose else {
+                        eprintln!("frame {index}: no valid exposure-time SLAM pose; skipped");
+                        completed.insert(index);
+                        pending.remove(&index);
                         continue;
                     };
-                    if !sample.valid || !sample.position_valid || !sample.orientation_valid {
-                        continue;
-                    }
                     let imgs = match calib::frame_images(rig, &frame.images) {
                         Ok(v) => v,
                         Err(e) => return Err(format!("frame {index}: {e}")),
@@ -346,11 +601,11 @@ pub fn relocalize_live_for_pid(
                         .map(|(c, im)| stereo::features(im, c, &op))
                         .collect();
                     let kps: Vec<usize> = feats.iter().map(|f| f.kps.len()).collect();
-                    let r_tilt = map::tilt_of(quat_of(&sample.pose.r));
-                    let result = map.relocalize(&feats, rig, &r_tilt, None, &rp);
+                    let r_tilt = map::tilt_of(quat_of(&slam_body.r));
+                    let result = map.relocalize_with_corrs(&feats, rig, &r_tilt, None, &rp);
                     match result {
-                        Some(r) => {
-                            let (yaw, t) = map::room_from_slam(&r, &sample.pose);
+                        Some((r, corrs)) => {
+                            let (yaw, t) = map::room_from_slam(&r, &slam_body);
                             eprintln!(
                                 "frame {}: kps {:?} -> ok, inliers {}",
                                 frame.index, kps, r.inliers
@@ -360,6 +615,15 @@ pub fn relocalize_live_for_pid(
                                 ts.push(t);
                                 times.push(ft);
                                 inliers.push(r.inliers as f64);
+                                if accuracy {
+                                    precision_frames.push(PrecisionFrame {
+                                        ts_ns: ft,
+                                        slam_from_body: slam_body,
+                                        seed_yaw: yaw,
+                                        seed_t: t,
+                                        corrs,
+                                    });
+                                }
                                 used += 1;
                             }
                         }
@@ -370,27 +634,29 @@ pub fn relocalize_live_for_pid(
                     pending.remove(&index);
                 }
 
-                if let Some((_, _, keep)) = consistent_fix(&yaws, &ts, min_frames) {
-                    let span = keep
-                        .iter()
-                        .map(|&i| times[i])
-                        .max()
-                        .unwrap_or(0)
-                        .saturating_sub(keep.iter().map(|&i| times[i]).min().unwrap_or(0));
-                    if span >= 500_000_000 {
-                        return finish(
-                            yaws,
-                            ts,
-                            times,
-                            inliers,
-                            ring_path,
-                            head,
-                            frame_snapshot.sequence,
-                            total,
-                            used,
-                            t0,
-                            min_frames,
-                        );
+                if !accuracy {
+                    if let Some((_, _, keep)) = consistent_fix(&yaws, &ts, min_frames) {
+                        let span = keep
+                            .iter()
+                            .map(|&i| times[i])
+                            .max()
+                            .unwrap_or(0)
+                            .saturating_sub(keep.iter().map(|&i| times[i]).min().unwrap_or(0));
+                        if span >= 500_000_000 {
+                            return finish(
+                                yaws,
+                                ts,
+                                times,
+                                inliers,
+                                ring_path,
+                                head,
+                                frame_snapshot.sequence,
+                                total,
+                                used,
+                                t0,
+                                min_frames,
+                            );
+                        }
                     }
                 }
             }
@@ -412,19 +678,89 @@ pub fn relocalize_live_for_pid(
     if head.pid != base.pid || fs.pid != base.pid {
         return Err("Monado pid changed before the fix was finalized".into());
     }
-    finish(
-        yaws,
-        ts,
-        times,
-        inliers,
-        ring_path,
-        head,
-        fs.sequence,
-        total,
+    if accuracy {
+        let bfc = rig.body_from_cams();
+        finish_accurate(
+            precision_frames,
+            &bfc,
+            ring_path,
+            head,
+            fs.sequence,
+            total,
+            used,
+            t0,
+            min_frames,
+        )
+    } else {
+        finish(
+            yaws,
+            ts,
+            times,
+            inliers,
+            ring_path,
+            head,
+            fs.sequence,
+            total,
+            used,
+            t0,
+            min_frames,
+        )
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish_accurate(
+    frames: Vec<PrecisionFrame>,
+    bfc: &[Pose],
+    ring_path: &Path,
+    head: headring::Snapshot,
+    frame_sequence: u32,
+    total: usize,
+    used: usize,
+    t0: Instant,
+    min_frames: usize,
+) -> Result<LiveFix, String> {
+    if used == 0 {
+        return Err(format!(
+            "relocalization failed on every frame ({total} fresh frames in {:.1} s)",
+            t0.elapsed().as_secs_f64()
+        ));
+    }
+    if frames.len() < min_frames.max(2) {
+        return Err(format!(
+            "only {} frames relocalized; need at least {} for a joint drift estimate",
+            frames.len(),
+            min_frames.max(2)
+        ));
+    }
+    let min_ts = frames.iter().map(|f| f.ts_ns).min().unwrap_or(0);
+    let max_ts = frames.iter().map(|f| f.ts_ns).max().unwrap_or(0);
+    if max_ts.saturating_sub(min_ts) < 500_000_000 {
+        return Err(format!(
+            "relocalized frames span only {:.3} s; need at least 0.500 s",
+            max_ts.saturating_sub(min_ts) as f64 / 1e9
+        ));
+    }
+    let (solution, quality) = assess_joint_drift(&frames, bfc)?;
+    let pose = Pose {
+        r: mat_of(qyaw(solution.pose.yaw)),
+        t: solution.pose.t,
+    };
+    applycmd::validate_pose(&pose)?;
+    Ok(LiveFix {
+        room_from_slam: pose,
         used,
-        t0,
-        min_frames,
-    )
+        total,
+        consistent: quality.frames,
+        mean_inliers: quality.solution.inliers as f64,
+        seconds: t0.elapsed().as_secs_f64(),
+        ring_path: ring_path.to_path_buf(),
+        ring: head.samples,
+        pid: head.pid,
+        head_sequence: head.sequence,
+        frame_sequence,
+        drift: Some(quality),
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -488,6 +824,7 @@ fn finish(
         pid: head.pid,
         head_sequence: head.sequence,
         frame_sequence,
+        drift: None,
     })
 }
 
@@ -513,7 +850,8 @@ pub fn run(a: &Args) -> Result<(), String> {
         Some(p) => p.clone(),
         None => runtime_dir()?.join("pimax-anchor.head"),
     };
-    let fix = relocalize_live_for_pid(
+    let drift_mode = a.min_correction_cm.is_some() || a.min_correction_deg.is_some();
+    let fix = relocalize_live_for_pid_mode(
         &map,
         &rig,
         &frames_path,
@@ -521,6 +859,7 @@ pub fn run(a: &Args) -> Result<(), String> {
         a.seconds,
         a.min_frames.max(3),
         a.pid,
+        drift_mode,
     )?;
     // A present but malformed setup is fatal, never equivalent to no setup.
     let setup = RoomSetup::load(&a.map)?;
@@ -548,7 +887,6 @@ pub fn run(a: &Args) -> Result<(), String> {
             return Err("Monado generation changed before commit; nothing was written".into());
         }
         let offset_path = applycmd::offset_path()?;
-        let drift_mode = a.min_correction_cm.is_some() || a.min_correction_deg.is_some();
         let thresholds = DriftThresholds {
             min_cm: a.min_correction_cm.unwrap_or(0.0),
             min_deg: a.min_correction_deg.unwrap_or(0.0),
@@ -558,6 +896,30 @@ pub fn run(a: &Args) -> Result<(), String> {
         let mut smooth = false;
         let mut applied_drift = None;
         if drift_mode {
+            let Some(quality) = fix.drift.as_ref() else {
+                return Err(
+                    "internal error: drift mode produced no joint precision estimate".into(),
+                );
+            };
+            println!("live: recognition quality: {}", quality.describe());
+            if !quality.ok() {
+                println!("live: drift skip: recognition precision insufficient, nothing written");
+                return Ok(());
+            }
+            if !map.trusted_for_drift() {
+                println!(
+                    "live: drift skip: map was not built with verified multi-view landmarks ({} multi-view landmarks, verified {}); rebuild the room map before enabling automatic correction, nothing written",
+                    map.precision.multi_view_landmarks,
+                    map.precision.verified
+                );
+                return Ok(());
+            }
+            if !drift_precision_acknowledged() {
+                println!(
+                    "live: drift skip: automatic writes await real-headset precision validation; set PIMAX_ROOMMAP_DRIFT_PRECISION_ACK=1 only for an acceptance run, nothing written"
+                );
+                return Ok(());
+            }
             if let Some(current) = applycmd::read_offset_text(&offset_path, pid) {
                 let raw_head = head
                     .samples
@@ -581,6 +943,15 @@ pub fn run(a: &Args) -> Result<(), String> {
                         ));
                     }
                     DriftDecision::Apply { cm, deg } => {
+                        // A correction must be larger than its own measured uncertainty, not
+                        // merely larger than the fixed deadband.
+                        let fit = &quality.solution;
+                        if cm < 2.0 * fit.pos_95_m() * 100.0 && deg < 2.0 * fit.yaw_95_deg() {
+                            println!(
+                                "live: drift skip {cm:.2} cm / {deg:.2} deg: not distinguishable from measurement error, nothing written"
+                            );
+                            return Ok(());
+                        }
                         smooth = true;
                         applied_drift = Some((cm, deg));
                     }
@@ -800,5 +1171,70 @@ mod tests {
             drift_decision(&too_much_yaw, &current, &raw_head, &threshold),
             DriftDecision::Reject { .. }
         ));
+    }
+
+    fn precision_frames() -> (Vec<PrecisionFrame>, Pose4) {
+        let truth = Pose4 {
+            yaw: 0.2,
+            t: [0.3, 0.0, -0.2],
+        };
+        let r_rs = crate::pnp::rot_y(truth.yaw);
+        let inv = Pose {
+            r: r_rs,
+            t: truth.t,
+        }
+        .inverse();
+        let mut frames = Vec::new();
+        for f in 0..8 {
+            let slam_from_body = Pose {
+                r: mat_of(qyaw((f as f64) * 0.03 - 0.1)),
+                t: [(f as f64) * 0.04, 0.01 * (f as f64), 0.02 * (f as f64)],
+            };
+            let mut corrs = Vec::new();
+            for k in 0..24 {
+                let point = [
+                    (k as f64) * 0.13 - 1.4,
+                    ((k * 5) % 7) as f64 * 0.15 - 0.3,
+                    ((k * 3) % 9) as f64 * 0.25 + 1.8,
+                ];
+                let local = slam_from_body.inverse().apply(inv.apply(point));
+                corrs.push(Corr {
+                    cam: 0,
+                    bearing: geom::normalize(local),
+                    point,
+                });
+            }
+            frames.push(PrecisionFrame {
+                ts_ns: f as i64 * 100_000_000,
+                slam_from_body,
+                seed_yaw: truth.yaw + 0.0004 * ((f as f64) - 3.5),
+                seed_t: [truth.t[0] + 0.001 * (f as f64), truth.t[1], truth.t[2]],
+                corrs,
+            });
+        }
+        (frames, truth)
+    }
+
+    #[test]
+    fn joint_window_quality_accepts_a_consistent_fit() {
+        let (frames, truth) = precision_frames();
+        let bfc = vec![Pose::IDENTITY];
+        let (sol, quality) = assess_joint_drift(&frames, &bfc).unwrap();
+        assert!((sol.pose.yaw - truth.yaw).abs() < 1e-3);
+        assert!(geom::norm(geom::sub(sol.pose.t, truth.t)) < 1e-3);
+        assert!(quality.ok(), "{}", quality.reason);
+        assert!(quality.halves_ok);
+        assert!(quality.solution.passes_precision_budget());
+    }
+
+    #[test]
+    fn drift_trust_requires_a_verified_precision_map() {
+        let mut map = RoomMap::default();
+        assert!(!map.trusted_for_drift());
+        map.precision.verified = true;
+        map.precision.multi_view_landmarks = 99;
+        assert!(!map.trusted_for_drift());
+        map.precision.multi_view_landmarks = 100;
+        assert!(map.trusted_for_drift());
     }
 }

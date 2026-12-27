@@ -211,6 +211,27 @@ session:
   (position and yaw). Corrections below 3 cm and 0.5° are skipped; corrections above 300 cm or 45°
   are refused as bad matches; otherwise the new offset is written atomically with an optional
   `smooth 1` line.
+- Drift checks now collect the whole capture window and fit every frame's 2D-3D observations to
+  one `room_from_slam` (yaw + translation) using the raw SLAM pose captured with each frame at its
+  exposure time. They no longer average independent per-frame PnP poses. The log reports inliers,
+  frame count, RMS, 95% position/yaw uncertainty and the difference between the two time halves.
+- A candidate can be used only when the joint fit's 95% uncertainty is at most 1 cm position and
+  0.15° yaw, both halves agree within their uncertainty, and the map is a new-format map with at
+  least 100 landmarks refined from three or more views within the residual limit. Otherwise the
+  check logs `live: drift skip: recognition precision insufficient` (or that the map is not
+  verified) and writes nothing.
+- **Automatic writes are still guarded ahead of real-headset acceptance.** Even when every gate
+  passes, nothing is written unless `PIMAX_ROOMMAP_DRIFT_PRECISION_ACK=1` is set for a stationary
+  repeatability/motion accuracy run. Do not set it before those measurements are accepted.
+- **Maps must be rebuilt.** The new format stores a stable landmark id with every map point.
+  `build` and `live-build` associate observations across frames and refine each landmark by
+  multi-view reprojection, recording the multi-view landmark count and `drift trusted`. Old maps
+  still load and work for startup/manual relocalization, but never trigger automatic drift
+  correction. Use `p3c-roommap live-build`, or `build` with timestamped frames and a tracking CSV
+  (tracker poses are now interpolated at the frame time rather than matched to the nearest row).
+- The live frame-ring format is also version 2 (raw SLAM pose at exposure time, Monado local
+  `0010`). The new roommap rejects old-format rings, so the Monado driver and roommap must be
+  updated together.
 - Monado's `Anchor` blends a `smooth 1` update from the old offset at no more than 0.15 m/s and
   6°/s (minimum 0.5 s), applying the same transform to head, controllers and gaze. Legacy three-line
   offset files (startup and manual **Relocalize**) still apply immediately.

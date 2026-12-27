@@ -88,9 +88,9 @@ fn live_rig_and_map() -> (p3c_roommap::stereo::Rig, map::RoomMap) {
 }
 
 fn frame_ring(pid: u32, sequence: u32, frame_sequence: u32, ts_ns: i64) -> Vec<u8> {
-    let mut b = vec![0u8; 32 + 16 + 64];
+    let mut b = vec![0u8; 32 + 72 + 64];
     b[0..4].copy_from_slice(&0x3346_4350u32.to_le_bytes());
-    b[4..8].copy_from_slice(&1u32.to_le_bytes());
+    b[4..8].copy_from_slice(&2u32.to_le_bytes());
     b[8..12].copy_from_slice(&sequence.to_le_bytes());
     b[12..16].copy_from_slice(&pid.to_le_bytes());
     b[16..20].copy_from_slice(&1u32.to_le_bytes());
@@ -99,6 +99,10 @@ fn frame_ring(pid: u32, sequence: u32, frame_sequence: u32, ts_ns: i64) -> Vec<u
     b[28..32].copy_from_slice(&1u32.to_le_bytes());
     b[32..40].copy_from_slice(&ts_ns.to_le_bytes());
     b[40..44].copy_from_slice(&frame_sequence.to_le_bytes());
+    b[44..48].copy_from_slice(&1u32.to_le_bytes());
+    for (i, v) in [0.0f64, 1.6, 0.0, 0.0, 0.0, 0.0, 1.0].iter().enumerate() {
+        b[48 + i * 8..56 + i * 8].copy_from_slice(&v.to_le_bytes());
+    }
     b
 }
 

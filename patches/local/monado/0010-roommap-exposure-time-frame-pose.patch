@@ -1,0 +1,148 @@
+diff --git a/src/xrt/drivers/pimax_p3c/src/device/camera/tap.rs b/src/xrt/drivers/pimax_p3c/src/device/camera/tap.rs
+--- a/src/xrt/drivers/pimax_p3c/src/device/camera/tap.rs
++++ b/src/xrt/drivers/pimax_p3c/src/device/camera/tap.rs
+@@ -7,9 +7,12 @@
+ //! Layout (little-endian):
+ //!
+ //! ```text
+-//! header (32 B): magic "PCF3" (u32 0x33464350), version 1, seq (odd while writing), pid,
++//! header (32 B): magic "PCF3" (u32 0x33464350), version 2, seq (odd while writing), pid,
+ //!                n_cams, width, height, slots, reserved
+-//! slot (16 B + n_cams*width*height): ts_ns i64, seq u32, pad u32, images (camera 0 first)
++//! slot (72 B + n_cams*width*height): ts_ns i64, seq u32, flags u32, head pose (7 f64),
++//!                                    images (camera 0 first). The head pose is the raw SLAM pose
++//!                                    (before any anchor offset) at the frame's exposure time; flags
++//!                                    bit 0 says it is valid.
+ //! ```
+ //!
+ //! Eight slots, round robin. Odd global sequence means busy; only an even global sequence publishes completed slots.
+@@ -23,9 +26,10 @@
+ use std::path::PathBuf;
+ 
+ const MAGIC: u32 = 0x3346_4350;
+-const VERSION: u32 = 1;
++const VERSION: u32 = 2;
+ const HDR: usize = 32;
+ const SLOTS: usize = 8;
++const SLOT_HEADER: usize = 72;
+ 
+ fn path_from(env: &str, default_name: &str) -> PathBuf {
+     std::env::var_os(env)
+@@ -36,7 +40,10 @@
+ 
+ pub struct FrameTap {
+     file: File,
++    // Slot sequence: advances by 3 for every completed band, as the IR capture reader expects.
+     seq: u32,
++    // Physical ring slot, advanced independently so every slot is reused in round robin.
++    slot: usize,
+     failed: bool,
+ }
+ 
+@@ -76,7 +83,7 @@
+             .truncate(false)
+             .open(&p)
+             .ok()?;
+-        let slot = 16 + CAM_W * CAM_H * N_CAMS;
++        let slot = SLOT_HEADER + CAM_W * CAM_H * N_CAMS;
+         file.set_len((HDR + SLOTS * slot) as u64).ok()?;
+         // Invalidate the old session before clearing slots so no reader can pair old frames with this run.
+         file.seek(SeekFrom::Start(0)).ok()?;
+@@ -89,7 +96,7 @@
+         let mut hdr = [0u8; HDR];
+         hdr[0..4].copy_from_slice(&MAGIC.to_le_bytes());
+         hdr[4..8].copy_from_slice(&VERSION.to_le_bytes());
+-        hdr[8..12].copy_from_slice(&0u32.to_le_bytes()); // even: idle
++        hdr[8..12].copy_from_slice(&1u32.to_le_bytes());
+         hdr[12..16].copy_from_slice(&std::process::id().to_le_bytes());
+         hdr[16..20].copy_from_slice(&(N_CAMS as u32).to_le_bytes());
+         hdr[20..24].copy_from_slice(&(CAM_W as u32).to_le_bytes());
+@@ -98,10 +105,10 @@
+         file.seek(SeekFrom::Start(0)).ok()?;
+         file.write_all(&hdr).ok()?;
+         info!("room-map frame tap: {}", p.display());
+-        Some(FrameTap { file, seq: 0, failed: false })
++        Some(FrameTap { file, seq: 0, slot: 0, failed: false })
+     }
+ 
+-    pub fn push(&mut self, ts_ns: i64, band: &FrameRef) {
++    pub fn push(&mut self, ts_ns: i64, band: &FrameRef, pose: Option<[f64; 7]>) {
+         if self.failed {
+             return;
+         }
+@@ -116,22 +123,30 @@
+             if buf.len() != CAM_W * CAM_H * N_CAMS {
+                 return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "short camera band"));
+             }
+-            let seq_odd = self.seq.wrapping_add(1); // odd: writing
+-            let seq_even = seq_odd.wrapping_add(1); // even: idle
+-            let slot = ((self.seq / 2) as usize) % SLOTS;
+-            let slot_len = 16 + buf.len();
++            let frame_seq = self.seq.wrapping_add(3);
++            self.seq = frame_seq;
++            let slot = self.slot;
++            self.slot = (self.slot + 1) % SLOTS;
++            let slot_len = SLOT_HEADER + buf.len();
+             let base = HDR + slot * slot_len;
+-            let mut head = [0u8; 16];
++            let mut head = [0u8; SLOT_HEADER];
+             head[0..8].copy_from_slice(&(ts_ns.max(0) as u64).to_le_bytes());
+-            head[8..12].copy_from_slice(&seq_even.to_le_bytes());
++            head[8..12].copy_from_slice(&frame_seq.to_le_bytes());
++            if let Some(pose) = pose.filter(|p| p.iter().all(|v| v.is_finite())) {
++                head[12..16].copy_from_slice(&1u32.to_le_bytes());
++                for (i, v) in pose.iter().enumerate() {
++                    head[16 + i * 8..24 + i * 8].copy_from_slice(&v.to_le_bytes());
++                }
++            }
+             self.file.seek(SeekFrom::Start(8))?;
+-            self.file.write_all(&seq_odd.to_le_bytes())?;
++            self.file.write_all(&(frame_seq | 1).to_le_bytes())?;
+             self.file.seek(SeekFrom::Start(base as u64))?;
+             self.file.write_all(&head)?;
+             self.file.write_all(&buf)?;
+-            self.seq = seq_even;
++            // Completed header is always even. Keep the busy header odd while the slot is written.
++            let done = frame_seq.wrapping_add(1) & !1;
+             self.file.seek(SeekFrom::Start(8))?;
+-            self.file.write_all(&self.seq.to_le_bytes())?;
++            self.file.write_all(&done.to_le_bytes())?;
+             Ok(())
+         })();
+         if let Err(e) = result {
+diff --git a/src/xrt/drivers/pimax_p3c/src/device/camera/mod.rs b/src/xrt/drivers/pimax_p3c/src/device/camera/mod.rs
+--- a/src/xrt/drivers/pimax_p3c/src/device/camera/mod.rs
++++ b/src/xrt/drivers/pimax_p3c/src/device/camera/mod.rs
+@@ -174,7 +174,7 @@
+         }
+         push_cams(band, &self.ir_sinks);
+         if let Some(tap) = &mut self.ir_tap {
+-            tap.push(timestamp_ns, band);
++            tap.push(timestamp_ns, band, None);
+         }
+     }
+ 
+@@ -196,10 +196,22 @@
+         }
+         self.last_visual = (device_us, timestamp_ns);
+         self.visual_exposure.update(&self.tracking, header, &band.cams(0, self.visual_sinks.len()));
++        // Freeze the raw SLAM pose at the image's exposure time together with the image. Pairing a
++        // rendered head-ring sample later would be up to tens of milliseconds away and turn head
++        // motion into apparent room drift.
++        let tap_pose = if self.tap.is_some() {
++            self.tracking.slam_pose(timestamp_ns).map(|r| {
++                let p = r.pose.position;
++                let q = r.pose.orientation;
++                [p.x as f64, p.y as f64, p.z as f64, q.x as f64, q.y as f64, q.z as f64, q.w as f64]
++            })
++        } else {
++            None
++        };
+         trace!("pushing frame to SLAM tracker");
+         push_cams(band, &self.visual_sinks);
+         if let Some(tap) = &mut self.tap {
+-            tap.push(timestamp_ns, band);
++            tap.push(timestamp_ns, band, tap_pose);
+         }
+         if let Some(pt) = self.passthrough.as_mut() {
+             pt.push(band, timestamp_ns);

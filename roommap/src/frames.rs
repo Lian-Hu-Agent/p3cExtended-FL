@@ -9,15 +9,18 @@
 //!
 //! `.png` (8-bit grey, or colour converted to grey) and binary `.pgm` (P5) are supported.
 
+use crate::geom::Pose;
 use crate::pngread;
 pub use crate::pngread::Grey;
+use crate::quat::mat_of;
 use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 const MAX_IMAGE_FILE_BYTES: u64 = 256 * 1024 * 1024;
 const SHM_HEADER_LEN: usize = 32;
-const SHM_VERSION: u32 = 1;
+const SHM_VERSION: u32 = 2;
+const SHM_SLOT_HEADER_LEN: usize = 72;
 const SHM_MAGIC: u32 = 0x3346_4350;
 const MAX_SHM_BYTES: usize = 512 * 1024 * 1024;
 const SHM_READ_ATTEMPTS: usize = 16;
@@ -29,6 +32,8 @@ pub struct Frame {
     pub index: u64,
     /// Host timestamp (ns), when the source provides one.
     pub ts_ns: Option<i64>,
+    /// Raw SLAM head pose at the frame's exposure time, captured by the frame tap.
+    pub slam_pose: Option<Pose>,
     /// Images, one per camera.
     pub images: Vec<Grey>,
 }
@@ -208,6 +213,7 @@ pub fn load(dir: &Path, cams: usize) -> Result<Vec<Frame>, String> {
             out.push(Frame {
                 index: i,
                 ts_ns: None,
+                slam_pose: None,
                 images: images?,
             });
         }
@@ -236,6 +242,7 @@ pub fn load(dir: &Path, cams: usize) -> Result<Vec<Frame>, String> {
             out.push(Frame {
                 index: i,
                 ts_ns: None,
+                slam_pose: None,
                 images,
             });
         }
@@ -299,7 +306,7 @@ fn shm_layout(
         .checked_mul(image_len)
         .ok_or_else(|| format!("{}: camera payload size overflow", path.display()))?;
     let slot_len = images_len
-        .checked_add(16)
+        .checked_add(SHM_SLOT_HEADER_LEN)
         .ok_or_else(|| format!("{}: slot size overflow", path.display()))?;
     let payload_len = slots
         .checked_mul(slot_len)
@@ -335,14 +342,30 @@ fn decode_shm_payload(
     for s in 0..layout.slots {
         let base = s * layout.slot_len;
         let head = payload
-            .get(base..base + 16)
+            .get(base..base + SHM_SLOT_HEADER_LEN)
             .ok_or_else(|| format!("{}: truncated slot header", path.display()))?;
         let ts = i64::from_le_bytes(head[..8].try_into().unwrap());
         let seq = u32::from_le_bytes(head[8..12].try_into().unwrap());
         if seq == 0 || ts <= 0 {
             continue;
         }
-        let data_start = base + 16;
+        let flags = u32::from_le_bytes(head[12..16].try_into().unwrap());
+        let mut slam_pose = None;
+        if flags & 1 != 0 {
+            let mut v = [0.0f64; 7];
+            for (i, x) in v.iter_mut().enumerate() {
+                *x = f64::from_le_bytes(head[16 + i * 8..24 + i * 8].try_into().unwrap());
+            }
+            let q = [v[3], v[4], v[5], v[6]];
+            let n2: f64 = q.iter().map(|x| x * x).sum();
+            if v.iter().all(|x| x.is_finite()) && (1e-6..=1e6).contains(&n2) {
+                slam_pose = Some(Pose {
+                    r: mat_of(q),
+                    t: [v[0], v[1], v[2]],
+                });
+            }
+        }
+        let data_start = base + SHM_SLOT_HEADER_LEN;
         let data_end = data_start + layout.n_cams * layout.image_len;
         let data = payload
             .get(data_start..data_end)
@@ -358,6 +381,7 @@ fn decode_shm_payload(
         frames.push(Frame {
             index: seq as u64,
             ts_ns: Some(ts),
+            slam_pose,
             images,
         });
     }
@@ -449,7 +473,7 @@ mod tests {
         cams: usize,
         slots: usize,
     ) -> Vec<u8> {
-        let slot = 16 + w * h * cams;
+        let slot = SHM_SLOT_HEADER_LEN + w * h * cams;
         let mut b = vec![0u8; SHM_HEADER_LEN + slots * slot];
         b[0..4].copy_from_slice(&SHM_MAGIC.to_le_bytes());
         b[4..8].copy_from_slice(&version.to_le_bytes());
@@ -464,16 +488,17 @@ mod tests {
 
     fn put_slot(b: &mut [u8], slot: usize, seq: u32, ts: i64, pixels: &[u8]) {
         let image_len = pixels.len();
-        let slot_len = 16 + image_len;
+        let slot_len = SHM_SLOT_HEADER_LEN + image_len;
         let base = SHM_HEADER_LEN + slot * slot_len;
         b[base..base + 8].copy_from_slice(&ts.to_le_bytes());
         b[base + 8..base + 12].copy_from_slice(&seq.to_le_bytes());
-        b[base + 16..base + 16 + image_len].copy_from_slice(pixels);
+        b[base + SHM_SLOT_HEADER_LEN..base + SHM_SLOT_HEADER_LEN + image_len]
+            .copy_from_slice(pixels);
     }
 
     #[test]
     fn shm_roundtrip_includes_pid_and_sequence() {
-        let mut b = ring(1, 2, 42, 2, 2, 1, 1);
+        let mut b = ring(2, 2, 42, 2, 2, 1, 1);
         put_slot(&mut b, 0, 1, 123456, &[1, 2, 3, 4]);
         let path = tmp_path("ring.bin");
         std::fs::write(&path, &b).unwrap();
@@ -488,10 +513,29 @@ mod tests {
     }
 
     #[test]
+    fn shm_frame_carries_the_exposure_time_head_pose() {
+        let mut b = ring(2, 2, 42, 1, 1, 1, 1);
+        put_slot(&mut b, 0, 1, 123456, &[7]);
+        let base = SHM_HEADER_LEN;
+        b[base + 12..base + 16].copy_from_slice(&1u32.to_le_bytes());
+        let pose = [0.25f64, -0.5, 1.0, 0.0, 0.0, 0.0, 1.0];
+        for (i, v) in pose.iter().enumerate() {
+            b[base + 16 + i * 8..base + 24 + i * 8].copy_from_slice(&v.to_le_bytes());
+        }
+        let path = tmp_path("pose-ring.bin");
+        std::fs::write(&path, &b).unwrap();
+        let snapshot = load_shm_snapshot(&path, 1).unwrap();
+        let pose = snapshot.frames[0].slam_pose.unwrap();
+        assert_eq!(pose.t, [0.25, -0.5, 1.0]);
+        assert!((pose.r[0][0] - 1.0).abs() < 1e-12);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
     fn odd_writer_sequence_rejects_the_whole_snapshot() {
         // Raw writer sequence 6 writes slot 6 and publishes 6 | 1 = 7. The old
         // reader skipped slot 7 and returned the actively-written slot 6.
-        let mut b = ring(1, 7, 42, 1, 1, 1, 8);
+        let mut b = ring(2, 7, 42, 1, 1, 1, 8);
         put_slot(&mut b, 6, 6, 600, &[60]);
         put_slot(&mut b, 7, 5, 500, &[50]);
         let path = tmp_path("busy-ring.bin");
@@ -510,7 +554,7 @@ mod tests {
 
     #[test]
     fn shm_retries_until_writer_publishes_an_even_sequence() {
-        let mut b = ring(1, 7, 42, 1, 1, 1, 8);
+        let mut b = ring(2, 7, 42, 1, 1, 1, 8);
         put_slot(&mut b, 6, 6, 600, &[60]);
         let path = tmp_path("retry-ring.bin");
         std::fs::write(&path, &b).unwrap();
@@ -535,8 +579,8 @@ mod tests {
     #[test]
     fn shm_rejects_bad_version_pid_and_sizes_without_overflow() {
         let path = tmp_path("bad-ring.bin");
-        let mut bad = vec![ring(999, 2, 42, 1, 1, 1, 1), ring(1, 2, 0, 1, 1, 1, 1)];
-        let mut huge = ring(1, 2, 42, 1, 1, 1, 1);
+        let mut bad = vec![ring(999, 2, 42, 1, 1, 1, 1), ring(2, 2, 0, 1, 1, 1, 1)];
+        let mut huge = ring(2, 2, 42, 1, 1, 1, 1);
         huge[20..24].copy_from_slice(&u32::MAX.to_le_bytes());
         huge[24..28].copy_from_slice(&u32::MAX.to_le_bytes());
         bad.push(huge);

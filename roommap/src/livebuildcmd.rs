@@ -2,12 +2,9 @@
 
 use crate::calib;
 use crate::frames;
-use crate::geom::Pose;
 use crate::headring;
-use crate::map::{self, RoomMap};
-use crate::orb::OrbParams;
+use crate::mapbuild::{FrameOutcome, MapBuilder};
 use crate::runtime;
-use crate::stereo::{self, StereoParams};
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -51,17 +48,11 @@ pub fn run(a: &Args) -> Result<(), String> {
         Some(p) => p.clone(),
         None => runtime::dir()?.join("pimax-anchor.head"),
     };
-    let ids: Vec<usize> = rig.cams.iter().map(|c| c.id).collect();
-    let mut map = RoomMap::new(&map::rig_device_uid(&rig), &ids);
-    map.sessions = 1;
-    let op = OrbParams::default();
-    let sp = StereoParams::default();
-    let mut origin: Option<Pose> = None;
+    let mut builder = MapBuilder::new(rig.clone(), a.min_dist, a.min_angle);
     let mut baseline: Option<Baseline> = None;
     let mut previous: Option<(u32, i64, u32)> = None;
     let mut pending = BTreeMap::<u64, frames::Frame>::new();
     let mut completed = HashSet::<u64>::new();
-    let mut added = 0usize;
     let mut total = 0usize;
     let start = Instant::now();
     let mut last_err = String::new();
@@ -149,66 +140,45 @@ pub fn run(a: &Args) -> Result<(), String> {
                 pending.remove(&index);
                 continue;
             };
-            let Some(sample) = headring::nearest(&head.samples, ft, 20_000_000) else {
-                // Keep the frame until its head sample arrives or capture ends.
+            let Some(slam_body) = frame.slam_pose else {
+                eprintln!("frame {index}: no valid exposure-time SLAM pose; skipped");
+                completed.insert(index);
+                pending.remove(&index);
                 continue;
             };
-            if !sample.valid || !sample.position_valid || !sample.orientation_valid {
-                continue;
-            }
-            let room_from_body = match origin {
-                Some(o) => o.compose(&sample.pose),
-                None => {
-                    let q = crate::quat::quat_of(&sample.pose.r);
-                    let yaw = crate::quat::yaw_of(q);
-                    let ry = crate::quat::mat_of(crate::quat::qyaw(-yaw));
-                    let o = Pose {
-                        r: ry,
-                        t: crate::geom::scale(crate::geom::mat_vec(&ry, sample.pose.t), -1.0),
-                    };
-                    origin = Some(o);
-                    // Keep the first frame's residual roll/pitch, exactly as later frames do.
-                    o.compose(&sample.pose)
-                }
-            };
-            let keep = map.wants_keyframe(&room_from_body, a.min_dist, a.min_angle);
-            if keep {
-                let imgs = calib::frame_images(&rig, &frame.images)
-                    .map_err(|e| format!("frame {index}: {e}"))?;
-                let feats: Vec<_> = rig
-                    .cams
-                    .iter()
-                    .zip(&imgs)
-                    .map(|(c, im)| stereo::features(im, c, &op))
-                    .collect();
-                let pts =
-                    stereo::triangulate(&feats[0], &feats[1], &rig.cams[0], &rig.cams[1], &sp);
-                if !pts.is_empty() {
-                    map.add_keyframe(ft, room_from_body, &pts);
-                    added += 1;
-                }
+            match builder
+                .add_frame(ft, frame, &slam_body)
+                .map_err(|e| format!("frame {index}: {e}"))?
+            {
+                FrameOutcome::Added => {}
+                FrameOutcome::Skipped | FrameOutcome::Empty => {}
             }
             completed.insert(index);
             pending.remove(&index);
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    if added == 0 {
+    let (map, stats) = builder.finish();
+    if stats.keyframes == 0 {
         return Err(format!(
             "no fresh same-pid keyframes captured ({total} frames tried; {last_err}); start Monado with PIMAX_ROOMMAP_FRAMES=1 and PIMAX_ANCHOR=1"
         ));
     }
     if map.points() < a.min_points {
         return Err(format!(
-            "map only captured {} 3D points across {added} keyframes (minimum {}); wear the headset and look around the room while building",
+            "map only captured {} 3D points across {} keyframes (minimum {}); wear the headset and look around the room while building",
             map.points(),
+            stats.keyframes,
             a.min_points,
         ));
     }
     map.save(&a.out).map_err(|e| e.to_string())?;
     println!(
-        "live build: {added} keyframes, {} points -> {}",
+        "live build: {} keyframes, {} points, {} multi-view landmarks, drift trusted {} -> {}",
+        stats.keyframes,
         map.points(),
+        stats.multi_view_landmarks,
+        map.precision.verified,
         a.out.display()
     );
     Ok(())

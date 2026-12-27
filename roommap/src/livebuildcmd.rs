@@ -72,6 +72,7 @@ pub fn run(a: &Args) -> Result<(), String> {
     let start = Instant::now();
     let mut last_err = String::new();
     let mut early_stop: Option<(BuildProgress, f64)> = None;
+    let mut setup_ready = false;
 
     while start.elapsed().as_secs_f64() < a.seconds {
         let head = match headring::load_snapshot(&ring_path) {
@@ -149,6 +150,7 @@ pub fn run(a: &Args) -> Result<(), String> {
         }
         previous = Some((head.sequence, max_head_ts, snapshot.sequence));
         let indices: Vec<u64> = pending.keys().copied().collect();
+        let mut added_keyframe = false;
         for index in indices {
             let frame = pending.get(&index).expect("pending key");
             let Some(ft) = frame.ts_ns else {
@@ -166,14 +168,17 @@ pub fn run(a: &Args) -> Result<(), String> {
                 .add_frame(ft, frame, &slam_body)
                 .map_err(|e| format!("frame {index}: {e}"))?
             {
-                FrameOutcome::Added => {}
+                FrameOutcome::Added => added_keyframe = true,
                 FrameOutcome::Skipped | FrameOutcome::Empty | FrameOutcome::InvalidPose => {}
             }
             completed.insert(index);
             pending.remove(&index);
         }
+        if added_keyframe {
+            setup_ready = builder.setup_ready();
+        }
         let progress = builder.progress();
-        if should_stop_early(start.elapsed().as_secs_f64(), &progress) {
+        if setup_ready && should_stop_early(start.elapsed().as_secs_f64(), &progress) {
             early_stop = Some((progress, start.elapsed().as_secs_f64()));
             break;
         }

@@ -762,7 +762,9 @@ index 28dd6d9..d01a01f 100644
          let setup_label = if self.setup_running {
              gettext("Capturing...")
          } else if has_setup {
-@@ -2109,6 +2390,27 @@ impl SimpleComponent for EnvironmentPage {
+@@ -2109,6 +2390,29 @@ impl SimpleComponent for EnvironmentPage {
++        } else if let Some(error) = &self.setup_err {
++            w.setup_row.set_subtitle(error);
          } else {
              w.setup_row.set_subtitle(&setup_sub);
          }
@@ -790,7 +792,7 @@ index 28dd6d9..d01a01f 100644
      }
  }
  
-@@ -2349,3 +2651,166 @@ impl SimpleComponent for ControllersPage {
+@@ -2349,3 +2653,166 @@ impl SimpleComponent for ControllersPage {
          w.right.show(self.status.as_ref(), false);
      }
  }

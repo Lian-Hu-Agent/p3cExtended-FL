@@ -84,11 +84,16 @@ Both write `room/map.bin` and `room/room.json`. The first frame becomes the room
 
 `--seconds` is the capture ceiling. After at least 15 s, `live-build` stops early and runs
 refinement once it has at least 8 keyframes, 200 landmarks seen from three or more frames, six
-30-degree heading bins and 0.4 m of keyframe position span; otherwise it keeps capturing to the
+30-degree heading bins, 0.4 m of keyframe position span, and the current map can already detect a
+floor and infer an obstacle-bounded free play area; otherwise it keeps capturing to the
 ceiling. Feature extraction runs across cameras in parallel, multi-view refinement runs across
 worker threads, and the final line reports capture and refinement time. Pose quaternions are
 normalized in both the Monado tap and roommap frame parser; a frame without a valid rotation is
 skipped instead of making the final map save fail.
+
+If automatic floor or play-area detection still fails, the **Floor & room center** row in Envision
+shows the exact `setup capture` error. Set measured **Play-area width/depth** values as prompted
+and capture again; the room map does not need to be deleted.
 
 ### Relocalize
 

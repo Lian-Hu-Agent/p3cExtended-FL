@@ -385,6 +385,28 @@ impl MapBuilder {
             position_span_m,
         }
     }
+
+    /// Whether the map accumulated so far is already good enough for the room-setup flow to
+    /// find a floor and infer a free play area from the latest head position.
+    pub fn setup_ready(&self) -> bool {
+        let Some(last) = self.map.keyframes.last() else {
+            return false;
+        };
+        let Some(floor) = crate::setup::floor_layers(&self.map, last.pose.t[1])
+            .into_iter()
+            .next()
+        else {
+            return false;
+        };
+        let yaw = crate::quat::yaw_of(crate::quat::quat_of(&last.pose.r));
+        crate::setup::free_area(
+            &self.map,
+            [last.pose.t[0], last.pose.t[2]],
+            yaw,
+            floor.y,
+        )
+        .is_ok()
+    }
 }
 
 #[cfg(test)]
@@ -413,6 +435,7 @@ mod tests {
         )
         .unwrap();
         let mut builder = MapBuilder::new(rig, 0.2, 15.0);
+        assert!(!builder.setup_ready());
         let frame = Frame {
             index: 1,
             ts_ns: Some(1),

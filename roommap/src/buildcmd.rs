@@ -5,6 +5,7 @@ use crate::frames;
 use crate::mapbuild::{FrameOutcome, MapBuilder};
 use crate::tracking;
 use std::path::PathBuf;
+use std::time::Instant;
 
 /// A map with fewer landmarks than this cannot support the relocalization inlier threshold.
 pub const MIN_MAP_POINTS: usize = 100;
@@ -43,9 +44,12 @@ pub fn run(a: &Args) -> Result<(), String> {
             FrameOutcome::Added => {}
             FrameOutcome::Skipped => skipped += 1,
             FrameOutcome::Empty => empty += 1,
+            FrameOutcome::InvalidPose => skipped += 1,
         }
     }
+    let refine_start = Instant::now();
     let (map, stats) = builder.finish();
+    let refine_s = refine_start.elapsed().as_secs_f64();
     if stats.keyframes == 0 {
         return Err(format!(
             "no keyframe with triangulated points ({empty} empty candidate frames, {skipped} frames skipped)"
@@ -60,13 +64,14 @@ pub fn run(a: &Args) -> Result<(), String> {
     }
     map.save(&a.out).map_err(|e| e.to_string())?;
     println!(
-        "map: {} keyframes, {} points, {} multi-view landmarks, drift trusted {} ({} frames skipped, {} empty candidates) -> {}",
+        "map: {} keyframes, {} points, {} multi-view landmarks, drift trusted {} ({} frames skipped, {} empty candidates; refinement {:.1} s) -> {}",
         stats.keyframes,
         map.points(),
         stats.multi_view_landmarks,
         map.precision.verified,
         skipped,
         empty,
+        refine_s,
         a.out.display()
     );
     Ok(())

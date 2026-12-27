@@ -359,6 +359,8 @@ fn decode_shm_payload(
             let q = [v[3], v[4], v[5], v[6]];
             let n2: f64 = q.iter().map(|x| x * x).sum();
             if v.iter().all(|x| x.is_finite()) && (1e-6..=1e6).contains(&n2) {
+                let n = n2.sqrt();
+                let q = [q[0] / n, q[1] / n, q[2] / n, q[3] / n];
                 slam_pose = Some(Pose {
                     r: mat_of(q),
                     t: [v[0], v[1], v[2]],
@@ -518,7 +520,8 @@ mod tests {
         put_slot(&mut b, 0, 1, 123456, &[7]);
         let base = SHM_HEADER_LEN;
         b[base + 12..base + 16].copy_from_slice(&1u32.to_le_bytes());
-        let pose = [0.25f64, -0.5, 1.0, 0.0, 0.0, 0.0, 1.0];
+        // The ring stores f32-derived values and need not be exactly unit length.
+        let pose = [0.25f64, -0.5, 1.0, 0.0, 0.0, 0.0, 2.0];
         for (i, v) in pose.iter().enumerate() {
             b[base + 16 + i * 8..base + 24 + i * 8].copy_from_slice(&v.to_le_bytes());
         }
@@ -528,6 +531,7 @@ mod tests {
         let pose = snapshot.frames[0].slam_pose.unwrap();
         assert_eq!(pose.t, [0.25, -0.5, 1.0]);
         assert!((pose.r[0][0] - 1.0).abs() < 1e-12);
+        assert!(crate::geom::orthonormality_error(&pose.r) < 1e-12);
         let _ = std::fs::remove_file(path);
     }
 

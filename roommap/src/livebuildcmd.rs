@@ -3,11 +3,26 @@
 use crate::calib;
 use crate::frames;
 use crate::headring;
-use crate::mapbuild::{FrameOutcome, MapBuilder};
+use crate::mapbuild::{BuildProgress, FrameOutcome, MapBuilder, MIN_MULTI_VIEW_LANDMARKS};
 use crate::runtime;
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
+
+/// Early-stop policy: `--seconds` is the maximum window. After this minimum capture time we may
+/// stop once there is substantial multi-view evidence and the user has actually looked around.
+const EARLY_STOP_MIN_SECONDS: f64 = 15.0;
+const EARLY_STOP_MIN_KEYFRAMES: usize = 8;
+const EARLY_STOP_MIN_YAW_BINS: u32 = 6;
+const EARLY_STOP_MIN_SPAN_M: f64 = 0.4;
+
+fn should_stop_early(elapsed_s: f64, p: &BuildProgress) -> bool {
+    elapsed_s >= EARLY_STOP_MIN_SECONDS
+        && p.keyframes >= EARLY_STOP_MIN_KEYFRAMES
+        && p.multi_view_candidates >= MIN_MULTI_VIEW_LANDMARKS * 2
+        && p.yaw_bins >= EARLY_STOP_MIN_YAW_BINS
+        && p.position_span_m >= EARLY_STOP_MIN_SPAN_M
+}
 
 /// Live-build arguments.
 pub struct Args {
@@ -56,6 +71,7 @@ pub fn run(a: &Args) -> Result<(), String> {
     let mut total = 0usize;
     let start = Instant::now();
     let mut last_err = String::new();
+    let mut early_stop: Option<(BuildProgress, f64)> = None;
 
     while start.elapsed().as_secs_f64() < a.seconds {
         let head = match headring::load_snapshot(&ring_path) {
@@ -151,14 +167,31 @@ pub fn run(a: &Args) -> Result<(), String> {
                 .map_err(|e| format!("frame {index}: {e}"))?
             {
                 FrameOutcome::Added => {}
-                FrameOutcome::Skipped | FrameOutcome::Empty => {}
+                FrameOutcome::Skipped | FrameOutcome::Empty | FrameOutcome::InvalidPose => {}
             }
             completed.insert(index);
             pending.remove(&index);
         }
+        let progress = builder.progress();
+        if should_stop_early(start.elapsed().as_secs_f64(), &progress) {
+            early_stop = Some((progress, start.elapsed().as_secs_f64()));
+            break;
+        }
         std::thread::sleep(Duration::from_millis(50));
     }
+    let refine_start = Instant::now();
     let (map, stats) = builder.finish();
+    let refine_s = refine_start.elapsed().as_secs_f64();
+    if let Some((p, elapsed)) = early_stop {
+        println!(
+            "live build: early stop after {:.1} s ({} keyframes, >= {} multi-view candidates, {} yaw bins, {:.2} m span)",
+            elapsed,
+            p.keyframes,
+            p.multi_view_candidates,
+            p.yaw_bins,
+            p.position_span_m
+        );
+    }
     if stats.keyframes == 0 {
         return Err(format!(
             "no fresh same-pid keyframes captured ({total} frames tried; {last_err}); start Monado with PIMAX_ROOMMAP_FRAMES=1 and PIMAX_ANCHOR=1"
@@ -174,12 +207,43 @@ pub fn run(a: &Args) -> Result<(), String> {
     }
     map.save(&a.out).map_err(|e| e.to_string())?;
     println!(
-        "live build: {} keyframes, {} points, {} multi-view landmarks, drift trusted {} -> {}",
+        "live build: {} keyframes, {} points, {} multi-view landmarks, drift trusted {} (elapsed {:.1} s, refinement {:.1} s) -> {}",
         stats.keyframes,
         map.points(),
         stats.multi_view_landmarks,
         map.precision.verified,
+        start.elapsed().as_secs_f64(),
+        refine_s,
         a.out.display()
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ready() -> BuildProgress {
+        BuildProgress {
+            keyframes: 10,
+            multi_view_candidates: 250,
+            yaw_bins: 7,
+            position_span_m: 0.6,
+        }
+    }
+
+    #[test]
+    fn early_stop_needs_time_landmarks_coverage_and_movement() {
+        assert!(should_stop_early(15.0, &ready()));
+        assert!(!should_stop_early(14.9, &ready()));
+        let mut p = ready();
+        p.multi_view_candidates = 199;
+        assert!(!should_stop_early(20.0, &p));
+        let mut p = ready();
+        p.yaw_bins = 5;
+        assert!(!should_stop_early(20.0, &p));
+        let mut p = ready();
+        p.position_span_m = 0.3;
+        assert!(!should_stop_early(20.0, &p));
+    }
 }

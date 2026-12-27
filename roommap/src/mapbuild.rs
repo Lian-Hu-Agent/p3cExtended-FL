@@ -26,6 +26,8 @@ pub enum FrameOutcome {
     Skipped,
     /// No stereo points were triangulated.
     Empty,
+    /// The exposure-time tracker pose was non-finite or not a rotation.
+    InvalidPose,
 }
 
 /// Final construction statistics.
@@ -35,6 +37,39 @@ pub struct BuildStats {
     pub multi_view_landmarks: usize,
     pub skipped: usize,
     pub empty: usize,
+}
+
+/// Live progress used by callers to decide whether enough of the room has been captured.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BuildProgress {
+    pub keyframes: usize,
+    /// Landmarks that already have at least three observations (refinement still runs at finish).
+    pub multi_view_candidates: usize,
+    /// Number of 30-degree heading buckets covered by keyframes (0-12).
+    pub yaw_bins: u32,
+    /// Diagonal of the keyframe-position bounding box (metres).
+    pub position_span_m: f64,
+}
+
+fn coverage(poses: &[Pose]) -> (u32, f64) {
+    let mut bins = 0u32;
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for p in poses {
+        let forward = geom::mat_vec(&p.r, [0.0, 0.0, -1.0]);
+        let yaw = forward[0].atan2(-forward[2]).rem_euclid(std::f64::consts::TAU);
+        bins |= 1 << ((yaw / std::f64::consts::TAU * 12.0).floor() as u8 % 12);
+        for i in 0..3 {
+            lo[i] = lo[i].min(p.t[i]);
+            hi[i] = hi[i].max(p.t[i]);
+        }
+    }
+    let span = if poses.is_empty() {
+        0.0
+    } else {
+        ((hi[0] - lo[0]).powi(2) + (hi[1] - lo[1]).powi(2) + (hi[2] - lo[2]).powi(2)).sqrt()
+    };
+    (bins.count_ones(), span)
 }
 
 struct Track {
@@ -143,6 +178,14 @@ impl MapBuilder {
         frame: &Frame,
         slam_from_body: &Pose,
     ) -> Result<FrameOutcome, String> {
+        let ortho = geom::orthonormality_error(&slam_from_body.r);
+        if !ortho.is_finite()
+            || ortho > 1e-6
+            || slam_from_body.t.iter().any(|v| !v.is_finite())
+        {
+            self.skipped += 1;
+            return Ok(FrameOutcome::InvalidPose);
+        }
         let room_from_body = match self.origin {
             Some(o) => o.compose(slam_from_body),
             None => {
@@ -165,13 +208,36 @@ impl MapBuilder {
             return Ok(FrameOutcome::Skipped);
         }
         let imgs = calib::frame_images(&self.rig, &frame.images)?;
-        let feats: Vec<_> = self
-            .rig
-            .cams
-            .iter()
-            .zip(&imgs)
-            .map(|(c, im)| stereo::features(im, c, &OrbParams::default()))
-            .collect();
+        let op = OrbParams::default();
+        let feats: Vec<_> = if self.rig.cams.len() <= 1 {
+            self.rig
+                .cams
+                .iter()
+                .zip(&imgs)
+                .map(|(c, im)| stereo::features(im, c, &op))
+                .collect()
+        } else {
+            // Feature extraction dominates keyframe time and cameras are independent.
+            let mut slots: Vec<Option<_>> = (0..self.rig.cams.len()).map(|_| None).collect();
+            let op_ref = &op;
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = self
+                    .rig
+                    .cams
+                    .iter()
+                    .zip(&imgs)
+                    .enumerate()
+                    .map(|(i, (c, im))| {
+                        scope.spawn(move || (i, stereo::features(im, c, op_ref)))
+                    })
+                    .collect();
+                for handle in handles {
+                    let (i, f) = handle.join().expect("feature worker panicked");
+                    slots[i] = Some(f);
+                }
+            });
+            slots.into_iter().map(|f| f.expect("camera feature slot")).collect()
+        };
         let pts = stereo::triangulate(
             &feats[0],
             &feats[1],
@@ -245,17 +311,52 @@ impl MapBuilder {
 
     /// Refine landmarks, mark whether the map meets the drift-correction precision gate, and return it.
     pub fn finish(mut self) -> (RoomMap, BuildStats) {
-        let mut multi_view = 0u32;
         let mut ids: Vec<u32> = self.tracks.keys().copied().collect();
         ids.sort_unstable();
-        for id in ids {
-            let Some(t) = self.tracks.get(&id) else {
-                continue;
-            };
-            if t.obs.len() < 3 {
-                continue;
-            }
-            if let Some((p, rms, kept)) = refine::refine(&t.obs, t.p, REFINE_CUTOFF_DEG) {
+        let work: Vec<(u32, &Track)> = ids
+            .into_iter()
+            .filter_map(|id| {
+                let t = self.tracks.get(&id)?;
+                (t.obs.len() >= 3).then_some((id, t))
+            })
+            .collect();
+        let threads = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
+            .min(work.len().max(1));
+        let refined: Vec<(u32, Option<([f64; 3], f64, usize)>)> = if threads <= 1 {
+            work.iter()
+                .map(|(id, t)| {
+                    (*id, refine::refine(&t.obs, t.p, REFINE_CUTOFF_DEG))
+                })
+                .collect()
+        } else {
+            let chunk = work.len().div_ceil(threads);
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = work
+                    .chunks(chunk)
+                    .map(|chunk| {
+                        scope.spawn(move || {
+                            chunk
+                                .iter()
+                                .map(|(id, t)| {
+                                    (*id, refine::refine(&t.obs, t.p, REFINE_CUTOFF_DEG))
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                    })
+                    .collect();
+                let mut out = Vec::with_capacity(work.len());
+                for handle in handles {
+                    out.extend(handle.join().expect("refinement worker panicked"));
+                }
+                out
+            })
+        };
+        drop(work);
+        let mut multi_view = 0u32;
+        for (id, result) in refined {
+            if let Some((p, rms, kept)) = result {
                 if kept >= 3 && rms.is_finite() && rms <= VERIFY_MAX_RMS_DEG {
                     self.map.set_landmark_position(id, p);
                     multi_view += 1;
@@ -271,5 +372,60 @@ impl MapBuilder {
             empty: self.empty,
         };
         (self.map, stats)
+    }
+
+    /// Cheap snapshot of how much evidence has accumulated so far (no refinement work).
+    pub fn progress(&self) -> BuildProgress {
+        let poses: Vec<Pose> = self.map.keyframes.iter().map(|k| k.pose).collect();
+        let (yaw_bins, position_span_m) = coverage(&poses);
+        BuildProgress {
+            keyframes: self.map.keyframes.len(),
+            multi_view_candidates: self.tracks.values().filter(|t| t.obs.len() >= 3).count(),
+            yaw_bins,
+            position_span_m,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::calib;
+    use crate::frames::Frame;
+    use crate::quat::{mat_of, qyaw};
+
+    #[test]
+    fn coverage_counts_heading_buckets_and_position_span() {
+        let poses = vec![
+            Pose { r: mat_of(qyaw(0.0)), t: [0.0, 0.0, 0.0] },
+            Pose { r: mat_of(qyaw(1.0)), t: [0.3, 0.0, 0.4] },
+        ];
+        let (bins, span) = coverage(&poses);
+        assert_eq!(bins, 2);
+        assert!((span - 0.5).abs() < 1e-9);
+        assert_eq!(coverage(&[]), (0, 0.0));
+    }
+
+    #[test]
+    fn invalid_tracker_pose_is_skipped_instead_of_poisoning_the_map() {
+        let rig = calib::parse(
+            r#"{"cams":[{"id":0,"width":8,"height":8,"fx":4.0,"fy":4.0,"cx":4.0,"cy":4.0,"k":[0,0,0,0],"body_from_cam":{"t":[0,0,0],"q":[0,0,0,1]}},{"id":1,"width":8,"height":8,"fx":4.0,"fy":4.0,"cx":4.0,"cy":4.0,"k":[0,0,0,0],"body_from_cam":{"t":[0.1,0,0],"q":[0,0,0,1]}}]}"#,
+        )
+        .unwrap();
+        let mut builder = MapBuilder::new(rig, 0.2, 15.0);
+        let frame = Frame {
+            index: 1,
+            ts_ns: Some(1),
+            slam_pose: None,
+            images: Vec::new(),
+        };
+        let bad = Pose { r: [[0.0; 3]; 3], t: [0.0; 3] };
+        assert_eq!(
+            builder.add_frame(1, &frame, &bad).unwrap(),
+            FrameOutcome::InvalidPose
+        );
+        let (map, _) = builder.finish();
+        assert!(map.keyframes.is_empty());
+        assert!(map.try_encode().is_ok());
     }
 }

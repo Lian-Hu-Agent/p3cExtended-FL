@@ -122,7 +122,7 @@ diff --git a/src/xrt/drivers/pimax_p3c/src/device/camera/mod.rs b/src/xrt/driver
          }
      }
  
-@@ -196,10 +196,22 @@
+@@ -196,10 +196,29 @@
          }
          self.last_visual = (device_us, timestamp_ns);
          self.visual_exposure.update(&self.tracking, header, &band.cams(0, self.visual_sinks.len()));
@@ -133,7 +133,14 @@ diff --git a/src/xrt/drivers/pimax_p3c/src/device/camera/mod.rs b/src/xrt/driver
 +            self.tracking.slam_pose(timestamp_ns).map(|r| {
 +                let p = r.pose.position;
 +                let q = r.pose.orientation;
-+                [p.x as f64, p.y as f64, p.z as f64, q.x as f64, q.y as f64, q.z as f64, q.w as f64]
++                let (qx, qy, qz, qw) = (q.x as f64, q.y as f64, q.z as f64, q.w as f64);
++                let n = (qx * qx + qy * qy + qz * qz + qw * qw).sqrt();
++                let (qx, qy, qz, qw) = if n.is_finite() && n > 1e-12 {
++                    (qx / n, qy / n, qz / n, qw / n)
++                } else {
++                    (0.0, 0.0, 0.0, 1.0)
++                };
++                [p.x as f64, p.y as f64, p.z as f64, qx, qy, qz, qw]
 +            })
 +        } else {
 +            None

@@ -71,6 +71,10 @@ p3c-roommap live-build \
   --calib "$XDG_RUNTIME_DIR/pimax-p3c/calibration.json" \
   --seconds 60
 
+# `--seconds` 是采集上限：至少 15 秒后，若已有至少 8 个关键帧、200 个三视角以上候选地标、
+# 至少 6 个 30° 朝向分区和 0.4 m 的位置跨度，live-build 会提前结束并开始精化；
+# 否则继续采集到 `--seconds` 上限。结束时打印总耗时和精化耗时。
+
 # 或从离线帧序列 + tracking.csv
 p3c-roommap build \
   --frames frames \
@@ -87,6 +91,8 @@ frames/000001/cam0.pgm ...
 ```
 
 也支持 `.png`，或 `frames/000000_cam0.png` 这种扁平命名。
+
+构建会并行提取每个关键帧各相机的特征，并在结束时并行精化多视角地标。帧携带的头部姿态四元数会在 Monado 写入和 roommap 解析两端归一化；无法构成有效旋转的帧会被跳过，不会再让整个地图在保存阶段失败。
 
 `tracking.csv` 每行：
 

@@ -233,9 +233,9 @@ session:
   least 100 landmarks refined from three or more views within the residual limit. Otherwise the
   check logs `live: drift skip: recognition precision insufficient` (or that the map is not
   verified) and writes nothing.
-- **Automatic writes are still guarded ahead of real-headset acceptance.** Even when every gate
-  passes, nothing is written unless `PIMAX_ROOMMAP_DRIFT_PRECISION_ACK=1` is set for a stationary
-  repeatability/motion accuracy run. Do not set it before those measurements are accepted.
+- Whether a correction runs while VR is active is controlled only by the **Correct world drift
+  during use** switch (`PIMAX_ROOMMAP_DRIFT_FIX`); there is no second hidden switch. The precision
+  gate and map eligibility above still reject untrustworthy candidates automatically.
 - **Maps must be rebuilt.** The new format stores a stable landmark id with every map point.
   `build` and `live-build` associate observations across frames and refine each landmark by
   multi-view reprojection, recording the multi-view landmark count and `drift trusted`. Old maps

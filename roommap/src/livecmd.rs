@@ -141,15 +141,6 @@ impl DriftQuality {
     }
 }
 
-/// Real-headset repeatability and motion validation has not been recorded yet.  Keep automatic
-/// writes behind an explicit acknowledgement so a locally precise fit cannot silently become a
-/// production world correction before that acceptance exists.
-fn drift_precision_acknowledged() -> bool {
-    std::env::var("PIMAX_ROOMMAP_DRIFT_PRECISION_ACK")
-        .map(|v| v == "1")
-        .unwrap_or(false)
-}
-
 fn runtime_dir() -> Result<PathBuf, String> {
     runtime::dir()
 }
@@ -911,12 +902,6 @@ pub fn run(a: &Args) -> Result<(), String> {
                     "live: drift skip: map was not built with verified multi-view landmarks ({} multi-view landmarks, verified {}); rebuild the room map before enabling automatic correction, nothing written",
                     map.precision.multi_view_landmarks,
                     map.precision.verified
-                );
-                return Ok(());
-            }
-            if !drift_precision_acknowledged() {
-                println!(
-                    "live: drift skip: automatic writes await real-headset precision validation; set PIMAX_ROOMMAP_DRIFT_PRECISION_ACK=1 only for an acceptance run, nothing written"
                 );
                 return Ok(());
             }

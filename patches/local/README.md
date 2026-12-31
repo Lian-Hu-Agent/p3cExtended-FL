@@ -24,7 +24,7 @@ The Monado series is consolidated into seven net-change patches (`0001`–`0007`
 applied in filename order on top of Monado commit
 `61fda93d0408b34dc9f756e9c280c582858d9ba8`. This replaces the former 54-patch
 `0001`–`0054` series without changing the final source tree, tests or defaults.
-The later `0008` and `0009` patches apply in order on top of `0001`–`0007`.
+The later `0008`–`0011` patches apply in order on top of `0001`–`0007`.
 The feature notes and tunables below retain their former feature-era patch
 numbers; use this table for the current files.
 
@@ -40,6 +40,7 @@ numbers; use this table for the current files.
 | `0008-constellation-reacquisition-latency.patch` | Re-acquisition latency: unresolved pending jump confirmation becomes eligible for the existing stuck rescue after `ESCAPE_STUCK_S`; re-acquiring pending comparisons use the configured fast-hand speed/rate limits with a 50 ms/capped allowance; and a high-quality (≥6 matched blobs, RMS ≤1.5 px, within arm's reach) full pose confirmed over independent exposures after a prior-less gap of at least `ESCAPE_STUCK_S` can bypass the stale orientation-fallback residual and no-prior 90° ceiling. Fused-prior rules (including untrusted/timeout-inflated priors) and all anti-steal, cross-model, cross-camera and head-hard-limit guards remain in force; no new environment variable. |
 | `0009-anchor-smooth-drift-rebase.patch` | Room-anchor smooth rebase: parse an optional `smooth 1` line in `pimax-anchor.offset`; blend a marked update from the visible previous offset to the new target at ≤0.15 m/s and ≤6°/s (minimum 0.5 s) with shortest-path slerp and mid-blend retargeting for head, controllers and gaze; keep startup/manual/legacy files immediate and keep recording raw pre-offset head poses for the next room relocalization. Add Rust parsing/blend/retarget tests. |
 | `0010-roommap-exposure-time-frame-pose.patch` | Frame tap version 2 carries the raw SLAM head pose queried at the image's exposure timestamp in each slot (flags bit 0 marks it valid). Roommap live drift checks use this pose directly instead of a nearest head-ring sample, removing motion-dependent millisecond pairing error. |
+| `0011-constellation-fast-swing-reacquire.patch` | Fast-swing re-acquisition evidence: the orientation fallback records cumulative calibrated gyro rotation since the last accepted optical anchor (time-bounded query, invalidated on IMU gaps). A high-quality re-acquiring solve (≥6 blobs, RMS ≤1.5 px, within arm's reach) after at least `JUMP_GYRO_AGREE_DEG` of rotation and with stale-prior residual ≤ `JUMP_NO_PRIOR_MAX_DEG` can enter independent-exposure confirmation even with a fused prior; two (or the existing three) exposures must agree on position and on optical relative rotation within `JUMP_GYRO_AGREE_DEG`. Only after that confirmation may it bypass the stale absolute residual and reset fusion before seeding. Single exposures, >90° residuals, relative-rotation mismatches, low-quality/ownership/head-limit failures and the legacy 2 s rescue path are unchanged; no new environment variable. |
 
 The complete `0001`–`0007` series applies in order to clean exports of the pin above;
 its final tree (`852fe54a30759d3826c7b0957284a7b68d2c2892`) is byte-identical to the

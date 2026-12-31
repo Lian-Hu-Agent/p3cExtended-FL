@@ -1,0 +1,882 @@
+diff --git a/src/xrt/tracking/constellation/optimizer/sensor_fusion.cpp b/src/xrt/tracking/constellation/optimizer/sensor_fusion.cpp
+index ef0be1b..9ab4c04 100644
+--- a/src/xrt/tracking/constellation/optimizer/sensor_fusion.cpp
++++ b/src/xrt/tracking/constellation/optimizer/sensor_fusion.cpp
+@@ -4141,6 +4141,11 @@ SensorFusion::updateOrientationFallbackLocked()
+ 			fallback.anchor_timestamp_ns = reckon.time_ns;
+ 			fallback.Qcv_world_device = map_quat_f64(reckon.Qcv_world_device).normalized();
+ 			fallback.last_gyro_rad_s = Eigen::Vector3d::Zero();
++			fallback.rotation_travel_rad = 0.0;
++			fallback.rotation_travel_count = 1;
++			fallback.rotation_travel_head = 0;
++			fallback.rotation_travel_history[0].timestamp_ns = reckon.time_ns;
++			fallback.rotation_travel_history[0].travel_rad = 0.0;
+ 			return;
+ 		}
+ 	}
+@@ -4189,8 +4194,24 @@ SensorFusion::updateOrientationFallbackLocked()
+ 		const Eigen::Vector3d gyro = map_vec3_f64(sample.gyro_rad_secs) - fallback.gyro_bias;
+ 		Q_world_imu *= quat_exp_so3(gyro * dt);
+ 		Q_world_imu.normalize();
++		const double rate = gyro.norm();
++		if (std::isfinite(rate) && std::isfinite(dt)) {
++			fallback.rotation_travel_rad += rate * dt;
++		}
+ 		fallback.last_gyro_rad_s = gyro;
+ 		fallback.timestamp_ns = sample.timestamp_ns;
++		uint32_t point_idx;
++		if (fallback.rotation_travel_count < fallback.kRotationTravelHistoryCapacity) {
++			point_idx = (fallback.rotation_travel_head + fallback.rotation_travel_count) %
++			            fallback.kRotationTravelHistoryCapacity;
++			fallback.rotation_travel_count++;
++		} else {
++			point_idx = fallback.rotation_travel_head;
++			fallback.rotation_travel_head =
++			    (fallback.rotation_travel_head + 1) % fallback.kRotationTravelHistoryCapacity;
++		}
++		fallback.rotation_travel_history[point_idx].timestamp_ns = sample.timestamp_ns;
++		fallback.rotation_travel_history[point_idx].travel_rad = fallback.rotation_travel_rad;
+ 	}
+ 	fallback.Qcv_world_device = (Q_world_imu * fallback.Qcv_model_imu.conjugate()).normalized();
+ }
+@@ -4211,6 +4232,11 @@ SensorFusion::setOrientationFallback(const xrt_pose &Txr_world_device, timepoint
+ 	fallback.anchor_timestamp_ns = timestamp_ns;
+ 	fallback.Qcv_world_device = map_quat(Tcv_world_device.orientation).cast<double>().normalized();
+ 	fallback.last_gyro_rad_s = Eigen::Vector3d::Zero();
++	fallback.rotation_travel_rad = 0.0;
++	fallback.rotation_travel_count = 1;
++	fallback.rotation_travel_head = 0;
++	fallback.rotation_travel_history[0].timestamp_ns = timestamp_ns;
++	fallback.rotation_travel_history[0].travel_rad = 0.0;
+ }
+ 
+ bool
+@@ -4225,6 +4251,46 @@ SensorFusion::getOrientationFallbackForCorroboration(timepoint_ns requested_time
+ 	return this->getOrientationFallbackImpl(requested_time_ns, out_orientation, true);
+ }
+ 
++bool
++SensorFusion::getOrientationFallbackRotationTravel(timepoint_ns requested_time_ns, float *out_deg) const
++{
++	if (out_deg == nullptr) {
++		return false;
++	}
++	std::lock_guard<std::mutex> guard(this->orientation_fallback_mutex);
++	const auto &fallback = this->orientation_fallback;
++	if (!fallback.valid || requested_time_ns < fallback.anchor_timestamp_ns) {
++		return false;
++	}
++	const int64_t max_gap_ms = debug_get_num_option_sensor_fusion_fallback_gap_ms();
++	if (max_gap_ms > 0 && requested_time_ns > fallback.timestamp_ns &&
++	    requested_time_ns - fallback.timestamp_ns > max_gap_ms * U_TIME_1MS_IN_NS) {
++		return false;
++	}
++	const int64_t max_age_ms = debug_get_num_option_sensor_fusion_fallback_max_age_ms();
++	if (max_age_ms > 0 && fallback.anchor_timestamp_ns > 0 &&
++	    requested_time_ns - fallback.anchor_timestamp_ns > max_age_ms * U_TIME_1MS_IN_NS) {
++		return false;
++	}
++	bool found = false;
++	double travel_rad = 0.0;
++	for (uint32_t i = 0; i < fallback.rotation_travel_count; i++) {
++		const auto &point =
++		    fallback.rotation_travel_history[(fallback.rotation_travel_head + i) %
++		                                     fallback.kRotationTravelHistoryCapacity];
++		if (point.timestamp_ns > requested_time_ns) {
++			break;
++		}
++		found = true;
++		travel_rad = point.travel_rad;
++	}
++	if (!found) {
++		return false;
++	}
++	*out_deg = (float)(travel_rad * (180.0 / M_PI));
++	return true;
++}
++
+ bool
+ SensorFusion::getOrientationFallbackImpl(timepoint_ns requested_time_ns,
+                                          xrt_quat *out_orientation,
+diff --git a/src/xrt/tracking/constellation/optimizer/sensor_fusion.hpp b/src/xrt/tracking/constellation/optimizer/sensor_fusion.hpp
+index 351fa25..80fe27d 100644
+--- a/src/xrt/tracking/constellation/optimizer/sensor_fusion.hpp
++++ b/src/xrt/tracking/constellation/optimizer/sensor_fusion.hpp
+@@ -614,6 +614,18 @@ public: // Fields
+ 	 */
+ 	struct OrientationFallback
+ 	{
++		struct RotationTravelPoint
++		{
++			timepoint_ns timestamp_ns{0};
++			double travel_rad{0.0};
++		};
++
++		/*!
++		 * Recent cumulative gyro rotation samples, used to answer travel queries at an exposure timestamp that is
++		 * slightly behind the newest integrated IMU sample without consuming samples from the future.
++		 */
++		static constexpr uint32_t kRotationTravelHistoryCapacity = 512;
++
+ 		bool valid{false};
+ 		timepoint_ns timestamp_ns{0};
+ 		timepoint_ns anchor_timestamp_ns{0};
+@@ -621,6 +633,11 @@ public: // Fields
+ 		Eigen::Quaterniond Qcv_model_imu{Eigen::Quaterniond::Identity()};
+ 		Eigen::Vector3d gyro_bias{Eigen::Vector3d::Zero()};
+ 		Eigen::Vector3d last_gyro_rad_s{Eigen::Vector3d::Zero()};
++		//! Cumulative calibrated gyro rotation path since @ref anchor_timestamp_ns.
++		double rotation_travel_rad{0.0};
++		std::array<RotationTravelPoint, kRotationTravelHistoryCapacity> rotation_travel_history{};
++		uint32_t rotation_travel_count{0};
++		uint32_t rotation_travel_head{0};
+ 	};
+ 
+ 	OrientationFallback orientation_fallback;
+@@ -853,6 +870,15 @@ public: // Methods
+ 	bool
+ 	getOrientationFallbackForCorroboration(timepoint_ns requested_time_ns, xrt_quat *out_orientation) const;
+ 
++	/*!
++	 * Returns the cumulative calibrated gyro rotation path in degrees since the latest optical anchor, up to
++	 * @p requested_time_ns. Only IMU samples at or before @p requested_time_ns are counted. The query fails when
++	 * the fallback is invalid, has an IMU gap, its optical anchor has expired, or the requested time precedes the
++	 * retained rotation history.
++	 */
++	bool
++	getOrientationFallbackRotationTravel(timepoint_ns requested_time_ns, float *out_deg) const;
++
+ 	/*!
+ 	 * Runs preintegration, and when @p have_new_input says the window has gained something to solve over,
+ 	 * builds the problem, then solves it if need-be.
+diff --git a/src/xrt/tracking/constellation/t_constellation_tracker.cpp b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
+index 9c2e201..193a3ce 100644
+--- a/src/xrt/tracking/constellation/t_constellation_tracker.cpp
++++ b/src/xrt/tracking/constellation/t_constellation_tracker.cpp
+@@ -3474,6 +3474,36 @@ get_orientation_fallback(Device *device, timepoint_ns timestamp_ns, bool for_cor
+ 	return out;
+ }
+ 
++//! Cumulative calibrated gyro rotation since the latest accepted optical anchor, when the fallback is valid.
++static std::optional<float>
++get_rotation_travel_since_anchor_deg(Device *device, timepoint_ns timestamp_ns)
++{
++	std::optional<float> out;
++	if (device->had_fused_prior.load(std::memory_order_relaxed) && device->sensor_fusion != nullptr &&
++	    t_constellation_optimization_enabled(debug_get_bool_option_constellation_orientation_fallback())) {
++		float travel_deg = 0.0f;
++		if (device->sensor_fusion->getOrientationFallbackRotationTravel(timestamp_ns, &travel_deg) &&
++		    std::isfinite(travel_deg)) {
++			out = travel_deg;
++		}
++	}
++	return out;
++}
++
++//! Difference between the optical and IMU relative rotations across two exposures, in degrees.
++static float
++relative_rotation_error_deg(const xrt_quat &optical_prev,
++                            const xrt_quat &optical_cur,
++                            const xrt_quat &imu_prev,
++                            const xrt_quat &imu_cur)
++{
++	xrt_quat optical_delta = XRT_QUAT_IDENTITY;
++	xrt_quat imu_delta = XRT_QUAT_IDENTITY;
++	math_quat_unrotate(&optical_prev, &optical_cur, &optical_delta);
++	math_quat_unrotate(&imu_prev, &imu_cur, &imu_delta);
++	return quat_angle_deg(optical_delta, imu_delta);
++}
++
+ // A first-frame translation recovery this far from the fused prior is far beyond the normal gate and needs a
+ // second exposure agreeing with it before it may move the device.
+ static float
+@@ -3515,7 +3545,8 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+                           const std::optional<xrt_quat> &imu_corroboration_orientation,
+                           bool *out_confirmed_jump,
+                           bool *out_jump_pending,
+-                          float rms_reproj)
++                          float rms_reproj,
++                          bool *out_fast_reacquire)
+ {
+ 	*out_recovery_rejected = false;
+ 	*out_jump_candidate = false;
+@@ -3525,6 +3556,9 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+ 	if (out_jump_pending != nullptr) {
+ 		*out_jump_pending = false;
+ 	}
++	if (out_fast_reacquire != nullptr) {
++		*out_fast_reacquire = false;
++	}
+ 
+ 	const float jump_cm = (float)debug_get_num_option_constellation_jump_confirm_cm();
+ 	const float jump_deg = (float)debug_get_num_option_constellation_jump_confirm_deg();
+@@ -3649,6 +3683,13 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+ 	    head_max_cm > 0.0f && Txr_world_origin.has_value() && candidate_from_head_cm <= head_max_cm;
+ 	const bool candidate_high_quality =
+ 	    matched_blobs >= 6 && std::isfinite(rms_reproj) && rms_reproj <= 1.5f;
++	const int64_t no_prior_max_deg = debug_get_num_option_constellation_jump_no_prior_max_deg();
++	const int64_t gyro_agree_deg = debug_get_num_option_constellation_jump_gyro_agree_deg();
++	std::optional<float> fast_swing_travel_deg;
++	if (fallback_enabled && reacquire && self_last.has_value() && candidate_high_quality &&
++	    candidate_within_arm_reach && Txr_world_origin.has_value()) {
++		fast_swing_travel_deg = get_rotation_travel_since_anchor_deg(device, sample.timestamp_ns);
++	}
+ 	const bool long_gap_fallback_override =
+ 	    escape_stuck_s > 0 && fallback_enabled && device->had_fused_prior.load(std::memory_order_relaxed) &&
+ 	    reacquire && !Txr_world_device_prior.has_value() && self_last.has_value() && far_from_prior &&
+@@ -3708,6 +3749,32 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+ 	} else {
+ 		confirmed_reference_orientation = imu_reference_orientation;
+ 	}
++	/*
++	 * Fast-swing re-acquisition: after a brief FOV exit the fused prior can still exist while the hand has rotated
++	 * and moved enough that a correct solve disagrees with it. Let a complete, high-quality solve that follows a
++	 * substantial rotation (the gyro fallback's cumulative path since the last accepted pose) enter the normal
++	 * independent-exposure confirmation instead of being finalized by the stale absolute veto. The absolute
++	 * disagreement is still bounded by JUMP_NO_PRIOR_MAX_DEG so this cannot admit an obvious flip, and no single
++	 * exposure is ever accepted through this path.
++	 */
++	float imu_reference_residual_deg = -1.0f;
++	if (imu_reference_orientation.has_value()) {
++		imu_reference_residual_deg =
++		    quat_angle_deg(*imu_reference_orientation, Txr_world_device.orientation);
++	}
++	const bool fast_swing_reacquire_candidate =
++	    fallback_enabled && !long_gap_fallback_override && reacquire && self_last.has_value() &&
++	    candidate_high_quality &&
++	    candidate_within_arm_reach && Txr_world_origin.has_value() && imu_reference_orientation.has_value() &&
++	    fast_swing_travel_deg.has_value() && gyro_agree_deg > 0 && no_prior_max_deg > 0 &&
++	    *fast_swing_travel_deg >= (float)gyro_agree_deg && imu_reference_residual_deg >= 0.0f &&
++	    imu_reference_residual_deg <= (float)no_prior_max_deg &&
++	    (Txr_world_device_prior.has_value() || (moved_deg >= 0.0f && moved_deg <= (float)no_prior_max_deg));
++	// Only candidates that the old absolute residual or far-jump gates would actually hold need the early path;
++	// an otherwise ordinary in-gate re-acquisition keeps its existing single-exposure acceptance.
++	const bool needs_fast_swing_confirmation =
++	    fast_swing_reacquire_candidate &&
++	    (far_from_prior || imu_reference_residual_deg > (float)gyro_agree_deg);
+ 	/*
+ 	 * Positive orientation evidence uses a wider window than the veto: once the optical anchor is older than the
+ 	 * fallback age bound the references above stop vetoing (so the optical re-acquisition is not locked out), but the
+@@ -3835,11 +3902,11 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+ 	    uncertain_prior_fallback
+ 	        ? std::max<int64_t>(imu_deg, debug_get_num_option_constellation_jump_no_prior_max_deg())
+ 	        : imu_deg;
+-	if (imu_veto_deg > 0 && imu_reference_orientation.has_value() && !long_gap_fallback_override) {
++	if (imu_veto_deg > 0 && imu_reference_orientation.has_value() && !long_gap_fallback_override &&
++	    !needs_fast_swing_confirmation) {
+ 		const int64_t gap_ns = self_last.has_value() ? sample.timestamp_ns - self_last->timestamp_ns : 0;
+ 		if (imu_window_s <= 0 || (gap_ns > 0 && gap_ns <= imu_window_s * U_TIME_1S_IN_NS)) {
+-			const float imu_moved_deg =
+-			    quat_angle_deg(*imu_reference_orientation, Txr_world_device.orientation);
++			const float imu_moved_deg = imu_reference_residual_deg;
+ 			if (imu_moved_deg > (float)imu_veto_deg) {
+ 				static std::atomic<uint64_t> imu_refused[8];
+ 				const size_t imu_slot = std::min<size_t>((size_t)device->id, 7);
+@@ -3897,7 +3964,7 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+ 	std::unique_lock<os::Mutex> lock(device->data_lock);
+ 	auto &pending = device->locked_data.pending_jump;
+ 
+-	if (!far_from_prior && !head_suspicious) {
++	if (!far_from_prior && !head_suspicious && !needs_fast_swing_confirmation) {
+ 		pending.valid = false;
+ 		pending.since_ns = 0;
+ 		return true;
+@@ -3924,6 +3991,8 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+ 	}
+ 	bool agrees = false;
+ 	bool compensated = false;
++	bool fast_swing_pair_ok = false;
++	float fast_swing_relative_error_deg = -1.0f;
+ 	float raw_d = -1.0f, raw_a = -1.0f, compared_d = -1.0f, compared_a = -1.0f;
+ 	if (pending.valid && sample.timestamp_ns > pending.last_ns &&
+ 	    (sample.timestamp_ns - pending.last_ns) <= 250 * U_TIME_1MS_IN_NS) {
+@@ -3971,7 +4040,16 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+ 			eff_agree_cm = agree_cm_eff + extra_cm;
+ 			eff_agree_deg = agree_deg_eff + extra_deg;
+ 		}
+-		agrees = compared_d <= eff_agree_cm && compared_a <= eff_agree_deg;
++		if (pending.valid && pending.fast_swing && fast_swing_reacquire_candidate &&
++		    pending.fallback_orientation.has_value() && fallback_for_corroboration.has_value()) {
++			fast_swing_relative_error_deg =
++			    relative_rotation_error_deg(pending.pose.orientation, Txr_world_device.orientation,
++			                                *pending.fallback_orientation, *fallback_for_corroboration);
++			const bool relative_ok = gyro_agree_deg > 0 && std::isfinite(fast_swing_relative_error_deg) &&
++			                         fast_swing_relative_error_deg <= (float)gyro_agree_deg;
++			fast_swing_pair_ok = relative_ok && compared_d >= 0.0f && compared_d <= eff_agree_cm;
++		}
++		agrees = (compared_d <= eff_agree_cm && compared_a <= eff_agree_deg) || fast_swing_pair_ok;
+ 		if (compensated) {
+ 			static std::atomic<uint64_t> compared[8], agreed[8];
+ 			const size_t slot = std::min<size_t>((size_t)device->id, 7);
+@@ -3993,6 +4071,7 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+ 	static std::atomic<uint64_t> held[8], accepted[8];
+ 	const size_t slot = std::min<size_t>((size_t)device->id, 7);
+ 	if (!agrees) {
++		const bool first_fast_hold = !pending.valid && needs_fast_swing_confirmation;
+ 		if (!pending.valid) {
+ 			pending.since_ns = sample.timestamp_ns;
+ 		}
+@@ -4001,9 +4080,23 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+ 		pending.exposures = 1;
+ 		pending.pose = Txr_world_device;
+ 		pending.prior_pose = Txr_world_device_prior;
++		pending.fast_swing = needs_fast_swing_confirmation;
++		pending.fallback_orientation = fallback_for_corroboration;
+ 		if (out_jump_pending != nullptr) {
+ 			*out_jump_pending = true;
+ 		}
++		if (first_fast_hold) {
++			static std::atomic<uint64_t> fast_deferred[8];
++			const uint64_t deferred_n = ++fast_deferred[slot];
++			CT_WARN(tracker,
++			        "Deferred fast-swing reacquisition #%" PRIu64
++			        " of device %d: %.0f deg gyro travel, %.0f deg from stale prior, "
++			        "%.0f cm / %.0f deg from last pose, %u blobs, %.2f px RMS at ts %" PRIi64,
++			        deferred_n, (int)device->id,
++			        fast_swing_travel_deg.has_value() ? *fast_swing_travel_deg : 0.0f,
++			        imu_reference_residual_deg, moved_cm, moved_deg, matched_blobs, rms_reproj,
++			        sample.timestamp_ns);
++		}
+ 		const uint64_t n = ++held[slot];
+ 		if (n <= 5 || (n & (n - 1)) == 0) {
+ 			if (moved_cm >= 0.0f) {
+@@ -4029,6 +4122,8 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+ 	pending.last_ns = sample.timestamp_ns;
+ 	pending.pose = Txr_world_device;
+ 	pending.prior_pose = Txr_world_device_prior;
++	pending.fast_swing = needs_fast_swing_confirmation;
++	pending.fallback_orientation = fallback_for_corroboration;
+ 	pending.exposures++;
+ 	if (pending.exposures < needed) {
+ 		if (out_jump_pending != nullptr) {
+@@ -4036,6 +4131,7 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+ 		}
+ 		return false;
+ 	}
++	const bool confirmed_via_fast_swing = fast_swing_pair_ok;
+ 	pending.valid = false;
+ 	pending.since_ns = 0;
+ 	/*
+@@ -4046,9 +4142,8 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+ 	 * every honest solve at 88 deg until the fusion resets. A jump away from a known pose still has a ceiling -
+ 	 * the same one the jump test would have applied - so apply it here instead of skipping the question.
+ 	 */
+-	const int64_t no_prior_max_deg = debug_get_num_option_constellation_jump_no_prior_max_deg();
+-	const int64_t gyro_agree_deg = debug_get_num_option_constellation_jump_gyro_agree_deg();
+-	if (!long_gap_fallback_override && !Txr_world_device_prior.has_value() && self_last.has_value() &&
++	if (!long_gap_fallback_override && !confirmed_via_fast_swing && !Txr_world_device_prior.has_value() &&
++	    self_last.has_value() &&
+ 	    no_prior_max_deg > 0 && moved_deg > (float)no_prior_max_deg) {
+ 		// A >90 deg turn is entirely normal during a long dropout; the gyro fallback (when present) says whether
+ 		// the hand really made it. Without one, keep the old ceiling for the startup case it was written for.
+@@ -4090,7 +4185,7 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+ 	 * must corroborate the jump against the surviving gyro fallback.
+ 	 */
+ 	float imu_residual_deg = -1.0f;
+-	if (gyro_agree_deg > 0 && !long_gap_fallback_override && self_last.has_value() &&
++	if (gyro_agree_deg > 0 && !long_gap_fallback_override && !confirmed_via_fast_swing && self_last.has_value() &&
+ 	    confirmed_reference_orientation.has_value()) {
+ 		const float optical_deg =
+ 		    quat_angle_deg(self_last->Txr_world_device.orientation, Txr_world_device.orientation);
+@@ -4129,6 +4224,26 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+ 			        matched_blobs, rms_reproj, moved_cm, moved_deg, sample.timestamp_ns);
+ 		}
+ 	}
++	if (confirmed_via_fast_swing) {
++		static std::atomic<uint64_t> fast_accepted[8];
++		const uint64_t k = ++fast_accepted[slot];
++		CT_WARN(tracker,
++		        "Accepted fast-swing reacquisition #%" PRIu64
++		        " of device %d: %.0f deg gyro travel, %.0f deg optical/IMU relative error, "
++		        "%.0f deg from stale prior, %u blobs, %.2f px RMS, %.0f cm / %.0f deg from its last "
++		        "pose, %.2f s since the last accepted pose at ts %" PRIi64,
++		        k, (int)device->id,
++		        fast_swing_travel_deg.has_value() ? *fast_swing_travel_deg : 0.0f,
++		        fast_swing_relative_error_deg, imu_reference_residual_deg, matched_blobs, rms_reproj,
++		        moved_cm, moved_deg,
++		        self_last.has_value()
++		            ? (double)(sample.timestamp_ns - self_last->timestamp_ns) * 1e-9
++		            : 0.0,
++		        sample.timestamp_ns);
++		if (out_fast_reacquire != nullptr) {
++			*out_fast_reacquire = true;
++		}
++	}
+ 	const uint64_t n = ++accepted[slot];
+ 	if (n <= 5 || (n & (n - 1)) == 0) {
+ 		CT_WARN(tracker,
+@@ -4310,7 +4425,8 @@ prior_gate_accepts(ConstellationTracker *tracker,
+                    bool *out_jump_pending,
+                    bool *out_reanchor_needed,
+                    float *out_reanchor_angle_deg,
+-                   float *out_reanchor_dist_cm)
++                   float *out_reanchor_dist_cm,
++                   bool *out_fast_reacquire)
+ {
+ 	*out_recovery_rejected = false;
+ 	*out_jump_candidate = false;
+@@ -4323,6 +4439,9 @@ prior_gate_accepts(ConstellationTracker *tracker,
+ 	if (out_jump_pending != nullptr) {
+ 		*out_jump_pending = false;
+ 	}
++	if (out_fast_reacquire != nullptr) {
++		*out_fast_reacquire = false;
++	}
+ 	if (out_reanchor_needed != nullptr) {
+ 		*out_reanchor_needed = false;
+ 	}
+@@ -4525,11 +4644,13 @@ prior_gate_accepts(ConstellationTracker *tracker,
+ 	    get_orientation_fallback(device, sample.timestamp_ns, true);
+ 	bool confirmed_jump = false;
+ 	bool jump_pending = false;
++	bool fast_reacquire = false;
+ 	if (!jump_confirmation_accepts(tracker, sample, device, Txr_world_device, device_state.Txr_world_device_prior,
+ 	                               device_state.prior_rot_sigma_deg, Txr_world_origin, matched_blobs, reacquire,
+ 	                               prior_untrusted || streak_rejects >= kRejectEscapeCount || veto_standdown,
+ 	                               out_recovery_rejected, out_jump_candidate, imu_fallback_orientation,
+-	                               imu_corroboration_orientation, &confirmed_jump, &jump_pending, rms_reproj)) {
++	                               imu_corroboration_orientation, &confirmed_jump, &jump_pending, rms_reproj,
++	                               &fast_reacquire)) {
+ 		if (out_jump_pending != nullptr) {
+ 			*out_jump_pending = jump_pending;
+ 		}
+@@ -4550,11 +4671,14 @@ prior_gate_accepts(ConstellationTracker *tracker,
+ 	if (out_confirmed_jump != nullptr) {
+ 		*out_confirmed_jump = confirmed_jump;
+ 	}
++	if (out_fast_reacquire != nullptr) {
++		*out_fast_reacquire = fast_reacquire;
++	}
+ 
+ 	if (reacquire) {
+ 		// Preserve the original orientation-verified recovery's fusion handling after the far candidate has been
+ 		// confirmed. In particular, a >2 m correction still needs a fresh window rather than folding into stale fusion.
+-		if (orient_verified_pos_recovery &&
++		if (!fast_reacquire && orient_verified_pos_recovery &&
+ 		    prior_dist_cm > (float)debug_get_num_option_constellation_prior_gate_cm() &&
+ 		    !accept_pos_drift_recovery(tracker, device, sample.timestamp_ns, prior_angle_deg, prior_dist_cm,
+ 		                               score.matched_blobs, rms_reproj)) {
+@@ -5227,12 +5351,13 @@ Camera::pushPose(CameraSample &camera_sample,
+ 	bool reanchor_needed = false;
+ 	float reanchor_angle_deg = 0.0f;
+ 	float reanchor_dist_cm = 0.0f;
++	bool fast_reacquire_confirmed = false;
+ 	if (!prior_gate_accepts(tracker, camera_sample, device_state, device, Tcv_cam_device, score, &this->model,
+ 	                        Txr_world_origin, score.matched_blobs,
+ 	                        score.matched_blobs > 0 ? std::sqrt(score.reprojection_error / score.matched_blobs)
+ 	                                                : 0.0,
+ 	                        &recovery_rejected, &jump_candidate, &reject_span_ns, &confirmed_jump, &jump_pending,
+-	                        &reanchor_needed, &reanchor_angle_deg, &reanchor_dist_cm)) {
++	                        &reanchor_needed, &reanchor_angle_deg, &reanchor_dist_cm, &fast_reacquire_confirmed)) {
+ 		restore_rejected_blobs();
+ 		/*
+ 		 * The prior gate refused the fast-path solve (not only the gyro veto): its correspondence was seeded by
+@@ -5285,7 +5410,8 @@ Camera::pushPose(CameraSample &camera_sample,
+ 	const bool priorless_after_gap = !device_state.Txr_world_device_prior.has_value() &&
+ 	                                 prior_lost_timeout_ns > 0 && last_optical_age_ns > prior_lost_timeout_ns;
+ 	const bool jump_reset_required =
+-	    timeout_jump_reset || (confirmed_jump && (prior_was_untrusted || priorless_after_gap));
++	    timeout_jump_reset || fast_reacquire_confirmed ||
++	    (confirmed_jump && (prior_was_untrusted || priorless_after_gap));
+ 	/*
+ 	 * An accepted correction beyond the re-anchor threshold is a step in the trajectory, not motion the IMU
+ 	 * factors can explain. Reset once per exposure so the accepted exposure seeds a fresh window instead of
+diff --git a/src/xrt/tracking/constellation/t_constellation_tracker_internal.hpp b/src/xrt/tracking/constellation/t_constellation_tracker_internal.hpp
+index 4f3e436..d2189e4 100644
+--- a/src/xrt/tracking/constellation/t_constellation_tracker_internal.hpp
++++ b/src/xrt/tracking/constellation/t_constellation_tracker_internal.hpp
+@@ -606,6 +606,10 @@ public: // Fields
+ 			xrt_pose pose{};
+ 			//! Optional IMU-carried prior at the same exposure, for opt-in motion-compensated agreement.
+ 			std::optional<xrt_pose> prior_pose{std::nullopt};
++			//! Whether this candidate qualified for fast-swing re-acquisition when it was stored.
++			bool fast_swing{false};
++			//! Orientation fallback at this exposure, for relative IMU motion corroboration.
++			std::optional<xrt_quat> fallback_orientation{std::nullopt};
+ 			//! Timestamp of the first unresolved held candidate in this confirmation run.
+ 			int64_t since_ns{0};
+ 		} pending_jump;
+@@ -698,7 +702,8 @@ jump_confirmation_accepts(ConstellationTracker *tracker,
+                           const std::optional<xrt_quat> &imu_corroboration_orientation = std::nullopt,
+                           bool *out_confirmed_jump = nullptr,
+                           bool *out_jump_pending = nullptr,
+-                          float rms_reproj = 999.0f);
++                          float rms_reproj = 999.0f,
++                          bool *out_fast_reacquire = nullptr);
+ 
+ bool
+ prior_gate_accepts(ConstellationTracker *tracker,
+@@ -718,7 +723,8 @@ prior_gate_accepts(ConstellationTracker *tracker,
+                    bool *out_jump_pending = nullptr,
+                    bool *out_reanchor_needed = nullptr,
+                    float *out_reanchor_angle_deg = nullptr,
+-                   float *out_reanchor_dist_cm = nullptr);
++                   float *out_reanchor_dist_cm = nullptr,
++                   bool *out_fast_reacquire = nullptr);
+ 
+ struct ConstellationTracker : public util::FrameNodeBase<ConstellationTracker>
+ {
+diff --git a/tests/tests_constellation_recovery.cpp b/tests/tests_constellation_recovery.cpp
+index a6acc39..feac154 100644
+--- a/tests/tests_constellation_recovery.cpp
++++ b/tests/tests_constellation_recovery.cpp
+@@ -249,6 +249,46 @@ push_imu(Fixture &fixture, int64_t timestamp_ns)
+ 	fixture.device->sensor_fusion->pushImuSample(sample);
+ }
+ 
++void
++push_imu_gyro(Fixture &fixture, int64_t timestamp_ns, float gyro_z_rad_s)
++{
++	xrt_imu_sample sample{};
++	sample.timestamp_ns = timestamp_ns;
++	sample.accel_m_s2 = {0.0f, -MATH_GRAVITY_M_S2, 0.0f};
++	sample.gyro_rad_secs = {0.0f, 0.0f, gyro_z_rad_s};
++	fixture.device->sensor_fusion->pushImuSample(sample);
++}
++
++struct JumpGateCall
++{
++	bool accepted{false};
++	bool recovery_rejected{false};
++	bool jump_pending{false};
++	bool confirmed_jump{false};
++	bool fast_reacquire{false};
++};
++
++JumpGateCall
++call_jump_confirmation(Fixture &fixture,
++                       int64_t timestamp_ns,
++                       const xrt_pose &candidate,
++                       const std::optional<xrt_pose> &prior,
++                       const std::optional<xrt_quat> &fallback,
++                       const std::optional<xrt_pose> &origin,
++                       uint32_t blobs = 6,
++                       float rms = 1.0f)
++{
++	CameraSample sample{};
++	sample.timestamp_ns = timestamp_ns;
++	bool jump_candidate = false;
++	JumpGateCall out{};
++	out.accepted = jump_confirmation_accepts(&fixture.tracker, sample, fixture.device, candidate, prior, 0.0f,
++	                                          origin, blobs, true, false, &out.recovery_rejected,
++	                                          &jump_candidate, fallback, fallback, &out.confirmed_jump,
++	                                          &out.jump_pending, rms, &out.fast_reacquire);
++	return out;
++}
++
+ CameraSample
+ make_optical_sample(Fixture &fixture, int64_t timestamp_ns, const xrt_pose &correct)
+ {
+@@ -1690,6 +1730,312 @@ TEST_CASE("Prior-less long-gap confirmation overrides a disagreeing orientation
+ 	CHECK_FALSE(accepted_at(low_quality, kBaseNs + 80 * kMs, 6, 2.0f));
+ }
+ 
++TEST_CASE("Orientation fallback rotation travel is cumulative and time-bounded",
++          "[constellation][recovery][orientation-fallback]")
++{
++	Fixture fixture;
++	fixture.device->sensor_fusion->setOrientationFallback(XRT_POSE_IDENTITY, kBaseNs);
++	push_imu_gyro(fixture, kBaseNs + 100 * kMs, (float)(5.0 * M_PI));
++	float deg = -1.0f;
++	REQUIRE(fixture.device->sensor_fusion->getOrientationFallbackRotationTravel(kBaseNs + 50 * kMs, &deg));
++	CHECK(deg == Catch::Approx(0.0f).margin(0.5f));
++	REQUIRE(fixture.device->sensor_fusion->getOrientationFallbackRotationTravel(kBaseNs + 100 * kMs, &deg));
++	CHECK(deg == Catch::Approx(90.0f).margin(0.5f));
++
++	push_imu_gyro(fixture, kBaseNs + 120 * kMs, (float)(5.0 * M_PI));
++	REQUIRE(fixture.device->sensor_fusion->getOrientationFallbackRotationTravel(kBaseNs + 110 * kMs, &deg));
++	CHECK(deg == Catch::Approx(90.0f).margin(0.5f));
++	REQUIRE(fixture.device->sensor_fusion->getOrientationFallbackRotationTravel(kBaseNs + 120 * kMs, &deg));
++	CHECK(deg == Catch::Approx(108.0f).margin(0.5f));
++
++	fixture.device->sensor_fusion->setOrientationFallback(XRT_POSE_IDENTITY, kBaseNs + 120 * kMs);
++	REQUIRE(fixture.device->sensor_fusion->getOrientationFallbackRotationTravel(kBaseNs + 120 * kMs, &deg));
++	CHECK(deg == Catch::Approx(0.0f).margin(0.5f));
++
++	// A 380 ms gap exceeds the fallback gap bound, so the travel accumulator must invalidate with the attitude.
++	push_imu_gyro(fixture, kBaseNs + 500 * kMs, (float)(5.0 * M_PI));
++	CHECK_FALSE(fixture.device->sensor_fusion->getOrientationFallbackRotationTravel(kBaseNs + 500 * kMs, &deg));
++}
++
++TEST_CASE("Fast-swing reacquisition confirms a high-quality solve before the stuck timer",
++          "[constellation][recovery][jump][orientation-fallback]")
++{
++	setenv("CONSTELLATION_HEAD_MAX_CM", "130", 1);
++	setenv("CONSTELLATION_HEAD_HARD_MAX_CM", "300", 1);
++	setenv("CONSTELLATION_ESCAPE_STUCK_S", "2", 1);
++	setenv("CONSTELLATION_JUMP_NO_PRIOR_MAX_DEG", "90", 1);
++	setenv("CONSTELLATION_JUMP_GYRO_AGREE_DEG", "30", 1);
++	setenv("CONSTELLATION_JUMP_IMU_DEG", "60", 1);
++	setenv("CONSTELLATION_PRIOR_LOST_TIMEOUT_MS", "1000", 1);
++
++	Fixture fixture;
++	fixture.device->locked_data.last_known_pose = DeviceLastPose(XRT_POSE_IDENTITY, kBaseNs - 600 * kMs);
++	fixture.device->sensor_fusion->setOrientationFallback(XRT_POSE_IDENTITY, kBaseNs - 100 * kMs);
++	push_imu_gyro(fixture, kBaseNs, (float)(5.0 * M_PI)); // 900 deg/s over 100 ms: 90 degrees of travel.
++	xrt_quat q1{};
++	REQUIRE(fixture.device->sensor_fusion->getOrientationFallback(kBaseNs, &q1));
++	const xrt_pose origin = XRT_POSE_IDENTITY;
++	const xrt_pose rotation70 = rotated_z(70.0f);
++	xrt_pose candidate1 = XRT_POSE_IDENTITY;
++	candidate1.position = {0.2f, 0.0f, 0.3f};
++	candidate1.orientation = q1;
++	xrt_pose prior1 = candidate1;
++	math_quat_rotate(&q1, &rotation70.orientation, &prior1.orientation);
++
++	// A 70 degree stale-prior residual exceeds the normal 60/30 degree gates, but the hand has swung 90 degrees,
++	// the solve is complete and inside arm's reach, so it must enter independent-exposure confirmation.
++	const JumpGateCall first =
++	    call_jump_confirmation(fixture, kBaseNs, candidate1, prior1, q1, origin);
++	CHECK_FALSE(first.accepted);
++	CHECK_FALSE(first.recovery_rejected);
++	CHECK(first.jump_pending);
++	CHECK_FALSE(first.fast_reacquire);
++
++	const JumpGateCall duplicate =
++	    call_jump_confirmation(fixture, kBaseNs, candidate1, prior1, q1, origin);
++	CHECK_FALSE(duplicate.accepted);
++	CHECK(duplicate.jump_pending);
++	CHECK_FALSE(duplicate.fast_reacquire);
++
++	// Another 90 degrees in 40 ms (2250 deg/s) exceeds the fixed 2000 deg/s pair allowance; only the IMU
++	// relative-motion check can confirm this pair. The pose is still only 540 ms from the last accepted optical fix.
++	push_imu_gyro(fixture, kBaseNs + 40 * kMs, (float)((90.0 * M_PI / 180.0) / 0.04));
++	xrt_quat q2{};
++	REQUIRE(fixture.device->sensor_fusion->getOrientationFallback(kBaseNs + 40 * kMs, &q2));
++	xrt_pose candidate2 = candidate1;
++	candidate2.orientation = q2;
++	xrt_pose prior2 = candidate2;
++	math_quat_rotate(&q2, &rotation70.orientation, &prior2.orientation);
++	const JumpGateCall second =
++	    call_jump_confirmation(fixture, kBaseNs + 40 * kMs, candidate2, prior2, q2, origin);
++	CHECK(second.accepted);
++	CHECK_FALSE(second.recovery_rejected);
++	CHECK(second.confirmed_jump);
++	CHECK(second.fast_reacquire);
++	CHECK_FALSE(fixture.device->locked_data.pending_jump.valid);
++}
++
++TEST_CASE("Fast-swing reacquisition still requires travel, quality, arm reach and relative consistency",
++          "[constellation][recovery][jump][orientation-fallback]")
++{
++	setenv("CONSTELLATION_HEAD_MAX_CM", "130", 1);
++	setenv("CONSTELLATION_HEAD_HARD_MAX_CM", "300", 1);
++	setenv("CONSTELLATION_ESCAPE_STUCK_S", "2", 1);
++	setenv("CONSTELLATION_JUMP_NO_PRIOR_MAX_DEG", "90", 1);
++	setenv("CONSTELLATION_JUMP_GYRO_AGREE_DEG", "30", 1);
++	setenv("CONSTELLATION_JUMP_IMU_DEG", "60", 1);
++	setenv("CONSTELLATION_PRIOR_LOST_TIMEOUT_MS", "1000", 1);
++	const xrt_pose origin = XRT_POSE_IDENTITY;
++	const xrt_pose rotation70 = rotated_z(70.0f);
++
++	auto prepare = [&](Fixture &fixture) {
++		fixture.device->sensor_fusion->setOrientationFallback(XRT_POSE_IDENTITY, kBaseNs - 100 * kMs);
++		push_imu_gyro(fixture, kBaseNs, (float)(5.0 * M_PI));
++		xrt_quat q{};
++		REQUIRE(fixture.device->sensor_fusion->getOrientationFallback(kBaseNs, &q));
++		return q;
++	};
++	auto prepare_candidate = [&](const xrt_quat &q, const xrt_vec3 &position) {
++		xrt_pose candidate = XRT_POSE_IDENTITY;
++		candidate.position = position;
++		candidate.orientation = q;
++		return candidate;
++	};
++	auto prepare_prior = [&](const xrt_pose &candidate, const xrt_quat &q, const xrt_pose &rotation) {
++		xrt_pose prior = candidate;
++		math_quat_rotate(&q, &rotation.orientation, &prior.orientation);
++		return prior;
++	};
++
++	SECTION("no fast rotation travel keeps the old absolute veto")
++	{
++		Fixture fixture;
++		fixture.device->sensor_fusion->setOrientationFallback(XRT_POSE_IDENTITY, kBaseNs - 100 * kMs);
++		push_imu_gyro(fixture, kBaseNs, 0.0f);
++		xrt_quat q{};
++		REQUIRE(fixture.device->sensor_fusion->getOrientationFallback(kBaseNs, &q));
++		const xrt_pose candidate = prepare_candidate(q, {0.2f, 0.0f, 0.3f});
++		const xrt_pose prior = prepare_prior(candidate, q, rotation70);
++		const JumpGateCall call = call_jump_confirmation(fixture, kBaseNs, candidate, prior, q, origin);
++		CHECK_FALSE(call.accepted);
++		CHECK(call.recovery_rejected);
++		CHECK_FALSE(call.fast_reacquire);
++	}
++
++	SECTION("a residual beyond the 90 degree ceiling is not deferred")
++	{
++		Fixture fixture;
++		const xrt_quat q = prepare(fixture);
++		const xrt_pose candidate = prepare_candidate(q, {0.2f, 0.0f, 0.3f});
++		const xrt_pose prior = prepare_prior(candidate, q, rotated_z(100.0f));
++		const JumpGateCall call = call_jump_confirmation(fixture, kBaseNs, candidate, prior, q, origin);
++		CHECK_FALSE(call.accepted);
++		CHECK(call.recovery_rejected);
++		CHECK_FALSE(call.fast_reacquire);
++	}
++
++	SECTION("low quality solves do not qualify")
++	{
++		Fixture fixture;
++		const xrt_quat q = prepare(fixture);
++		const xrt_pose candidate = prepare_candidate(q, {0.2f, 0.0f, 0.3f});
++		const xrt_pose prior = prepare_prior(candidate, q, rotation70);
++		const JumpGateCall five_blobs =
++		    call_jump_confirmation(fixture, kBaseNs, candidate, prior, q, origin, 5, 1.0f);
++		CHECK_FALSE(five_blobs.accepted);
++		CHECK_FALSE(five_blobs.fast_reacquire);
++		const JumpGateCall high_rms =
++		    call_jump_confirmation(fixture, kBaseNs, candidate, prior, q, origin, 6, 2.0f);
++		CHECK_FALSE(high_rms.accepted);
++		CHECK_FALSE(high_rms.fast_reacquire);
++	}
++
++	SECTION("a candidate next to the other controller is still refused as a steal")
++	{
++		setenv("CONSTELLATION_REACQUIRE_EXCLUDE_CM", "6", 1);
++		setenv("CONSTELLATION_REACQUIRE_AGREE_DEG", "45", 1);
++		Fixture fixture;
++		const xrt_quat q = prepare(fixture);
++		const xrt_pose candidate = prepare_candidate(q, {0.2f, 0.0f, 0.3f});
++		const xrt_pose prior = prepare_prior(candidate, q, rotation70);
++		t_constellation_tracker_device other_stub{};
++		other_stub.push_constellation_tracker_sample = stub_push_sample;
++		t_constellation_tracker_device_params other_params = {
++		    .led_model = fixture.led_model,
++		    .imu_sink = nullptr,
++		    .imu_extrinsics_known = true,
++		    .imu_calibration = imu_calibration(),
++		};
++		const auto other_id = fixture.tracker.addDevice(&other_params, &other_stub);
++		Device *other = fixture.tracker.devices.at((size_t)other_id).get();
++		xrt_pose other_pose = candidate;
++		other_pose.position.x += 0.04f;
++		other->locked_data.last_known_pose = DeviceLastPose(other_pose, kBaseNs);
++		const JumpGateCall call = call_jump_confirmation(fixture, kBaseNs, candidate, prior, q, origin);
++		CHECK_FALSE(call.accepted);
++		CHECK_FALSE(call.fast_reacquire);
++	}
++
++	SECTION("a solve outside arm reach does not qualify")
++	{
++		Fixture fixture;
++		const xrt_quat q = prepare(fixture);
++		const xrt_pose candidate = prepare_candidate(q, {1.5f, 0.0f, 0.0f});
++		const xrt_pose prior = prepare_prior(candidate, q, rotation70);
++		const JumpGateCall call = call_jump_confirmation(fixture, kBaseNs, candidate, prior, q, origin);
++		CHECK_FALSE(call.accepted);
++		CHECK_FALSE(call.fast_reacquire);
++	}
++
++	SECTION("relative optical motion must agree with the gyro across the exposure pair")
++	{
++		Fixture fixture;
++		const xrt_quat q1 = prepare(fixture);
++		const xrt_pose candidate1 = prepare_candidate(q1, {0.2f, 0.0f, 0.3f});
++		const xrt_pose prior1 = prepare_prior(candidate1, q1, rotation70);
++		CHECK_FALSE(call_jump_confirmation(fixture, kBaseNs, candidate1, prior1, q1, origin).accepted);
++
++		push_imu_gyro(fixture, kBaseNs + 40 * kMs, (float)((90.0 * M_PI / 180.0) / 0.04));
++		xrt_quat q2{};
++		REQUIRE(fixture.device->sensor_fusion->getOrientationFallback(kBaseNs + 40 * kMs, &q2));
++		const xrt_pose candidate2 = prepare_candidate(q2, {0.2f, 0.0f, 0.3f});
++		const xrt_pose prior2 = prepare_prior(candidate2, q2, rotation70);
++		xrt_quat shifted_imu = q2;
++		const xrt_pose shift50 = rotated_z(50.0f);
++		math_quat_rotate(&q2, &shift50.orientation, &shifted_imu);
++		const JumpGateCall call =
++		    call_jump_confirmation(fixture, kBaseNs + 40 * kMs, candidate2, prior2, shifted_imu, origin);
++		CHECK_FALSE(call.accepted);
++		CHECK_FALSE(call.recovery_rejected);
++		CHECK_FALSE(call.fast_reacquire);
++	}
++
++	SECTION("a prior-less fast reacquisition still needs its normal three exposures")
++	{
++		Fixture fixture;
++		fixture.device->locked_data.last_known_pose =
++		    DeviceLastPose(XRT_POSE_IDENTITY, kBaseNs - 1500 * kMs);
++		const xrt_quat q = prepare(fixture);
++		const xrt_pose candidate = prepare_candidate(q, {0.2f, 0.0f, 0.3f});
++		CHECK_FALSE(call_jump_confirmation(fixture, kBaseNs, candidate, std::nullopt, q, origin).accepted);
++		CHECK_FALSE(
++		    call_jump_confirmation(fixture, kBaseNs + 40 * kMs, candidate, std::nullopt, q, origin).accepted);
++		const JumpGateCall third =
++		    call_jump_confirmation(fixture, kBaseNs + 80 * kMs, candidate, std::nullopt, q, origin);
++		CHECK(third.accepted);
++		CHECK(third.fast_reacquire);
++	}
++}
++
++TEST_CASE("Fast-swing reacquisition resets the stale fusion window before seeding",
++          "[constellation][recovery][jump][orientation-fallback]")
++{
++	setenv("CONSTELLATION_HEAD_MAX_CM", "130", 1);
++	setenv("CONSTELLATION_HEAD_HARD_MAX_CM", "300", 1);
++	setenv("CONSTELLATION_ESCAPE_STUCK_S", "2", 1);
++	setenv("CONSTELLATION_JUMP_NO_PRIOR_MAX_DEG", "90", 1);
++	setenv("CONSTELLATION_JUMP_GYRO_AGREE_DEG", "30", 1);
++	setenv("CONSTELLATION_JUMP_IMU_DEG", "60", 1);
++	setenv("CONSTELLATION_JUMP_CONFIRM_CM", "25", 1);
++	setenv("CONSTELLATION_JUMP_CONFIRM_DEG", "25", 1);
++	setenv("CONSTELLATION_JUMP_SCALE_SPEED_CM_S", "800", 1);
++	setenv("CONSTELLATION_JUMP_SCALE_RATE_DEG_S", "2000", 1);
++	setenv("CONSTELLATION_PRIOR_LOST_TIMEOUT_MS", "1000", 1);
++
++	Fixture fixture(true);
++	const int64_t first_ts = kBaseNs;
++	const int64_t second_ts = kBaseNs + 40 * kMs;
++	fixture.device->locked_data.last_known_pose = DeviceLastPose(XRT_POSE_IDENTITY, kBaseNs - 600 * kMs);
++	fixture.device->sensor_fusion->setOrientationFallback(XRT_POSE_IDENTITY, kBaseNs - 100 * kMs);
++	push_imu_gyro(fixture, first_ts, (float)(5.0 * M_PI));
++	xrt_quat q1{};
++	REQUIRE(fixture.device->sensor_fusion->getOrientationFallback(first_ts, &q1));
++	const xrt_pose rotation70 = rotated_z(70.0f);
++	const xrt_pose world_position = world_from_camera(correct_camera_pose());
++	auto world_pose = [&](const xrt_quat &orientation) {
++		xrt_pose pose = XRT_POSE_IDENTITY;
++		pose.position = world_position.position;
++		pose.orientation = orientation;
++		return pose;
++	};
++	auto prior_for = [&](const xrt_quat &orientation) {
++		xrt_pose prior = world_pose(orientation);
++		math_quat_rotate(&orientation, &rotation70.orientation, &prior.orientation);
++		return prior;
++	};
++	auto push_with_prior = [&](int64_t timestamp_ns, const xrt_quat &orientation, const xrt_pose &prior) {
++		const xrt_pose world = world_pose(orientation);
++		xrt_pose camera_pose = XRT_POSE_IDENTITY;
++		math_pose_convert_from_opencv(&world, &camera_pose);
++		CameraSample sample = make_optical_sample(fixture, timestamp_ns, camera_pose);
++		DeviceState &state = *sample.getDeviceState(fixture.device->id).value();
++		state.Txr_world_device_prior = prior;
++		state.prior_pos_sigma_cm = 1.0f;
++		state.prior_rot_sigma_deg = 1.0f;
++		pose_metrics score{};
++		score.matched_blobs = Fixture::kNumLeds;
++		score.matched_leds = Fixture::kNumLeds;
++		score.visible_leds = Fixture::kNumLeds;
++		score.match_flags = POSE_MATCH_GOOD;
++		const bool accepted =
++		    fixture.camera->pushPose(sample, state, fixture.device, score, camera_pose, true);
++		return std::make_pair(accepted, std::move(sample));
++	};
++
++	CHECK_FALSE(push_with_prior(first_ts, q1, prior_for(q1)).first);
++	CHECK(fixture.device->locked_data.last_fusion_reset_ts_ns == 0);
++
++	push_imu_gyro(fixture, second_ts, (float)((90.0 * M_PI / 180.0) / 0.04));
++	xrt_quat q2{};
++	REQUIRE(fixture.device->sensor_fusion->getOrientationFallback(second_ts, &q2));
++	auto second = push_with_prior(second_ts, q2, prior_for(q2));
++	CHECK(second.first);
++	// The stale fused prior must not be blended with the confirmed reacquisition: pushPose orders a reset for the
++	// accepted exposure before it seeds the fresh window.
++	CHECK(fixture.device->locked_data.last_fusion_reset_ts_ns == second_ts);
++	complete_fusion_sample(fixture, second.second);
++}
++
+ TEST_CASE("Startup recovery: a stalled pending jump reaches stuck rescue after ESCAPE_STUCK_S",
+           "[constellation][recovery][jump][rescue]")
+ {

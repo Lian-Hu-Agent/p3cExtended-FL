@@ -15,8 +15,12 @@ if [ -n "$MONADO_PREFIX" ]; then
     [ -f "$MANIFEST_SRC" ] || MANIFEST_SRC="/usr/share/openxr/1/openxr_monado.json"
 else
     SERVICE="$PIMAX_PREFIX/bin/monado-service"
-    CLIENT_LIB=$(pimax_libdir /usr libopenxr_monado.so) || { echo "no libopenxr_monado.so under /usr" >&2; exit 1; }
-    MANIFEST_SRC="/usr/share/openxr/1/openxr_monado.json"
+    if CLIENT_LIB=$(pimax_libdir /usr libopenxr_monado.so 2>/dev/null) && [ -f /usr/share/openxr/1/openxr_monado.json ]; then
+        MANIFEST_SRC="/usr/share/openxr/1/openxr_monado.json"
+    else
+        CLIENT_LIB=$(pimax_libdir "$PIMAX_PREFIX" libopenxr_monado.so) || { echo "no libopenxr_monado.so under /usr or $PIMAX_PREFIX" >&2; exit 1; }
+        MANIFEST_SRC="$PIMAX_PREFIX/share/openxr/1/openxr_monado.json"
+    fi
 fi
 MAN="$HOME/.config/openxr/1/active_runtime.json"
 mkdir -p "$PIMAX_CACHE"

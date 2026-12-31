@@ -1,5 +1,5 @@
 diff --git a/src/xrt/drivers/pimax_p3c/src/device/anchor.rs b/src/xrt/drivers/pimax_p3c/src/device/anchor.rs
-index 37ffc606d..512a44532 100644
+index 370c755..5c6f378 100644
 --- a/src/xrt/drivers/pimax_p3c/src/device/anchor.rs
 +++ b/src/xrt/drivers/pimax_p3c/src/device/anchor.rs
 @@ -4,9 +4,11 @@
@@ -265,18 +265,16 @@ index 37ffc606d..512a44532 100644
              st.last_mtime = None;
              return;
          };
-@@ -201,11 +410,20 @@ impl Anchor {
+@@ -200,14 +409,17 @@ impl Anchor {
+         if st.last_mtime == Some(mtime) {
              return;
          }
-         st.last_mtime = Some(mtime);
--        st.offset = parse_offset(&self.offset_path, std::process::id());
-+        match parse_offset(&self.offset_path, std::process::id()) {
-+            Some(parsed) => install_parsed_offset(st, parsed, Instant::now()),
-+            None => {
-+                st.offset = None;
-+                st.blend = None;
-+            }
-+        }
+-        if let Some(pose) = parse_offset(&self.offset_path, std::process::id()) {
++        if let Some(parsed) = parse_offset(&self.offset_path, std::process::id()) {
+             st.last_mtime = Some(mtime);
+-            st.offset = Some(pose);
++            install_parsed_offset(st, parsed, Instant::now());
+         }
      }
  
      /// Raw pose (before the offset) for the head ring.
@@ -287,14 +285,16 @@ index 37ffc606d..512a44532 100644
          let pos_valid = (relation.relation_flags.0 & 0x2) != 0; // XRT_SPACE_RELATION_POSITION_VALID_BIT
          let ori_valid = (relation.relation_flags.0 & 0x1) != 0; // XRT_SPACE_RELATION_ORIENTATION_VALID_BIT
          let flags = (pos_valid as u32) | ((ori_valid as u32) << 1);
-@@ -221,16 +439,16 @@ impl Anchor {
+@@ -223,7 +435,7 @@ impl Anchor {
              Err(_) => return,
          };
          self.refresh(&mut st);
 -        if let Some(offset) = st.offset {
 +        if let Some(offset) = effective_offset(&mut st, Instant::now()) {
              relation.pose = compose(&offset, &relation.pose);
-         }
+             let (_, qa) = pose_of(&offset);
+             let lv = qrot(
+@@ -252,10 +464,10 @@ impl Anchor {
      }
  }
  
@@ -307,7 +307,7 @@ index 37ffc606d..512a44532 100644
      if lines.next()?.trim() != "pimax-anchor-offset 1" {
          return None;
      }
-@@ -255,5 +473,122 @@ fn parse_offset(path: &PathBuf, me: u32) -> Option<xrt_pose> {
+@@ -280,5 +492,122 @@ fn parse_offset(path: &PathBuf, me: u32) -> Option<xrt_pose> {
      p.orientation.y = v[4] as f32;
      p.orientation.z = v[5] as f32;
      p.orientation.w = v[6] as f32;

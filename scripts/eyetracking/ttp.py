@@ -1,6 +1,6 @@
 """Minimal Tobii TTP client for the Pimax Crystal Super's EyeChip (Tobii VR4, USB 2104:0220).
 Own implementation from observed wire format (tobiifree README/ARCHITECTURE for framing; omarchyvr docs for the
-opening control transfers). Needs pyusb and access to the device (config/99-tobii-eyechip.rules).
+opening control transfers). Needs pyusb and access to the device (config/70-tobii-eyechip.rules).
 The headset must have received CmdEyeTrackEnable (0x3C) first (it powers the chip; Monado does it at bring-up)."""
 import struct, time, usb.core, usb.util
 

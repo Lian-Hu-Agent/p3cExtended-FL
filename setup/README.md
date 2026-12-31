@@ -68,7 +68,7 @@ scripts/install.sh --udev --system
 ```
 
 What the flags do:
-- **`--udev`**: installs `config/99-pimax-evo.rules` and `config/99-tobii-eyechip.rules` into `/etc/udev/rules.d/` (`sudo`) and reloads udev so USB/HID headset & Tobii eye-chip access works without root.
+- **`--udev`**: installs `config/70-pimax-evo.rules` and `config/70-tobii-eyechip.rules` into `/etc/udev/rules.d/` (`sudo`) and reloads udev so USB/HID headset & Tobii eye-chip access works without root.
 - **`--system`**: installs Monado (`monado-service`, `monado-cli`, OpenXR runtime) and Basalt into `/usr` (`sudo`; required because Envision runs `/usr/bin/monado-service`), in addition to `~/.local`. With `--no-basalt`, only Monado is installed.
 - **`--no-basalt`** *(optional)*: for Lighthouse / SteamVR Tracking users, skips Basalt SLAM, its build dependencies and `p3c-roommap`, and writes `PIMAX_ROOMMAP=0` to the installed environment file. Also honoured through `PIMAX_NO_BASALT=1`.
 - **`--no-envision`** *(optional)*: skips building the patched Envision GUI.

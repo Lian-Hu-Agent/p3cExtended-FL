@@ -10,7 +10,7 @@
 # --check        only report missing build dependencies and exit (0 = nothing missing, 1 = something missing)
 # --no-basalt    skip Basalt SLAM (for Lighthouse / SteamVR tracking users; also honors PIMAX_NO_BASALT=1)
 # --no-envision  skip Envision
-# --udev         also install config/99-*.rules into /etc/udev/rules.d (sudo) and reload udev
+# --udev         also install config/70-*.rules into /etc/udev/rules.d (sudo) and reload udev
 # --system       also install Monado (and Basalt, unless --no-basalt) into /usr (sudo; Envision runs /usr/bin/monado-service)
 #
 # Never installs packages, never uses sudo unless --udev/--system. Safe to re-run: existing checkouts are reused,
@@ -117,6 +117,11 @@ need() {
         pc)  mod=${name%%>=*}; ver=; [ "$mod" != "$name" ] && ver=${name#*>=}
              if [ -n "$ver" ]; then pkg-config --atleast-version="$ver" "$mod" 2>/dev/null || ok=0
              else pkg-config --exists "$mod" 2>/dev/null || ok=0; fi ;;
+        pc-any)
+             ok=0
+             for mod in $name; do
+                 if pkg-config --exists "$mod" 2>/dev/null; then ok=1; break; fi
+             done ;;
         cmake) ok=0
              for d in /usr/lib64/cmake /usr/lib/cmake /usr/lib/*-linux-gnu/cmake /usr/share/cmake /usr/share \
                       /usr/local/lib64/cmake /usr/local/lib/cmake "$PIMAX_PREFIX"/lib64/cmake "$PIMAX_PREFIX"/lib/cmake; do
@@ -124,7 +129,12 @@ need() {
                      || compgen -G "$d/${name,,}/${name,,}-config.cmake" >/dev/null || continue
                  ok=1; break
              done ;;
-        so)  grep -q "[[:space:]]${name}[. ]" <<<"$LDCACHE" || ok=0 ;;
+        so)  grep -qF " ${name} " <<<"$LDCACHE" || grep -q "[[:space:]]${name}[[:space:]]" <<<"$LDCACHE" || ok=0 ;;
+        so-dev)
+             compgen -G "/usr/lib64/${name}" >/dev/null || compgen -G "/usr/lib/${name}" >/dev/null \
+                 || compgen -G "/usr/lib/*-linux-gnu/${name}" >/dev/null \
+                 || compgen -G "/usr/local/lib64/${name}" >/dev/null || compgen -G "/usr/local/lib/${name}" >/dev/null \
+                 || ok=0 ;;
         libclang) # Debian/Ubuntu keep the unversioned libclang.so only under /usr/lib/llvm-N/lib
              grep -qE "[[:space:]]libclang(-[0-9.]+)?\.so" <<<"$LDCACHE" || compgen -G "/usr/lib/llvm-*/lib/libclang.so*" >/dev/null || ok=0 ;;
         clanginc) [ -n "$(pimax_clang_include)" ] || ok=0 ;;
@@ -154,11 +164,13 @@ check_deps() {
     need core pc  libudev           systemd-devel        systemd-libs     libudev-dev
     need core pc  libusb-1.0        libusb1-devel        libusb           libusb-1.0-0-dev
     need core pc  hidapi-libusb     hidapi-devel         hidapi           libhidapi-dev
-    need core pc  opencv4           opencv-devel         opencv           libopencv-dev
+    need core pc-any "opencv4 opencv5" opencv-devel     opencv           libopencv-dev
     need basalt cmake Ceres         ceres-solver-devel   ceres-solver     libceres-dev
     need core cmake Corrosion       corrosion            corrosion        "(none: build github.com/corrosion-rs/corrosion, cmake --install into PIMAX_PREFIX)"
     need basalt pc  tbb             tbb-devel            onetbb           libtbb-dev
     need basalt pc  fmt             fmt-devel            fmt              libfmt-dev
+    need basalt header boost/version.hpp boost-devel     boost            libboost-serialization-dev
+    need basalt so-dev libboost_serialization.so boost-devel boost        libboost-serialization-dev
     need core pc  epoxy             libepoxy-devel       libepoxy         libepoxy-dev
     need core pc  gl                mesa-libGL-devel     libglvnd         libgl-dev
     need core pc  egl               mesa-libEGL-devel    libglvnd         libegl-dev
@@ -388,12 +400,11 @@ build_basalt() {
     info "updating submodules"
     g "$BASALT_SRC" submodule sync -q --recursive
     g "$BASALT_SRC" submodule update -q --init --recursive
-    if [ ! -f "$BASALT_BUILD/CMakeCache.txt" ]; then
-        cmake -S "$BASALT_SRC" -B "$BASALT_BUILD" -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_INSTALL_PREFIX="$PIMAX_PREFIX" \
-            -DBASALT_BUILD_SHARED_LIBRARY_ONLY=ON
-    fi
+    cmake -S "$BASALT_SRC" -B "$BASALT_BUILD" -G Ninja \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX="$PIMAX_PREFIX" \
+        -DBASALT_BUILD_SHARED_LIBRARY_ONLY=ON \
+        || die "Basalt configure failed. Fix the error above, remove '$BASALT_BUILD' if needed, and re-run '$0'."
     cmake --build "$BASALT_BUILD" --parallel "$JOBS"
     cmake --install "$BASALT_BUILD" --prefix "$PIMAX_PREFIX"
 }
@@ -518,11 +529,15 @@ install_configs() {
 
 install_udev() {
     step "udev rules -> /etc/udev/rules.d (sudo)"
-    local r rules=("$PIMAX_REPO"/config/99-*.rules)
-    [ -e "${rules[0]}" ] || { warn "no config/99-*.rules found"; return 0; }
+    local r rules=("$PIMAX_REPO"/config/70-*.rules)
+    [ -e "${rules[0]}" ] || { warn "no config/70-*.rules found"; return 0; }
     for r in "${rules[@]}"; do
         info "$(basename "$r")"
         sudo install -m644 "$r" "/etc/udev/rules.d/$(basename "$r")"
+    done
+    # Remove legacy 99- rules (ran after 73-seat-late.rules, breaking TAG+="uaccess")
+    for r in /etc/udev/rules.d/99-pimax-evo.rules /etc/udev/rules.d/99-tobii-eyechip.rules; do
+        [ -e "$r" ] && sudo rm -f "$r"
     done
     sudo udevadm control --reload-rules
     sudo udevadm trigger

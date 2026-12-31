@@ -11142,7 +11142,7 @@ index f931e54..d3ee97f 100644
      }
  }
 diff --git a/src/ui/pimax_pages.rs b/src/ui/pimax_pages.rs
-index 5d1b7fb..28dd6d9 100644
+index 88d9911..621c892 100644
 --- a/src/ui/pimax_pages.rs
 +++ b/src/ui/pimax_pages.rs
 @@ -2,27 +2,59 @@
@@ -12899,18 +12899,7 @@ index 5d1b7fb..28dd6d9 100644
                              }
                          }
                      }
-@@ -1588,7 +2010,9 @@ impl SimpleComponent for EnvironmentPage {
-             EnvironmentMsg::ClearRoomMap => {
-                 let _ = std::fs::remove_dir_all(roommap_dir());
-                 if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
--                    let _ = std::fs::remove_file(std::path::PathBuf::from(dir).join("pimax-anchor.offset"));
-+                    let _ = std::fs::remove_file(
-+                        std::path::PathBuf::from(dir).join("pimax-anchor.offset"),
-+                    );
-                 }
-                 self.setup_err = None;
-             }
-@@ -1624,10 +2048,13 @@ impl SimpleComponent for EnvironmentPage {
+@@ -1626,10 +2048,13 @@ impl SimpleComponent for EnvironmentPage {
                                      .map(str::trim)
                                      .filter(|l| !l.is_empty())
                                      .last()
@@ -12927,7 +12916,7 @@ index 5d1b7fb..28dd6d9 100644
                          };
                          let _ = s.send(EnvironmentMsg::RoomSetupDone(res));
                      });
-@@ -1644,34 +2071,39 @@ impl SimpleComponent for EnvironmentPage {
+@@ -1646,34 +2071,39 @@ impl SimpleComponent for EnvironmentPage {
          let pt_running = self.is_passthrough_running();
          w.pt_btn.set_sensitive(self.status.is_some() || pt_running);
          if pt_running {
@@ -12980,7 +12969,7 @@ index 5d1b7fb..28dd6d9 100644
          } else if let Some(err) = self.setup_err.as_deref() {
              w.setup_row.set_subtitle(&gtk::glib::markup_escape_text(err));
          } else {
-@@ -1723,10 +2155,30 @@ fn controller_card(title: &str) -> (gtk::Box, ControllerCard) {
+@@ -1725,10 +2155,30 @@ fn controller_card(title: &str) -> (gtk::Box, ControllerCard) {
          .margin_start(16)
          .margin_end(16)
          .build();
@@ -13015,7 +13004,7 @@ index 5d1b7fb..28dd6d9 100644
      inner.append(&state);
      inner.append(&battery);
      b.append(&inner);
-@@ -1745,16 +2197,16 @@ impl ControllerCard {
+@@ -1747,16 +2197,16 @@ impl ControllerCard {
          };
          let c = st.controller(left);
          if c.connected == Some(true) {
@@ -13037,7 +13026,7 @@ index 5d1b7fb..28dd6d9 100644
          }
      }
  }
-@@ -1770,32 +2222,45 @@ impl SimpleComponent for ControllersPage {
+@@ -1772,32 +2222,45 @@ impl SimpleComponent for ControllersPage {
          page_root()
      }
  
@@ -13092,7 +13081,7 @@ index 5d1b7fb..28dd6d9 100644
          ));
          g.add(&{
              let c = ctx.clone();
-@@ -1804,70 +2269,72 @@ impl SimpleComponent for ControllersPage {
+@@ -1806,70 +2269,72 @@ impl SimpleComponent for ControllersPage {
                  haptic_intensity_row(gain, move |pct| {
                      c.set("PIMAX_HAPTIC_INTENSITY", ((pct - 100.0).abs() > 0.5).then(|| format!("{:.2}", pct / 100.0)));
                  }),

@@ -22,7 +22,7 @@ order, and aborts if one does not apply:
 
 The Monado series is consolidated into seven net-change patches (`0001`–`0007`),
 applied in filename order on top of Monado commit
-`61fda93d0408b34dc9f756e9c280c582858d9ba8`. This replaces the former 54-patch
+`47273a9d8e0c5a76e569695943db7a0ba404eff6`. This replaces the former 54-patch
 `0001`–`0054` series without changing the final source tree, tests or defaults.
 The later `0008`–`0011` patches apply in order on top of `0001`–`0007`.
 The feature notes and tunables below retain their former feature-era patch
@@ -43,8 +43,10 @@ numbers; use this table for the current files.
 | `0011-constellation-fast-swing-reacquire.patch` | Fast-swing re-acquisition evidence: the orientation fallback records cumulative calibrated gyro rotation since the last accepted optical anchor (time-bounded query, invalidated on IMU gaps). A high-quality re-acquiring solve (≥6 blobs, RMS ≤1.5 px, within arm's reach) after at least `JUMP_GYRO_AGREE_DEG` of rotation and with stale-prior residual ≤ `JUMP_NO_PRIOR_MAX_DEG` can enter independent-exposure confirmation even with a fused prior; two (or the existing three) exposures must agree on position and on optical relative rotation within `JUMP_GYRO_AGREE_DEG`. Only after that confirmation may it bypass the stale absolute residual and reset fusion before seeding. Single exposures, >90° residuals, relative-rotation mismatches, low-quality/ownership/head-limit failures and the legacy 2 s rescue path are unchanged; no new environment variable. |
 
 The complete `0001`–`0007` series applies in order to clean exports of the pin above;
-its final tree (`852fe54a30759d3826c7b0957284a7b68d2c2892`) is byte-identical to the
-former `0001`–`0054` chain. This consolidation changed only patch packaging and
+its final tree is `5c1dd442788035a7e49b715daa4200fe8fb5d3e4`. On the previous baseline
+(`61fda93d0408b34dc9f756e9c280c582858d9ba8`) the consolidated series' final tree
+`852fe54a30759d3826c7b0957284a7b68d2c2892` was byte-identical to the former
+`0001`–`0054` chain. This consolidation changed only patch packaging and
 documentation, not source code, tests, defaults or environment variables. Per-feature
 verification history, hashes and replay evidence remain in `记录.md`,
 `追踪测试结果.md` and the historical notes below. The Envision `0001`–`0004` and
@@ -149,9 +151,9 @@ calibration evidence and tunables remain applicable.
 
 ### Envision
 
-The standalone series applies on top of upstream commit `2f0150443064be9938b2c3454b2ebb6ebe3c7e41`
+The standalone series applies on top of upstream commit `6f2610737e92c0d54ead2a1eac0cbd39b8a63733`
 from `DByte308/envision-p-3-c-extended`. It was consolidated from the former
-`0001–0014` series to three net-change patches: the retired Lab menu's
+`0001–0014` series to four net-change patches: the retired Lab menu's
 add-then-remove UI churn is folded out, and historical sections below keep the
 old numbers.
 
@@ -259,7 +261,7 @@ option.
    must update this index and the current documentation. Order matters: the PKGBUILD
    applies them by name.
 2. Verify on a clean worktree of the pinned Monado
-   (`61fda93d0408b34dc9f756e9c280c582858d9ba8`):
+   (`47273a9d8e0c5a76e569695943db7a0ba404eff6`):
    `git apply --check <patch>`, then apply the whole series in order.
 3. Update this file: one line in the index, plus any option in the table.
 

@@ -256,7 +256,7 @@ index f9de0e5..c3a7eec 100644
  
  /// Options the driver re-reads while the service runs (from `live_settings_path()`), so no restart is needed.
 diff --git a/src/ui/pimax_pages.rs b/src/ui/pimax_pages.rs
-index 28dd6d9..d01a01f 100644
+index 621c892..6b538c7 100644
 --- a/src/ui/pimax_pages.rs
 +++ b/src/ui/pimax_pages.rs
 @@ -1,11 +1,14 @@
@@ -629,8 +629,8 @@ index 28dd6d9..d01a01f 100644
 +                }
 +                let _ = std::fs::remove_dir_all(configured_roommap_dir(|key| self.ctx.get(key)));
                  if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
-                     let _ = std::fs::remove_file(
-                         std::path::PathBuf::from(dir).join("pimax-anchor.offset"),
+                     let rt = std::path::PathBuf::from(dir);
+                     let _ = std::fs::remove_file(rt.join("pimax-anchor.offset"));
 @@ -2017,25 +2240,20 @@ impl SimpleComponent for EnvironmentPage {
                  self.setup_err = None;
              }
@@ -762,7 +762,10 @@ index 28dd6d9..d01a01f 100644
          let setup_label = if self.setup_running {
              gettext("Capturing...")
          } else if has_setup {
-@@ -2109,6 +2390,29 @@ impl SimpleComponent for EnvironmentPage {
+@@ -2106,9 +2387,32 @@ impl SimpleComponent for EnvironmentPage {
+             ));
+         } else if let Some(err) = self.setup_err.as_deref() {
+             w.setup_row.set_subtitle(&gtk::glib::markup_escape_text(err));
 +        } else if let Some(error) = &self.setup_err {
 +            w.setup_row.set_subtitle(error);
          } else {

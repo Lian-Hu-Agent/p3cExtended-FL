@@ -243,26 +243,26 @@ index 84c0b39..6b3b72c 100644
          if !ready(header, exposure, gain) {
              return;
 diff --git a/src/xrt/drivers/pimax_p3c/src/device/camera/mod.rs b/src/xrt/drivers/pimax_p3c/src/device/camera/mod.rs
-index 969757c..96e5810 100644
+index f42eee3..73c1e1f 100644
 --- a/src/xrt/drivers/pimax_p3c/src/device/camera/mod.rs
 +++ b/src/xrt/drivers/pimax_p3c/src/device/camera/mod.rs
-@@ -61,6 +61,7 @@ impl Cameras {
+@@ -68,6 +68,7 @@ impl Cameras {
              visual_exposure: VisualAutoExposure::new(),
              ir_exposure: IrAutoExposure,
              tap: FrameTap::new(),
 +            ir_tap: FrameTap::new_ir(),
              passthrough,
+             anchor,
          }));
-         // The hub has a single layout and its frame rate is set over HID, so any mode will do.
-@@ -120,6 +121,7 @@ struct CameraSource {
+@@ -129,6 +130,7 @@ struct CameraSource {
      visual_exposure: VisualAutoExposure,
      ir_exposure: IrAutoExposure,
      tap: Option<FrameTap>,
 +    ir_tap: Option<FrameTap>,
      passthrough: Option<PassthroughSink>,
+     anchor: Option<Arc<Anchor>>,
  }
- 
-@@ -158,19 +160,22 @@ impl CameraSource {
+@@ -168,19 +170,22 @@ impl CameraSource {
          let Some(timestamp_ns) = self.host_timestamp_ns(&header) else { return };
          let Some(band) = FrameRef::band(captured, &header, timestamp_ns) else { return };
          if header.kind == Kind::Ir {
@@ -707,7 +707,7 @@ index c290551..116e00b 100644
      for led in &mut model.leds {
          led.position = pose_transform_point(&model.device_to_imu, &led.position);
 diff --git a/src/xrt/drivers/pimax_p3c/src/device/constellation/slot/pose.rs b/src/xrt/drivers/pimax_p3c/src/device/constellation/slot/pose.rs
-index 9fe46d3..f9ab689 100644
+index 670c773..fa5c5de 100644
 --- a/src/xrt/drivers/pimax_p3c/src/device/constellation/slot/pose.rs
 +++ b/src/xrt/drivers/pimax_p3c/src/device/constellation/slot/pose.rs
 @@ -1,4 +1,4 @@
@@ -716,8 +716,8 @@ index 9fe46d3..f9ab689 100644
  use monado_sys::{
      m_relation_chain_push_pose, m_relation_chain_push_relation, m_relation_chain_resolve,
      t_constellation_tracker_get_last_optical_orientation, t_constellation_tracker_get_tracked_pose,
-@@ -16,6 +16,10 @@ const MAX_DT_S: f64 = 0.25;
- const SAME_TS_TOL_NS: i64 = 50_000_000;
+@@ -17,6 +17,10 @@ const SAME_TS_TOL_NS: i64 = 250_000;
+ const HIST_BYPASS_MAX_NS: i64 = 250_000_000;
  const SNAP_POS_M: f64 = 0.20;
  const SNAP_ROT_RAD: f64 = 1.0;
 +const JUMP_CONFIRM_NS: i64 = 20_000_000;
@@ -727,7 +727,7 @@ index 9fe46d3..f9ab689 100644
  
  fn smoothing_enabled() -> bool {
      crate::live::get_str(SMOOTHING_ENV)
-@@ -44,6 +48,62 @@ pub(super) struct PoseFilter {
+@@ -45,6 +49,62 @@ pub(super) struct PoseFilter {
      rot: [f64; 4],
      pos_vel: [f64; 3],
      rot_vel: [f64; 3],
@@ -790,7 +790,7 @@ index 9fe46d3..f9ab689 100644
  }
  
  impl PoseFilter {
-@@ -54,6 +114,69 @@ impl PoseFilter {
+@@ -55,6 +115,69 @@ impl PoseFilter {
          self.rot = rot;
          self.pos_vel = [0.0; 3];
          self.rot_vel = [0.0; 3];
@@ -860,7 +860,7 @@ index 9fe46d3..f9ab689 100644
      }
  
      fn write_pose(rel: &mut xrt_space_relation, pos: [f64; 3], rot: [f64; 4]) {
-@@ -70,7 +193,8 @@ impl PoseFilter {
+@@ -71,7 +194,8 @@ impl PoseFilter {
          let required = xrt_space_relation_flags::XRT_SPACE_RELATION_POSITION_VALID_BIT
              | xrt_space_relation_flags::XRT_SPACE_RELATION_ORIENTATION_VALID_BIT;
          if (rel.relation_flags & required) != required {
@@ -870,7 +870,7 @@ index 9fe46d3..f9ab689 100644
              return rel;
          }
  
-@@ -92,6 +216,7 @@ impl PoseFilter {
+@@ -93,6 +217,7 @@ impl PoseFilter {
              self.initialized = false;
              return rel;
          };
@@ -878,7 +878,7 @@ index 9fe46d3..f9ab689 100644
  
          if !self.initialized {
              self.seed(when_ns, raw_pos, raw_rot);
-@@ -123,10 +248,71 @@ impl PoseFilter {
+@@ -127,10 +252,71 @@ impl PoseFilter {
          let dz = raw_pos[2] - self.pos[2];
          let dist = (dx * dx + dy * dy + dz * dz).sqrt();
  
@@ -951,7 +951,7 @@ index 9fe46d3..f9ab689 100644
  
          let a_d = one_euro_alpha(D_CUTOFF_HZ, dt);
          let vx = dx / dt;
-@@ -259,6 +445,19 @@ mod tests {
+@@ -263,6 +449,19 @@ mod tests {
          }
      }
  
@@ -971,7 +971,7 @@ index 9fe46d3..f9ab689 100644
      #[test]
      fn stationary_jitter_is_heavily_attenuated() {
          let mut f = PoseFilter::default();
-@@ -301,10 +500,121 @@ mod tests {
+@@ -305,11 +504,122 @@ mod tests {
      }
  
      #[test]
@@ -1095,7 +1095,8 @@ index 9fe46d3..f9ab689 100644
 +        assert!(accepted.pose.position.x > 0.05 && accepted.pose.position.x < 0.65);
 +        assert!((settle_position(&mut f, 1_022_222_222, 11_111_111, 0.69) - 0.69).abs() < 1e-5);
      }
- }
+
+     #[test]
 diff --git a/src/xrt/drivers/pimax_p3c/src/device/controller/mod.rs b/src/xrt/drivers/pimax_p3c/src/device/controller/mod.rs
 index f7186d4..c81b3bb 100644
 --- a/src/xrt/drivers/pimax_p3c/src/device/controller/mod.rs
@@ -1741,7 +1742,7 @@ index f7186d4..c81b3bb 100644
  }
 -
 diff --git a/src/xrt/drivers/pimax_p3c/src/device/hmd/mod.rs b/src/xrt/drivers/pimax_p3c/src/device/hmd/mod.rs
-index d4dc54d..fab9a9c 100644
+index 7c7cf21..11827ea 100644
 --- a/src/xrt/drivers/pimax_p3c/src/device/hmd/mod.rs
 +++ b/src/xrt/drivers/pimax_p3c/src/device/hmd/mod.rs
 @@ -47,7 +47,10 @@ impl PimaxP3CHmdDisplay {
@@ -1757,7 +1758,7 @@ index d4dc54d..fab9a9c 100644
          }
      }
 diff --git a/src/xrt/drivers/pimax_p3c/src/device/session/command.rs b/src/xrt/drivers/pimax_p3c/src/device/session/command.rs
-index f9ff1d5..052b55c 100644
+index 6eb0c13..12847ea 100644
 --- a/src/xrt/drivers/pimax_p3c/src/device/session/command.rs
 +++ b/src/xrt/drivers/pimax_p3c/src/device/session/command.rs
 @@ -29,7 +29,11 @@ impl Command for SetPanelPower {
@@ -1773,7 +1774,7 @@ index f9ff1d5..052b55c 100644
  
  pub(super) struct CommandSession {
      pub(super) cmd: CommandDevice,
-@@ -172,7 +176,10 @@ impl CommandSession {
+@@ -191,7 +195,10 @@ impl CommandSession {
              if let Some(f) = self.status_file.as_mut() {
                  f.tick(&self.tracking);
              }
@@ -1785,7 +1786,7 @@ index f9ff1d5..052b55c 100644
                  let device = match haptic_frame.hand {
                      Hand::Left => PimaxSubDevice::ControllerLeft,
                      Hand::Right => PimaxSubDevice::ControllerRight,
-@@ -181,7 +188,7 @@ impl CommandSession {
+@@ -200,7 +207,7 @@ impl CommandSession {
                      device,
                      haptic_frame.amplitude,
                      haptic_frame.duration_ms,
@@ -1795,7 +1796,7 @@ index f9ff1d5..052b55c 100644
              self.idle(CMD_POLL_MS)?;
          }
 diff --git a/src/xrt/drivers/pimax_p3c/src/device/session/status.rs b/src/xrt/drivers/pimax_p3c/src/device/session/status.rs
-index 072629b..077a38d 100644
+index 63f4c95..2a0f888 100644
 --- a/src/xrt/drivers/pimax_p3c/src/device/session/status.rs
 +++ b/src/xrt/drivers/pimax_p3c/src/device/session/status.rs
 @@ -6,6 +6,8 @@ use monado_sys::MATH_GRAVITY_M_S2;
@@ -2096,7 +2097,7 @@ index 072629b..077a38d 100644
          trace!("received HMD status: {device_ns} => {host_ns}");
          log_controller_diag(now_ns());
  
-@@ -380,12 +540,14 @@ impl OnReport for ControllerStatus {
+@@ -386,12 +546,14 @@ impl OnReport for ControllerStatus {
          if tracking.constellation.get().is_none() {
              diag.no_tracker.fetch_add(1, Ordering::Relaxed);
          }
@@ -2112,10 +2113,10 @@ index 072629b..077a38d 100644
 +        if host_ns.is_some()
 +            && let Some(constellation) = tracking.constellation.get()
 +        {
-             let mut last_ns = i64::MIN;
+             let mut last_ns = tracking.last_ctrl_imu_ns[hand as usize].load(Ordering::Relaxed);
              for sample in &self.imu {
                  let Some(raw_host_ns) = to_host(sample) else {
-@@ -418,14 +580,226 @@ impl OnReport for ControllerStatus {
+@@ -425,14 +587,226 @@ impl OnReport for ControllerStatus {
                      });
                      *m = Some((sample.gyro, change));
                  }

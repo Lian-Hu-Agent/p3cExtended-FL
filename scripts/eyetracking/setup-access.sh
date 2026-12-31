@@ -19,7 +19,8 @@ BUS=${1:-${USBMON_BUS:-$(detect_bus)}}
 case $BUS in
     ''|*[!0-9]*) echo "invalid usbmon bus: $BUS" >&2; exit 2 ;;
 esac
-install -m644 "$PIMAX_REPO/config/99-tobii-eyechip.rules" /etc/udev/rules.d/99-tobii-eyechip.rules
+rm -f /etc/udev/rules.d/99-tobii-eyechip.rules
+install -m644 "$PIMAX_REPO/config/70-tobii-eyechip.rules" /etc/udev/rules.d/70-tobii-eyechip.rules
 udevadm control --reload
 udevadm trigger --subsystem-match=usb --attr-match=idVendor=2104
 modprobe usbmon
